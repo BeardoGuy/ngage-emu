@@ -47,5 +47,35 @@ void test_flash(void)
     cmd(&bus, 0, 0xF0);
     CHECK_EQ("F0 resets to array", ng_bus_read(&bus, 0x0000, 2, NULL), 0xFFFFu);
 
+    /* A sector erase takes its time; meanwhile the bank reads status:
+     * DQ7 0, DQ3 1 and DQ6 toggling on every read. Erase suspend (B0)
+     * stops the clock and resume (30) restarts it. */
+    {
+        u64 now = 0;
+        u32 hz = 1000000u, s1, s2;
+        ng_flash_set_clock(&f, &now, &hz);
+        program(&bus, 0x2000, 0x1234);
+        cmd(&bus, 0x555, 0xAA);
+        cmd(&bus, 0x2AA, 0x55);
+        cmd(&bus, 0x555, 0x80);
+        cmd(&bus, 0x555, 0xAA);
+        cmd(&bus, 0x2AA, 0x55);
+        ng_bus_write(&bus, 0x2000, 0x30, 2, NULL);
+        s1 = ng_bus_read(&bus, 0x2000, 2, NULL);
+        s2 = ng_bus_read(&bus, 0x2000, 2, NULL);
+        CHECK_EQ("erase: DQ7 0", s1 & 0x80u, 0u);
+        CHECK_EQ("erase: DQ3 1", s1 & 0x08u, 0x08u);
+        CHECK_EQ("erase: DQ6 toggles", (s1 ^ s2) & 0x40u, 0x40u);
+        now = 100000u;
+        ng_bus_write(&bus, 0x2000, 0xB0, 2, NULL);
+        now = 900000u;
+        CHECK_EQ("suspended: DQ7 1", ng_bus_read(&bus, 0x2000, 2, NULL) & 0x80u, 0x80u);
+        ng_bus_write(&bus, 0x2000, 0x30, 2, NULL);
+        now = 900000u + 290000u;
+        CHECK_EQ("resumed: still erasing", ng_bus_read(&bus, 0x2000, 2, NULL) & 0x80u, 0u);
+        now = 900000u + 310000u;
+        CHECK_EQ("erase done", ng_bus_read(&bus, 0x2000, 2, NULL), 0xFFFFu);
+    }
+
     ng_flash_free(&f);
 }

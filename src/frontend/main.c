@@ -22,6 +22,12 @@
 
 #define ROM_FILE "SYM.ROM"
 #define FLASH_FILE "FLASH.BIN"
+/* The phone's own writes to its flash (the C: drive, its settings), kept
+ * between runs: "NGFLCHG1", then for every 64 KB block that differs from
+ * the installed firmware its offset (32 bit, little-endian) and contents. */
+#define CHANGES_FILE  "FLASH-CHANGES.BIN"
+#define CHANGES_MAGIC "NGFLCHG1"
+#define CHANGES_BLOCK 0x10000u
 #define IMEI_FILE "IMEI.txt"
 #define CID_FILE "CID.txt"
 
@@ -45,6 +51,9 @@ static void usage(void)
         "  --fullscreen     start fullscreen (F11 toggles while running)\n"
         "  --imei IMEI      use this IMEI for this run only\n"
         "  --cid CID        use this memory card CID for this run only\n"
+        "  --fresh          start from the installed firmware: ignore the kept\n"
+        "                   C: drive and settings, and keep nothing from this run\n"
+        "  --screenshot F   save the screen to the BMP file F when the run ends\n"
         "  --trace          log every instruction\n"
         "  --trace-from N   log every instruction from CPU cycle N on\n"
         "  --lenient        raise external aborts on unmapped accesses instead of stopping\n",
@@ -270,6 +279,7 @@ static int install_sym_rom(Input *in)
     }
     if (!save_installed(ROM_FILE, in->data, in->size, &dst)) return 1;
     remove_installed(FLASH_FILE);
+    remove_installed(CHANGES_FILE);
     printf("installed %s\n  -> %s\n", in->path, dst);
     printf("  a SYM.ROM dump fills only the first flash chip; install the firmware\n"
            "  files instead for a complete phone\n");
@@ -322,6 +332,7 @@ static int install_firmware(Input *in, int n)
     if (!save_installed(FLASH_FILE, image, NG_FLASH_IMAGE_SIZE, &dst)) { free(image); return 1; }
     free(image);
     remove_installed(ROM_FILE);
+    remove_installed(CHANGES_FILE);
     for (i = 0; i < n; i++)
         printf("%s %s (%s, %lu blocks)\n", i == mcu ? "MCU file     " : "language pack",
                in[i].path, in[i].fw.name, (unsigned long)in[i].fw.blocks);
@@ -441,15 +452,81 @@ static int cmd_info(void)
     return 0;
 }
 
+/* Puts the kept flash changes (CHANGES_FILE) into image. */
+static void load_flash_changes(u8 *image)
+{
+    char *path = data_path(CHANGES_FILE);
+    size_t size = 0, pos;
+    const size_t rec = 4 + CHANGES_BLOCK, head = sizeof CHANGES_MAGIC - 1;
+    u8 *data = path ? (u8 *)SDL_LoadFile(path, &size) : NULL;
+    if (!data) { SDL_free(path); return; }
+    if (size < head || memcmp(data, CHANGES_MAGIC, head) || (size - head) % rec) {
+        fprintf(stderr, "%s is damaged: starting from the installed firmware\n", path);
+    } else {
+        for (pos = head; pos < size; pos += rec) {
+            u32 off = (u32)data[pos] | (u32)data[pos + 1] << 8 | (u32)data[pos + 2] << 16 |
+                      (u32)data[pos + 3] << 24;
+            if (off % CHANGES_BLOCK || off >= NG_FLASH_IMAGE_SIZE) continue;
+            memcpy(image + off, data + pos + 4, CHANGES_BLOCK);
+        }
+        ng_log(NG_LOG_INFO, "flash changes from %s: %lu blocks", path,
+               (unsigned long)((size - head) / rec));
+    }
+    SDL_free(data);
+    SDL_free(path);
+}
+
+/* Keeps the blocks of the machine's flash that differ from the installed
+ * firmware in CHANGES_FILE. */
+static void save_flash_changes(NgMachine *m, const u8 *installed)
+{
+    char *path = data_path(CHANGES_FILE);
+    const size_t rec = 4 + CHANGES_BLOCK, head = sizeof CHANGES_MAGIC - 1;
+    u8 *out = (u8 *)malloc(head + rec * (NG_FLASH_IMAGE_SIZE / CHANGES_BLOCK));
+    size_t n = head;
+    u32 off;
+    int i;
+    if (!path || !out) { SDL_free(path); free(out); return; }
+    memcpy(out, CHANGES_MAGIC, head);
+    for (off = 0; off < NG_FLASH_IMAGE_SIZE; off += CHANGES_BLOCK) {
+        const NgFlash *f;
+        const u8 *now;
+        i = (int)(off / NG_FLASH_CHIP_SIZE);
+        f = &m->flash[i];
+        now = f->ram ? f->ram + (off % NG_FLASH_CHIP_SIZE) : m->rom + off;
+        if (!memcmp(now, installed + off, CHANGES_BLOCK)) continue;
+        out[n] = (u8)off; out[n + 1] = (u8)(off >> 8);
+        out[n + 2] = (u8)(off >> 16); out[n + 3] = (u8)(off >> 24);
+        memcpy(out + n + 4, now, CHANGES_BLOCK);
+        n += rec;
+    }
+    if (n == head) SDL_RemovePath(path);
+    else if (!SDL_SaveFile(path, out, n)) fprintf(stderr, "cannot write %s: %s\n", path, SDL_GetError());
+    else ng_log(NG_LOG_INFO, "flash changes kept in %s: %lu blocks", path,
+                (unsigned long)((n - head) / rec));
+    free(out);
+    SDL_free(path);
+}
+
+/* Writes the LCD picture to a BMP file. */
+static void save_screenshot(NgMachine *m, const char *path)
+{
+    SDL_Surface *s = SDL_CreateSurfaceFrom(NG_LCD_W, NG_LCD_H, SDL_PIXELFORMAT_XRGB4444,
+                                           m->framebuffer, NG_LCD_W * 2);
+    if (!s || !SDL_SaveBMP(s, path)) fprintf(stderr, "cannot save %s: %s\n", path, SDL_GetError());
+    else printf("screen saved to %s\n", path);
+    SDL_DestroySurface(s);
+}
+
 static int cmd_run(int argc, char **argv)
 {
     NgHostOptions opt;
-    const char *app_dir = NULL, *imei_arg = NULL, *cid_arg = NULL;
+    const char *app_dir = NULL, *imei_arg = NULL, *cid_arg = NULL, *shot = NULL;
     char imei[NG_IMEI_DIGITS + 1], err[96], cid_hex[2 * NG_CID_BYTES + 1], cid_desc[160];
     u8 cid[NG_CID_BYTES];
-    int i, trace = 0, lenient = 0, code, from_rom;
+    int i, trace = 0, lenient = 0, code, from_rom, fresh = 0;
     u64 trace_from = 0;
-    u8 *flash;
+    u8 *flash, *image;
     SDL_PathInfo pi;
     NgMachine *m;
 
@@ -459,11 +536,13 @@ static int cmd_run(int argc, char **argv)
         else if (!strcmp(argv[i], "--trace")) trace = 1;
         else if (!strcmp(argv[i], "--trace-from") && i + 1 < argc) { trace = 1; trace_from = strtoull(argv[++i], NULL, 0); }
         else if (!strcmp(argv[i], "--lenient")) lenient = 1;
+        else if (!strcmp(argv[i], "--fresh")) fresh = 1;
         else if (!strcmp(argv[i], "--fullscreen")) opt.fullscreen = 1;
         else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) opt.max_cycles = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) opt.scale = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--imei") && i + 1 < argc) imei_arg = argv[++i];
         else if (!strcmp(argv[i], "--cid") && i + 1 < argc) cid_arg = argv[++i];
+        else if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
         else if (argv[i][0] == '-' && argv[i][1] == '-') { usage(); return 1; }
         else app_dir = argv[i];
     }
@@ -491,12 +570,17 @@ static int cmd_run(int argc, char **argv)
     flash = load_installed_flash(&from_rom);
     if (!flash) return 1;
 
+    image = (u8 *)malloc(NG_FLASH_IMAGE_SIZE);
     m = (NgMachine *)malloc(sizeof *m);
-    if (!m || !ng_machine_init(m, flash)) {
-        SDL_free(flash); free(m);
+    if (image) {
+        memcpy(image, flash, NG_FLASH_IMAGE_SIZE);
+        if (!fresh) load_flash_changes(image);
+    }
+    if (!image || !m || !ng_machine_init(m, image)) {
+        SDL_free(flash); free(image); free(m);
         return 1;
     }
-    SDL_free(flash);
+    free(image);
     if (from_rom)
         ng_log(NG_LOG_WARN, "running a SYM.ROM dump: only the first flash chip is filled; "
                             "install the firmware files for a complete phone");
@@ -512,6 +596,9 @@ static int cmd_run(int argc, char **argv)
     ng_log(NG_LOG_INFO, "memory card CID %s (%s)", cid_hex, cid_desc);
 
     code = ng_host_run(m, &opt);
+    if (shot) save_screenshot(m, shot);
+    if (!fresh) save_flash_changes(m, flash);
+    SDL_free(flash);
     ng_machine_free(m);
     free(m);
     return code;

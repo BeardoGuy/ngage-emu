@@ -130,6 +130,13 @@
  *              bits 7-8 (and checks bits 6-8) to be set, its error path
  *              reads bits 4, 5, 7 and 8. Reads 0x1C0 [HYP: transmitter
  *              empty and the line idle]; writes are kept apart.
+ *         +14  events [ROM]: euart1.pdd, the Symbian serial driver
+ *              on this port, empties the transmit FIFO (waits until
+ *              the two nibbles of +5C match) and then waits, with
+ *              interrupts off, for bit 2 here; its interrupt handler
+ *              tests bit 4 and writes 0x10 back. [HYP] Bit 2 =
+ *              transmission finished, written 1 clears a bit. Nothing
+ *              is sent anywhere, so bit 2 always reads 1.
  *     second-level interrupt groups (16 bit) [ROM]: ENOS's two interrupt
  *     tables (flash 0x312AD4 and 0x2CDDF8, 20-byte entries: pending,
  *     disable, enable, bit, width) give seven groups, each laid out like
@@ -294,6 +301,16 @@
 /* MMC host controller and card, see mmc.h. */
 #define MMC        0x120600u
 #define LCD_IDLE   0x4u
+#define LCD_CFG_PIXELS 0x80000000u   /* +00 bit 31: +08 carries picture data */
+#define LCD_CFG_MODE(c) (((c) >> 16) & 0xFFFu)
+#define LCD_MODE_CMD   0x920u
+#define LCD_RAMWR      0x5Cu
+#define DMA_CFG    0x120060u
+#define DMA_BASE   0x120300u
+#define DMA_STEP   0x40u
+#define DMA_SRC0   6           /* bank 0 interrupt source of channel 0 */
+#define DMA_WORD_NS 150u       /* [HYP] time per 32-bit word moved */
+static void dma_finish(NgAsic *a, int ch);
 #define CHIP_REV   0x14B000u
 #define CHIP_REV_VALUE 0x0082u
 #define FRAME      0x150112u
@@ -311,6 +328,8 @@ static const u32 grp_enable[NG_IRQ_GROUPS]  = {
 #define FRAME_CMP_BIT 0x0100u        /* group 2, see the frame counter */
 #define FRAME_TICK_BIT 0x0080u
 #define FBUS_STATUS_IDLE 0x01C0u     /* [HYP] see the FBUS notes above */
+#define FBUS_EVENTS      0x14u        /* event register, see the FBUS notes */
+#define FBUS_TX_DONE     0x0004u
 #define FRAME_RELOAD_RESET 0x9Fu
 #define SBUS       0x150420u
 #define SBUS_READ  0x0100u
@@ -429,7 +448,7 @@ static const PlainReg plain_regs[] = {
     { 0x14F008, 2, "[ROM] bootstrap 0x617C sets bit 1 (read-modify-write, IRQs off)" },
     { 0x14F010, 2, "[ROM] bootstrap 0x61F0 sets bits 4 and 6 (read-modify-write, IRQs off)" },
     { 0x150034, 2, "[ROM] bootstrap 0x3A98 writes 0x20, then 4" },
-    { 0x150000, 2, "[ROM] bootstrap 0x2EA0 tests bits 1-3; when any is set it runs the SDRAM pattern test (0x60BC) [HYP] reset causes other than power-on, so 0 after power-on" },
+    { 0x150000, 2, "[ROM] bootstrap 0x2EA0 tests bits 1-3; when any is set it runs the SDRAM pattern test (0x60BC) [HYP] reset causes other than power-on, so 0 after power-on. ENOS's reset routine (0x514C1138) writes 4 here (8 for its reason 12) and then loops, but the kernel also writes 4 here (through 0x50324608) during a normal boot: meaning unknown" },
     { 0x15021A, 2, "[ROM] kernel 0x50382E64 read-modify-write (mask 0xFFF9, value 6)" },
     { 0x150216, 2, "[ROM] kernel 0x50382E74 sets bits 4-5 (read-modify-write)" },
     { 0x14F00A, 2, "[ROM] kernel 0x503F3278 and 0x503F3288 set bits 10-11 and 0-3 (read-modify-write)" },
@@ -636,7 +655,17 @@ void ng_asic_set_source(NgAsic *a, int id, int level)
  * request, sent DSP_HELLO_DELAY_US after release but not before ENOS has
  * set up the mailboxes (Hw_mdi.c clears the ring indices at 308M cycles,
  * after the release at 284M) and enabled their interrupt. Messages ENOS
- * sends to the DSP are taken and logged, and not answered yet.
+ * sends to the DSP are taken and logged; only the link check below is
+ * answered.
+ *
+ * Link check [ROM]: ENOS's MDI receive task (0x514C4970) counts its
+ * wake-ups, one for every batch of DSP messages. A supervisor
+ * (0x514C4C74, run from 0x514C6738) looks at that count now and then:
+ * when the DSP has been quiet it sends it resource 0xDA, message 0
+ * (frame 12 7C 00 DA 00 04 00 00 00 00, built at 0x514BD0CC), and when
+ * the DSP is still quiet at the next look it resets the phone with
+ * reason 9 (0x514C4C9A). [HYP] The DSP answers with the same frame
+ * turned around, message id + 1.
  */
 #define DSP_RELEASE      0x14B004u
 #define DSP_RELEASE_RUN  0x0500u
@@ -652,6 +681,7 @@ void ng_asic_set_source(NgAsic *a, int id, int level)
 #define PN_DEV_DSP       0x7Cu
 #define PN_RES_ROUTER    0xD0u
 #define PN_REGISTER_REQ  0x04u
+#define PN_RES_LINK_CHECK 0xDAu
 
 static u16 mdi_get(const NgAsic *a, u32 off)
 {
@@ -713,6 +743,14 @@ static void dsp_take(NgAsic *a)
         }
         a->dsp_m2d_msgs++;
         r = (r + words) % MDI_RING_WORDS;
+        if (n >= 10 && b[3] == PN_RES_LINK_CHECK && len == 4) {
+            u8 reply[10];
+            memcpy(reply, b, sizeof reply);
+            reply[1] = b[2];
+            reply[2] = b[1];
+            reply[7] = (u8)(b[7] + 1u);
+            dsp_send(a, reply, sizeof reply);
+        }
     }
     mdi_put(a, MDI_M2D_READ, (u16)r);
 }
@@ -922,6 +960,8 @@ void ng_asic_advance(NgAsic *a, u64 now)
     dsp_advance(a, now);
     sim_advance(a, now);
     if (a->mmc.done_at && now >= a->mmc.done_at) { ng_mmc_advance(&a->mmc, now); mmc_lines(a); }
+    for (n = 0; n < NG_DMA_CHANNELS; n++)
+        if (a->dma_done_at[n] && now >= a->dma_done_at[n]) dma_finish(a, n);
     if (!d) return;
     {
         u64 ticks;
@@ -996,7 +1036,90 @@ u64 ng_asic_next_event(const NgAsic *a)
     if (a->sim_next_at && a->sim_next_at < best) best = a->sim_next_at;
     if (a->sim_txdone_at && a->sim_txdone_at < best) best = a->sim_txdone_at;
     if (ng_mmc_next_event(&a->mmc) < best) best = ng_mmc_next_event(&a->mmc);
+    for (n = 0; n < NG_DMA_CHANNELS; n++)
+        if (a->dma_done_at[n] && a->dma_done_at[n] < best) best = a->dma_done_at[n];
     return best;
+}
+
+/* --- display panel ---------------------------------------------------- */
+
+/* [ROM] lcd.ldd sends the panel a command with +00 = 0x0920xxxx and the
+ * command byte in +08, its parameters with +00 = 0x0924nnnn (nnnn = bytes
+ * minus one), and a picture with +00 = 0x8924nnnn followed by the pixels,
+ * which DMA channel 1 moves from SDRAM to +08 as 32-bit words. The
+ * command set looks like Epson's (0x15 column and 0x75 page address,
+ * 0x5C write memory, 0x94 sleep out, 0xAF display on). The first picture
+ * is 0xD680 bytes = 176 x 208 pixels of 12 bits, sent as 0x4780 words of
+ * two 16-bit pixels. [EXT] (MiSTer core) the low 12 bits of each half are
+ * one 4:4:4 pixel, low half first. [HYP] The address window is the whole
+ * screen and write-memory starts at its top left (the window parameters
+ * are not decoded yet). */
+static void lcd_data(NgAsic *a, u32 v)
+{
+    a->lcd_data = v;
+    a->lcd_words++;
+    if (a->lcd_cfg & LCD_CFG_PIXELS) {
+        int i;
+        for (i = 0; i < 2 && a->lcd_fb && a->lcd_pixels; i++) {
+            a->lcd_fb[a->lcd_pos] = (u16)((v >> (16 * i)) & 0x0FFFu);
+            a->lcd_pos = (a->lcd_pos + 1u) % a->lcd_pixels;
+        }
+        return;
+    }
+    if (LCD_CFG_MODE(a->lcd_cfg) == LCD_MODE_CMD) {
+        a->lcd_cmd = (u8)v;
+        if (a->lcd_cmd == LCD_RAMWR) a->lcd_pos = 0;
+    }
+}
+
+/* --- DMA controller ---------------------------------------------------- */
+
+/* [ROM] Seven channels (ekern refuses a channel above 6, 0x50324BD4) of
+ * 16 words at 0x120300 + 0x40 * n; the kernel's accessors (0x50324B8C-
+ * 0x50324CF8) reach +04 to +2C. For the LCD picture lcd.ldd programs
+ * channel 1 as: +04 = 1, +08 = 0, +18 = 4, +1C = 0x20, +20 = 0x10121208
+ * (the LCD data port), +24 = 0, +28 = 0x20, +14 = 0x0A000020 (SDRAM),
+ * +10 = 0, +2C = 0x477F, then +08 = 2. 0x120060 holds 4 bits per channel,
+ * cleared through +68 and set through +64 (0x50324D04).
+ * [EXT] (MiSTer core) +08 = 2 starts, 0 stops; +14 source, +20
+ * destination, +2C count: 32-bit words minus one towards the LCD port,
+ * but bytes for the card port (0x10120624; card transfers are not
+ * modelled yet). Addresses 0x10xxxxxx are the peripherals at 0x0Cxxxxxx.
+ * [HYP] +18 / +24 are the source / destination step in bytes; when the
+ * transfer ends +08 reads 0 and the channel's interrupt (bank 0 source
+ * 6 + n, the kernel's DMA0-DMA6) is raised. */
+static u32 dma_addr(u32 x)
+{
+    return (x >> 28) == 1u ? x - 0x04000000u : x;
+}
+
+static void dma_finish(NgAsic *a, int ch)
+{
+    u32 *r = a->dma_reg[ch];
+    u32 src = r[5], dst = r[8], n = r[11] + 1u, i;
+    int cyc = 0;
+    a->dma_done_at[ch] = 0;
+    for (i = 0; i < n; i++) {
+        u32 w = ng_bus_read(a->bus, dma_addr(src), 4, &cyc);
+        ng_bus_write(a->bus, dma_addr(dst), w, 4, &cyc);
+        src += r[6];
+        dst += r[9];
+    }
+    r[2] = 0;
+    ng_asic_set_source(a, DMA_SRC0 + ch, 1);
+}
+
+static void dma_write(NgAsic *a, u32 off, u32 v)
+{
+    int ch = (int)(off / DMA_STEP), reg = (int)((off % DMA_STEP) >> 2);
+    a->dma_reg[ch][reg] = v;
+    if (reg != 2) return;
+    if (v == 2u) {
+        u64 words = (u64)a->dma_reg[ch][11] + 1u;
+        a->dma_done_at[ch] = a->cpu->cycles + 1u + words * DMA_WORD_NS * a->cpu_hz / 1000000000u;
+    } else if (v == 0u) {
+        a->dma_done_at[ch] = 0;
+    }
 }
 
 /* --- memory controller ------------------------------------------------ */
@@ -1064,6 +1187,9 @@ static u32 periph_read(void *ctx, u32 off, int size)
         if (off == GPIO + 0x14) return a->gpio_dir;
         if (off == GPIO + 0x18) return a->gpio_cfg;
         if (off >= MMC && off < MMC + 4u * NG_MMC_REGS) { u32 v = ng_mmc_read(&a->mmc, off - MMC); mmc_lines(a); return v; }
+        if (off == DMA_CFG) return a->dma_cfg;
+        if (off >= DMA_BASE && off < DMA_BASE + NG_DMA_CHANNELS * DMA_STEP)
+            return a->dma_reg[(off - DMA_BASE) / DMA_STEP][((off - DMA_BASE) % DMA_STEP) >> 2];
         if (off == LCD_IF) return a->lcd_cfg;
         if (off == LCD_IF + 4) return (a->lcd_ctrl & ~LCD_IDLE) | LCD_IDLE;
         /* [ROM] lcd.ldd reads the panel back after a command written with
@@ -1122,6 +1248,7 @@ static u32 periph_read(void *ctx, u32 off, int size)
     if (size == 2 && (off == SETCLR || off == SETCLR + 2)) return a->setclr;
     if (size == 2 && off >= FBUS && off < FBUS + 2u * NG_FBUS_REGS) {
         if (off == FBUS + 4) return FBUS_STATUS_IDLE;
+        if (off == FBUS + FBUS_EVENTS) return (u16)(a->fbus[FBUS_EVENTS >> 1] | FBUS_TX_DONE);
         return a->fbus[(off - FBUS) >> 1];
     }
     if (size == 2) {
@@ -1331,7 +1458,11 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
         if (off >= MMC && off < MMC + 4u * NG_MMC_REGS) { ng_mmc_write(&a->mmc, off - MMC, v, a->cpu->cycles); mmc_lines(a); return; }
         if (off == LCD_IF) { a->lcd_cfg = v; return; }
         if (off == LCD_IF + 4) { a->lcd_ctrl = v; return; }
-        if (off == LCD_IF + 8) { a->lcd_data = v; a->lcd_words++; return; }
+        if (off == LCD_IF + 8) { lcd_data(a, v); return; }
+        if (off == DMA_CFG) { a->dma_cfg = v; return; }
+        if (off == DMA_CFG + 4) { a->dma_cfg |= v; return; }
+        if (off == DMA_CFG + 8) { a->dma_cfg &= ~v; return; }
+        if (off >= DMA_BASE && off < DMA_BASE + NG_DMA_CHANNELS * DMA_STEP) { dma_write(a, off - DMA_BASE, v); return; }
         if (off >= INTC_IRQ && off < INTC_IRQ + NG_INTC_BANKS * INTC_STEP) {
             int b = (int)((off - INTC_IRQ) / INTC_STEP);
             u32 r = off & 0x3F;
@@ -1371,6 +1502,7 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
     }
     if (size == 2 && off == SETCLR) { a->setclr |= (u16)v; return; }
     if (size == 2 && off >= FBUS && off < FBUS + 2u * NG_FBUS_REGS) {
+        if (off == FBUS + FBUS_EVENTS) { a->fbus[FBUS_EVENTS >> 1] &= (u16)~v; return; }
         a->fbus[(off - FBUS) >> 1] = (u16)v;
         return;
     }
@@ -1426,10 +1558,14 @@ void ng_asic_reset(NgAsic *a)
 {
     NgBus *bus = a->bus;
     ArmCpu *cpu = a->cpu;
+    u16 *fb = a->lcd_fb;
+    u32 pixels = a->lcd_pixels;
     /* [HYP] Everything reads as zero after reset until measured. */
     memset(a, 0, sizeof *a);
     a->bus = bus;
     a->cpu = cpu;
+    a->lcd_fb = fb;
+    a->lcd_pixels = pixels;
     a->cpu_hz = SYSCLK_HZ;
     a->now = cpu->cycles;
     a->sbus_regs[NG_SBUS_ID_REG] = NG_SBUS_ID;

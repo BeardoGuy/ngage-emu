@@ -62,6 +62,8 @@
 #define NG_PLAIN_REGS    128        /* room for asic.c's plain_regs table */
 #define NG_DPLLS         3
 #define NG_SIM_REGS      16         /* 0x150800..0x15081F, 16-bit */
+#define NG_DMA_CHANNELS  7          /* 0x120300..0x1204BF, see asic.c */
+#define NG_DMA_REGS      16         /* 32-bit registers per channel */
 
 typedef struct NgTimer {
     u32 mode, served, prescaler, counter, reload;
@@ -96,6 +98,14 @@ typedef struct NgAsic {
     /* Display interface at 0x121200, see asic.c. */
     u32 lcd_cfg, lcd_ctrl, lcd_data;
     u64 lcd_words;                  /* data words sent, for the log */
+    u16 *lcd_fb;                    /* the panel's picture (XRGB4444), set by the machine */
+    u32 lcd_pixels;                 /* pixels in lcd_fb */
+    u32 lcd_pos;                    /* next pixel the panel writes */
+    u8 lcd_cmd;                     /* last panel command */
+    /* DMA controller at 0x120060 and 0x120300, see asic.c. */
+    u32 dma_cfg;                    /* 0x120060: 4 bits per channel */
+    u32 dma_reg[NG_DMA_CHANNELS][NG_DMA_REGS];
+    u64 dma_done_at[NG_DMA_CHANNELS];   /* cycle a running transfer ends; 0: idle */
     /* Serial bus to the companion chips at 0x150420, see asic.c. */
     u16 sbus_len, sbus_cmd, sbus_data, sbus_data_hi;
     u32 sbus_regs[0x200];           /* by register address */

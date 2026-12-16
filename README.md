@@ -29,7 +29,7 @@ ngage-emu imei 490154203237518     # sets the virtual phone's IMEI (kept)
 ngage-emu cid 02544D4E47414745311012345678378D  # sets the memory card's CID (kept)
 ```
 
-Run options: `--headless`, `--cycles N`, `--scale N`, `--fullscreen`, `--imei IMEI`, `--cid CID`, `--trace`, `--lenient`.
+Run options: `--headless`, `--cycles N`, `--scale N`, `--fullscreen`, `--imei IMEI`, `--cid CID`, `--fresh`, `--screenshot FILE.bmp`, `--trace`, `--lenient`.
 
 The IMEI is 15 digits; given 14, the check digit is added. Without one the
 phone has 000000000000000. `ngage-emu imei` shows the current one, and
@@ -71,5 +71,12 @@ writes the contents of the phone's three flash chips to the user data
 directory (on Windows `%APPDATA%\ngage-emu\FLASH.BIN`). A `SYM.ROM` dump
 is still accepted, but it fills only the first chip, so the boot stops
 early with it.
+
+What the phone writes to its flash, its C: drive and its settings, is
+kept next to it in `FLASH-CHANGES.BIN` and used by the next run, like a
+real phone keeps it. `run --fresh` starts from the installed firmware and
+keeps nothing; installing firmware again deletes the file. On the first
+boot the phone formats its C: drive itself, which takes a while on the
+logo screen.
 
 Hardware facts from the NEM-4 service manual and the ROM: `docs/HARDWARE.md`.

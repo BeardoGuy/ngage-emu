@@ -26,6 +26,53 @@
 /* [ROM] RAM: kind-2 region at 0x0A000000, 16 MB, the size of the NEM-4's
  * 128 Mbit SDRAM. The bootstrap probes it with test patterns. */
 #define SDRAM_PA       0x0A000000u
+
+/* --- first boot: C: drive -------------------------------------------------
+ *
+ * [ROM] C: is a Lffs file system in the upper half of the chip at
+ * 0x02000000 (flash 0x400000-0x7FFFFF of that chip, medint.pdd). The
+ * service files do not fill it, so an installed image has it erased.
+ * EStart (0x503EEB40) mounts Lffs on C:; when that fails it asks ENOS for
+ * the "AUX start-up reason" and formats C: (0x503EE990) only for 105;
+ * for any other value it puts a RAM drive on C:, and Starter then stops
+ * because C: is not flash (0x5096D24C). ENOS keeps the reason in its
+ * permanent memory (PMM, item 0xD4/3, read at 0x516689D4) and, when the
+ * item is missing ("EKIF: AUX startup reason not found from PMM"), uses
+ * 100 (0x516689FC: movs r0, #100, after the lookup answered 0x11).
+ * [HYP] Stand-in until the PMM area is understood or dumped: while C: is
+ * still erased, that default reads 105, so the phone's own code formats
+ * C: as a phone does after a service format of its user area. */
+#define AUX_START_PC       0x516689FCu   /* movs r0, #100 (Thumb) */
+#define AUX_START_INSN     0x2064u
+#define AUX_START_FORMAT   105u
+#define CDRIVE_CHIP        1
+#define CDRIVE_OFFSET      0x00400000u
+#define CDRIVE_SIZE        0x00400000u
+
+static int aux_start_hook(ArmCpu *c, void *ctx)
+{
+    (void)ctx;
+    if (!(c->cpsr & PSR_T)) return 0;
+    c->r[0] = AUX_START_FORMAT;
+    c->next_pc = c->pc + 2u;
+    ng_log(NG_LOG_INFO, "C: is erased: AUX start-up reason %u, so the phone formats C: [HYP]",
+           AUX_START_FORMAT);
+    return 1;
+}
+
+/* Installs the stand-in above when C: is erased and the firmware has the
+ * expected instruction there. */
+static void cdrive_first_boot(NgMachine *m)
+{
+    const u8 *c = m->rom + (size_t)CDRIVE_CHIP * NG_FLASH_CHIP_SIZE + CDRIVE_OFFSET;
+    const u8 *insn = m->rom + (AUX_START_PC - 0x51400000u);
+    u32 i;
+    for (i = 0; i < CDRIVE_SIZE; i++) if (c[i] != 0xFF) return;
+    if ((u16)(insn[0] | (insn[1] << 8)) != AUX_START_INSN) return;
+    m->cpu.fw_hook_pc = AUX_START_PC;
+    m->cpu.fw_hook = aux_start_hook;
+    m->cpu.fw_hook_ctx = m;
+}
 #define SDRAM_SIZE     0x01000000u
 #define SDRAM_COST_N   4
 #define SDRAM_COST_S   1
@@ -57,6 +104,11 @@ int ng_machine_init(NgMachine *m, const u8 *flash)
 
     arm_init(&m->cpu, &m->bus);
     ng_asic_init(&m->asic, &m->bus, &m->cpu);
+    for (i = 0; i < NG_FLASH_CHIPS; i++)
+        ng_flash_set_clock(&m->flash[i], &m->cpu.cycles, &m->asic.cpu_hz);
+    m->asic.lcd_fb = m->framebuffer;
+    m->asic.lcd_pixels = NG_LCD_W * NG_LCD_H;
+    cdrive_first_boot(m);
     ng_machine_reset(m);
     return 1;
 }

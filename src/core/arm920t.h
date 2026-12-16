@@ -119,6 +119,13 @@ typedef struct ArmCpu {
      * when it has emulated the routine and set next_pc to the return. */
     int (*rom_hle)(struct ArmCpu *c, void *ctx, u32 off);
     void *rom_hle_ctx;
+
+    /* One stand-in for a value the emulated phone lacks (machine.c):
+     * called before the instruction at fw_hook_pc runs; returns 1 when it
+     * has done that instruction's work and set next_pc. */
+    u32 fw_hook_pc;
+    int (*fw_hook)(struct ArmCpu *c, void *ctx);
+    void *fw_hook_ctx;
 } ArmCpu;
 
 void arm_init(ArmCpu *cpu, NgBus *bus);

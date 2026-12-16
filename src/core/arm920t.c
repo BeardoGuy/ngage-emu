@@ -244,6 +244,9 @@ void arm_reset(ArmCpu *c)
     u64 cycles = c->cycles;
     int (*rom_hle)(struct ArmCpu *, void *, u32) = c->rom_hle;
     void *rom_hle_ctx = c->rom_hle_ctx;
+    u32 fw_hook_pc = c->fw_hook_pc;
+    int (*fw_hook)(struct ArmCpu *, void *) = c->fw_hook;
+    void *fw_hook_ctx = c->fw_hook_ctx;
     memset(c, 0, sizeof *c);
     c->bus = bus;
     c->strict = strict;
@@ -252,6 +255,9 @@ void arm_reset(ArmCpu *c)
     c->cycles = cycles;
     c->rom_hle = rom_hle;
     c->rom_hle_ctx = rom_hle_ctx;
+    c->fw_hook_pc = fw_hook_pc;
+    c->fw_hook = fw_hook;
+    c->fw_hook_ctx = fw_hook_ctx;
     c->lfsr = 0xACE1u;
     /* Registers other than CPSR are UNPREDICTABLE after reset; zero them
      * so runs are deterministic. CPSR: SVC, IRQ and FIQ masked, ARM. */
@@ -291,6 +297,11 @@ ArmStop arm_run(ArmCpu *c, u64 budget)
         if (c->irq_line && !(c->cpsr & PSR_I)) {
             enter_exception(c, 0x18, ARM_MODE_IRQ, c->next_pc + 4u, 0);
             c->cycles += (u64)c->insn_cycles;
+            continue;
+        }
+
+        if (c->fw_hook && c->pc == c->fw_hook_pc && c->fw_hook(c, c->fw_hook_ctx)) {
+            c->cycles += 1u;
             continue;
         }
 

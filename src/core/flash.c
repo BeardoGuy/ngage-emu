@@ -43,6 +43,17 @@
  * C: partition, never the ROM image. */
 #define FLASH_SECTOR    0x00010000u
 
+/* [DS] Sector erase time, typical (data sheet "Erase and Programming
+ * Performance": 0.4 s typical, 5 s maximum, per 32 Kword sector). */
+#define FLASH_ERASE_US  400000u
+
+/* [DS] The part has four banks of 16 Mbit (2 MB each, CFI bank region
+ * information); an erase makes only its own bank read status, the others
+ * still read the array (simultaneous read/write). On the NEM-4 the C:
+ * drive fills the two upper banks of the chip at 0x02000000, the ROM code
+ * the lower two. */
+#define FLASH_BANK      0x00200000u
+
 /* [ROM] Word 03: bit 0 must be clear for this part (see above). */
 #define BDS643_WORD3    0x0010u
 
@@ -83,10 +94,54 @@ static int ensure_ram(NgFlash *f)
     return 1;
 }
 
+/* Ends the erase once its time is up. */
+static void erase_update(NgFlash *f)
+{
+    if (f->erasing && !f->suspended && f->now && *f->now >= f->erase_end)
+        f->erasing = 0;
+}
+
+/* [DS] Status word read from the erasing bank ("Write Operation Status",
+ * Table 12): during the erase DQ7 = 0 (complement of the erased data),
+ * DQ6 toggles on every read, DQ3 = 1 (the sector erase timer has run out:
+ * [HYP] the 50 us window for adding sectors is not modelled), DQ2 toggles
+ * when the read is in the erasing sector. In erase suspend, reads in the
+ * suspended sector give DQ7 = 1 and DQ2 toggling, DQ6 still. Other bits
+ * read 0 [HYP]. */
+static u16 erase_status(NgFlash *f, u32 off)
+{
+    int in_sector = (off & ~(FLASH_SECTOR - 1u)) == f->erase_sector;
+    u16 s;
+    if (f->suspended) {
+        if (in_sector) f->toggle ^= 0x0004u;
+        return (u16)(0x0080u | (f->toggle & 0x0044u));
+    }
+    f->toggle ^= in_sector ? 0x0044u : 0x0040u;
+    s = (u16)(0x0008u | (f->toggle & 0x0040u));
+    if (in_sector) s |= (u16)(f->toggle & 0x0004u);
+    return s;
+}
+
+/* 1 if a read at `off` returns erase status instead of the array. */
+static int reads_status(NgFlash *f, u32 off)
+{
+    erase_update(f);
+    if (!f->erasing) return 0;
+    if (f->suspended) return (off & ~(FLASH_SECTOR - 1u)) == f->erase_sector;
+    return (off & ~(FLASH_BANK - 1u)) == (f->erase_sector & ~(FLASH_BANK - 1u));
+}
+
 static u32 flash_read(void *ctx, u32 off, int size)
 {
     NgFlash *f = (NgFlash *)ctx;
     u32 lo, hi;
+    if (reads_status(f, off)) {
+        lo = erase_status(f, off);
+        if (size == 1) return (off & 1) ? lo >> 8 : lo & 0xFF;
+        if (size == 2) return lo;
+        hi = erase_status(f, off + 2);
+        return lo | (hi << 16);
+    }
     if (f->status) {
         /* Intel ready status (bit 7); the array is read-only here, so no
          * program or erase ever fails. [HYP] */
@@ -120,6 +175,24 @@ static void flash_write(void *ctx, u32 off, u32 v, int size)
     u32 hi = (off >> 13) & 0xFFu;    /* config value on word lines A12-A19 */
     v &= 0xFFFF;
     if (size != 2) { ng_bus_unhandled(f->bus, f->name, f->base + off, 1, size, v); return; }
+
+    /* [DS] While a sector erase runs the part takes only Erase Suspend
+     * (0xB0); while it is suspended, Erase Resume (0x30) continues it and
+     * the other sectors can be read and programmed. [HYP] Suspend takes
+     * effect at once (the data sheet allows up to 20 us). */
+    erase_update(f);
+    if (f->erasing && !f->suspended) {
+        if (v == 0xB0) {
+            f->suspended = 1;
+            f->erase_left = f->erase_end > *f->now ? f->erase_end - *f->now : 0;
+        }
+        return;
+    }
+    if (f->erasing && f->suspended && f->cycle == 0 && v == 0x30) {
+        f->suspended = 0;
+        f->erase_end = *f->now + f->erase_left;
+        return;
+    }
 
     /* Data cycle of a word program (after AA/55/A0): NOR programming only
      * clears bits, so AND the written value into the current contents.
@@ -179,6 +252,14 @@ static void flash_write(void *ctx, u32 off, u32 v, int size)
             u32 s = off & ~(FLASH_SECTOR - 1u);
             if (s < f->size) memset(f->ram + s, 0xFF,
                                     f->size - s < FLASH_SECTOR ? f->size - s : FLASH_SECTOR);
+            /* The data is erased at once; the part reads status until the
+             * erase time has passed. */
+            if (f->now && f->hz) {
+                f->erasing = 1;
+                f->suspended = 0;
+                f->erase_sector = s;
+                f->erase_end = *f->now + (u64)*f->hz / 1000000u * FLASH_ERASE_US;
+            }
         }
         return;
     }
@@ -194,6 +275,14 @@ void ng_flash_reset(NgFlash *f)
     f->config = 0;
     f->status = 0;
     f->lock_setup = 0;
+    f->erasing = 0;
+    f->suspended = 0;
+}
+
+void ng_flash_set_clock(NgFlash *f, const u64 *cycles, const u32 *hz)
+{
+    f->now = cycles;
+    f->hz = hz;
 }
 
 void ng_flash_free(NgFlash *f)
