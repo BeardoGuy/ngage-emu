@@ -425,6 +425,24 @@ static u16 lprf_read(NgAsic *a, u32 reg);
 static void lprf_write(NgAsic *a, u32 reg, u16 v);
 #define LPRF_BASE 0xA0u /* serial bus device 5: registers 0xA0-0xBF */
 
+/* Zocus, the current sensor, is serial bus device 4 (registers 0x80-0x9F;
+ * cbus.dll's table at 0x50383574 gives ENOS's logical registers 0x2D-0x45
+ * as device 4 registers 0-0x18) [ROM]. Register 0x80 is its chip id (see
+ * NG_SBUS_ID). ENOS's current measurement (0x51653CA4, answering the
+ * start-up self-test ST_CURRENT_CONS_TEST through resource 0x17) reads:
+ *     0x8F  a reference count; outside 1140-2650 it reports error 32765
+ *     0x95  the current sample (signed); 0 gives error 32766
+ *     0x8E  for the other measurement mode; must be 1 to 0xFFFF - 0x8F
+ * and turns them into the current with 0.5, 2200 and 1.0742: about
+ * (0x95 / 0x8F - 0.5) x 2200 mA (a sample of 64 gave -1037). The self-test
+ * fails when both of its two measurements are an error.
+ * [HYP] No sensor is modelled: these registers read fixed values, about
+ * -100 mA, until a phone's values are read. */
+#define ZOCUS_REF        0x8Fu
+#define ZOCUS_SAMPLE     0x95u
+#define ZOCUS_REF_VALUE  2200u /* [HYP] mid-range, the constant ENOS uses */
+#define ZOCUS_SAMPLE_VAL 1000u /* [HYP] */
+
 static void sbus_command(NgAsic *a, u16 cmd)
 {
     if (cmd & SBUS_READ) {
@@ -437,6 +455,12 @@ static void sbus_command(NgAsic *a, u16 cmd)
         }
         if ((sbus_index(cmd) & 0x1E0u) == LPRF_BASE) {
             v = lprf_read(a, sbus_index(cmd) & 0x1Fu);
+        }
+        if (sbus_index(cmd) == ZOCUS_REF) {
+            v = ZOCUS_REF_VALUE;
+        }
+        if (sbus_index(cmd) == ZOCUS_SAMPLE) {
+            v = ZOCUS_SAMPLE_VAL;
         }
         v &= sbus_mask(a);
         a->sbus_data = (u16)v;
@@ -905,7 +929,10 @@ static void dsp_advance(NgAsic *a, u64 now)
  * Requests to the DSP's program (resource 0x82) carry the receiving and
  * the sending object in bytes 6 and 7 of the payload, a transaction id
  * and the message id; ENOS's start-up self-test sends ST_ADSP_RUN_REQ
- * (0x2B) this way and expects ST_ADSP_RUN_RESP (0x8B) [ROM].
+ * (0x2B) this way and expects ST_ADSP_RUN_RESP (0x8B) [ROM] whose
+ * halfword at message offset 6 (after the transaction id, the message id
+ * and two halfwords; frame bytes 14-15) is the result, 0 = passed
+ * (St_product.c, 0x516A629A); the request leaves that halfword unset.
  * [HYP] The stand-in sends message 4 10 ms after the audio DSP is let
  * run, acknowledges every frame that asks for it, and answers each first
  * fragment of a resource 0x82 request with the same body, the objects
@@ -928,6 +955,7 @@ static void dsp_advance(NgAsic *a, u64 now)
 #define PN_RES_ADSP     0xD0u
 #define PN_RES_ADSP_ISI 0x82u /* requests to the audio DSP's program */
 #define ADSP_READY      0x04u /* message: the audio DSP has started */
+#define ST_ADSP_RUN_REQ 0x2Bu /* ENOS's start-up self-test of the audio DSP */
 
 static u16 uart_rx_take(NgAsic *a)
 {
@@ -1021,6 +1049,12 @@ static void adsp_frame(NgAsic *a, const u8 *f, u32 n)
         r[6] = f[7]; /* the sender's object (task) */
         r[7] = f[6];
         r[9] = (u8)(f[9] + 0x60u);
+        if (f[9] == ST_ADSP_RUN_REQ && len >= 10) {
+            /* ENOS (0x516A629A) reads the result from message offset 6,
+             * which its request leaves unset (0x5555). 0 = passed. */
+            r[14] = 0;
+            r[15] = 0;
+        }
         r[6 + len - 2] = 1;
         r[6 + len - 1] = (u8)(0x40u | (a->adsp_seq++ & 7u));
         adsp_send(a, r, 6 + len);
