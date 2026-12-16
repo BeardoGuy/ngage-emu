@@ -221,12 +221,39 @@ each access by name):
 | 0x3C01-0x3C0C | I2C | sets it up (the AIC23's control port [HYP]) |
 | 0x6C00 | external bus selection (EBSR) | reads it |
 
-Then the firmware writes the 32-bit word 0002 2222h to McBSP1 twice by
-hand (DXR2_1, DXR1_1): the first goes to the transmit shift register at
-once, the second waits for the transmit clock, which the device on the
-other end drives. It polls SPCR2_1 for XRDY for 90 million cycles (1.5 s
-at 60 MHz) and then sets up the watchdog (WDTCR2 0890h) [IMG; what the
-other device is, and what it answers, is not known yet].
+McBSP1 is a software UART to the main processor: the other end is the
+serial port at 0x0C150500 that Symbian's adspserver.exe opens through
+euart1.pdd as "ADSPComm" (see the stand-in in asic.c) [IMG, ROM]:
+
+- The DSP's first message, built in RAM before the send (word 0x22CC
+  on), is resource 0xD0, message 4: the one adspserver.exe waits for
+  before it talks to the DSP.
+- Sending: the encoder (program 0x03FC68) turns each byte into one
+  32-bit McBSP word: high word 0002h (a start pulse), then the 8 data
+  bits LSB first, inverted and masked with AAAAh, one two-clock cell a
+  bit: a 0 bit is a pulse half a bit long (cell 10), a 1 bit none
+  (cell 00), like IrDA SIR (whose pulse is 3/16 of a bit); the word's
+  other 14 bits are idle. The sender
+  (0x004C6B) points DMA channel 2 at the encoded words, writes the word
+  0002 2222h twice by hand (two 0x55 bytes: adspserver.exe starts its
+  own frames with two 0x55 bytes too) and waits for XRDY to hand the
+  rest to the DMA. Its transmit clock comes from the CLKX1 pin, so the
+  bit rate is set outside the DSP [what drives CLKX1 is not known].
+- Receiving: the start bit is the receive frame sync (FSR1, from
+  outside), then 9 words of 16 samples at the sample rate generator's
+  clock: 60 MHz / 29 = 2.069 MHz, 16 samples a bit, so 129.3 kbit/s
+  [IMG]. DMA channel 0 puts the 9 words of each byte in RAM; its
+  interrupt (DMAC0, program 0x01D3DB, decoder 0x00465E) reads 8 of
+  them, one data bit each, from the 10 middle samples (bits 3-12,
+  BAND 1FF8h).
+- The rate does not match the 57600 bit/s adspserver.exe asks the
+  serial driver for [ROM: 0x510ED752]; either the port's clock makes
+  that setting another rate on the line or the rate changes later
+  [open].
+
+Without the main processor the firmware waits 90 million cycles (1.5 s
+at 60 MHz) for the transmit clock after the two 0x55 bytes, then sets up
+the watchdog (WDTCR2 0890h).
 
 Memory [SPRS205K Figure 3-1]: on-chip RAM is bytes 0x000000-0x03FFFF
 (128K words), CE1 is bytes 0x400000-0x7FFFFF, where the flash answers

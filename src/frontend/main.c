@@ -43,7 +43,8 @@ static void usage(void)
             "                                  and the audio DSP's image (e.g. E403A400H450.USB),\n"
             "                                  or the folder holding them\n"
             "  ngage-emu info                  show the installed firmware\n"
-            "  ngage-emu adsp [--cycles N] [--trace] [--io] [--discover]\n"
+            "  ngage-emu adsp [--cycles N] [--trace] [--io] [--discover] [--dump W N]\n"
+            "                   [--disasm B N]\n"
             "                                  boot the audio DSP on its own and show where it stops\n"
             "  ngage-emu run [options] <dir>   boot and run the application in <dir>\n"
             "  ngage-emu keys                  show the keyboard and gamepad layout\n"
@@ -578,6 +579,7 @@ static int cmd_adsp(int argc, char **argv)
     NgMachine *m;
     u64 cycles = 100000000ull;
     int i, trace = 0, code = 1, discover = 0, io_log = 0;
+    u32 dump_at = 0, dump_len = 0, dis_at = 0, dis_len = 0;
     char err[200], line[160];
     for (i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--trace")) {
@@ -588,6 +590,12 @@ static int cmd_adsp(int argc, char **argv)
             io_log = 1;
         } else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) {
             cycles = strtoull(argv[++i], NULL, 0);
+        } else if (!strcmp(argv[i], "--disasm") && i + 2 < argc) {
+            dis_at = (u32)strtoul(argv[++i], NULL, 0);
+            dis_len = (u32)strtoul(argv[++i], NULL, 0);
+        } else if (!strcmp(argv[i], "--dump") && i + 2 < argc) {
+            dump_at = (u32)strtoul(argv[++i], NULL, 0);
+            dump_len = (u32)strtoul(argv[++i], NULL, 0);
         } else {
             usage();
             return 1;
@@ -614,6 +622,11 @@ static int cmd_adsp(int argc, char **argv)
             ng_log_set_level(NG_LOG_INFO);
         }
         printf("audio DSP: reset vector -> %06X\n", (unsigned)c->pc);
+        while (dis_len--) { /* list code after the boot, then run as asked */
+            int n = c55x_disasm(c, dis_at, line, (int)sizeof line);
+            printf("%s\n", line);
+            dis_at += n ? (u32)n : 1u;
+        }
         while (c->cycles < cycles) {
             if (trace) {
                 c55x_disasm(c, c->pc, line, (int)sizeof line);
@@ -631,6 +644,22 @@ static int cmd_adsp(int argc, char **argv)
             c55x_disasm(c, c->pc, line, (int)sizeof line);
             printf("audio DSP: stopped after %llu cycles: %s\n  %s\n",
                    (unsigned long long)c->cycles, c->why, line);
+        }
+        if (dump_len) {
+            u32 w;
+            printf("data words from %06X:", (unsigned)dump_at);
+            for (w = 0; w < dump_len; w++) {
+                u16 v = 0;
+                if (w % 8 == 0) {
+                    printf("\n  %06X:", (unsigned)(dump_at + w));
+                }
+                if (c55x_read(c, dump_at + w, &v)) {
+                    printf(" %04X", (unsigned)v);
+                } else {
+                    printf(" ----");
+                }
+            }
+            printf("\n");
         }
         if (m->adsp.discover) {
             const NgAdspDiscovery *x = m->adsp.discover;
