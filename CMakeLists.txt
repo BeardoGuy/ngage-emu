@@ -32,6 +32,15 @@ elseif(MSVC)
   set(NGEMU_WARN /W4 /wd4100)
 endif()
 
+# Whole-program optimisation where the toolchain has it: the interpreter's
+# small helpers sit in several files and need inlining across them.
+include(CheckIPOSupported)
+check_ipo_supported(RESULT NGEMU_IPO OUTPUT NGEMU_IPO_MSG LANGUAGES C)
+if(NGEMU_IPO)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
+endif()
+
 # Emulation core: plain C99, no SDL, no platform headers.
 add_library(ngcore STATIC
   src/core/bus.c

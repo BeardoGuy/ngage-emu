@@ -7,6 +7,7 @@ void ng_bus_init(NgBus *bus)
 {
     memset(bus, 0, sizeof *bus);
     bus->last_addr = 0xFFFFFFFFu;
+    bus->gen = 1;
 }
 
 static NgRegion *add_region(NgBus *bus, const char *name, u32 base, u32 size)
@@ -28,6 +29,7 @@ static NgRegion *add_region(NgBus *bus, const char *name, u32 base, u32 size)
     r->name = name;
     r->base = base;
     r->size = size;
+    ng_bus_changed(bus);
     return r;
 }
 
@@ -61,12 +63,18 @@ NgRegion *ng_bus_map_io(NgBus *bus, const char *name, u32 base, u32 size,
     return r;
 }
 
+/* Regions never overlap, so the first match is the only one. */
 static NgRegion *find(NgBus *bus, u32 addr)
 {
     int i;
+    NgRegion *r = &bus->region[bus->last_region];
+    if (bus->last_region < bus->count && addr - r->base < r->size) {
+        return r;
+    }
     for (i = 0; i < bus->count; i++) {
-        NgRegion *r = &bus->region[i];
+        r = &bus->region[i];
         if (addr - r->base < r->size) {
+            bus->last_region = i;
             return r;
         }
     }
@@ -75,11 +83,31 @@ static NgRegion *find(NgBus *bus, u32 addr)
 
 static void charge(NgBus *bus, NgRegion *r, u32 addr, int *cycles)
 {
-    int seq = (addr == bus->last_addr + 4u) || (addr == bus->last_addr + 2u);
-    if (cycles) {
-        *cycles += seq ? r->cost_s : r->cost_n;
+    ng_bus_charge(bus, addr, r->cost_n, r->cost_s, cycles);
+}
+
+u8 *ng_bus_direct(NgBus *bus, u32 addr, int write, u32 *avail, int *cost_n, int *cost_s)
+{
+    NgRegion *r = find(bus, addr);
+    u32 off;
+    if (!r) {
+        return NULL;
     }
-    bus->last_addr = addr;
+    off = addr - r->base;
+    *cost_n = r->cost_n;
+    *cost_s = r->cost_s;
+    if (r->mem) {
+        if (write && !r->writable) {
+            return NULL;
+        }
+        *avail = r->size - off;
+        return r->mem + off;
+    }
+    if (write || !r->io_direct) {
+        return NULL;
+    }
+    /* Reads only: the pointer is not written through. */
+    return (u8 *)r->io_direct(r->io_ctx, off, avail);
 }
 
 static void fault(NgBus *bus, u32 addr, int write, int size, u32 value)

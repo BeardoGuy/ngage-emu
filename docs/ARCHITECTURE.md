@@ -68,6 +68,24 @@ registers. Both will be modelled from the guest-written registers, so an
 overclocked CPU runs faster relative to timers and memory exactly as on the
 device.
 
+## Speed
+
+The CPU is a plain interpreter; speed comes only from shortcuts that give
+the same result, the same data and the same cycles as the full path:
+
+- Fetches, loads and stores each remember, per 1 KB virtual page, what the
+  last successful translation gave: the physical page, whether the access
+  is free (cache hit, write buffer), the region's costs and, for plain RAM
+  or flash in read-array mode, a host pointer. A TLB hit has no side
+  effects, so reusing it is exact; misses and faults take the full path.
+- `NgBus.gen` moves whenever any of that may change (every CP15 write, a
+  TLB refill, any flash command, a new mapping, reset); all remembered
+  pages are then dropped.
+- Load-use interlocks are checked only while a load result is pending.
+
+A full boot with a scripted key sequence, hashed (registers, cycles, SDRAM,
+screen, flash) every 25M cycles, matches the plain path exactly.
+
 ## Milestones
 
 1. **Skeleton** (this): build, CPU core, MMU, ROM install, CLI, strict-mode

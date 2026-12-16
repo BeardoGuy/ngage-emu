@@ -122,44 +122,29 @@ static inline u32 alu_sub(u32 *cpsr, u32 a, u32 b, u32 cin)
     return alu_add(cpsr, a, ~b, cin);
 }
 
+/* Condition check: bit NZCV (CPSR[31:28]) of entry `cond` says whether the
+ * condition holds for those flags. NV (0xF) never executes on ARMv4. */
 static inline int arm_cond(u32 cpsr, u32 cond)
 {
-    int n = (cpsr & PSR_N) != 0, z = (cpsr & PSR_Z) != 0;
-    int c = (cpsr & PSR_C) != 0, v = (cpsr & PSR_V) != 0;
-    switch (cond & 15u) {
-    case 0x0:
-        return z;
-    case 0x1:
-        return !z;
-    case 0x2:
-        return c;
-    case 0x3:
-        return !c;
-    case 0x4:
-        return n;
-    case 0x5:
-        return !n;
-    case 0x6:
-        return v;
-    case 0x7:
-        return !v;
-    case 0x8:
-        return c && !z;
-    case 0x9:
-        return !c || z;
-    case 0xA:
-        return n == v;
-    case 0xB:
-        return n != v;
-    case 0xC:
-        return !z && n == v;
-    case 0xD:
-        return z || n != v;
-    case 0xE:
-        return 1;
-    default:
-        return 0; /* NV: never executes on ARMv4 */
-    }
+    static const u16 holds[16] = {
+        0xF0F0u, /* EQ: Z */
+        0x0F0Fu, /* NE: !Z */
+        0xCCCCu, /* CS: C */
+        0x3333u, /* CC: !C */
+        0xFF00u, /* MI: N */
+        0x00FFu, /* PL: !N */
+        0xAAAAu, /* VS: V */
+        0x5555u, /* VC: !V */
+        0x0C0Cu, /* HI: C && !Z */
+        0xF3F3u, /* LS: !C || Z */
+        0xAA55u, /* GE: N == V */
+        0x55AAu, /* LT: N != V */
+        0x0A05u, /* GT: !Z && N == V */
+        0xF5FAu, /* LE: Z || N != V */
+        0xFFFFu, /* AL */
+        0x0000u  /* NV */
+    };
+    return (holds[cond & 15u] >> (cpsr >> 28)) & 1u;
 }
 
 /* Number of 8-bit Booth steps the ARM9TDMI multiplier needs for Rs. */

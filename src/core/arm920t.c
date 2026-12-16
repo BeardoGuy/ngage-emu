@@ -109,21 +109,6 @@ void arm_write_pc(ArmCpu *c, u32 addr)
     c->branched = 1;
 }
 
-/* ---- interlocks ---- */
-
-void arm_use_reg(ArmCpu *c, int reg)
-{
-    u64 now = c->cycles + (u64)c->insn_cycles;
-    if (c->reg_ready[reg] > now) {
-        c->insn_cycles += (int)(c->reg_ready[reg] - now);
-    }
-}
-
-void arm_loaded_reg(ArmCpu *c, int reg, int latency)
-{
-    c->reg_ready[reg] = c->cycles + (u64)c->insn_cycles + (u64)latency;
-}
-
 /* ---- exceptions ---- */
 
 static void enter_exception(ArmCpu *c, u32 vector, u32 mode, u32 lr, int mask_fiq)
@@ -178,6 +163,72 @@ static void data_fault(ArmCpu *c, u32 va, u32 fsr)
     c->cp15.far = cp15_mva(c, va);
 }
 
+/* ---- fast paths ----
+ *
+ * A TLB hit has no side effects, so remembering its result per 1 KB page
+ * (with the region's costs and, for plain memory, a host pointer) and
+ * reusing it while NgBus.gen is unchanged gives the same translation, the
+ * same data and the same cycles as the full path. Only successful
+ * translations are remembered; faults always take the full path. */
+
+static ArmFastPage *fast_entry(ArmFastPage *t, u32 va)
+{
+    return &t[(va >> 10) & (ARM_FAST_PAGES - 1u)];
+}
+
+static u32 fast_key(u32 va, int user)
+{
+    return (va & ~0x3FFu) | (user ? 1u : 0u);
+}
+
+/* Remembers that va (user) translated to pa; free_ is what the full path
+ * passes as "no cycles". */
+static void fast_fill(ArmCpu *c, ArmFastPage *t, u32 va, int user, u32 pa, int write, int free_)
+{
+    ArmFastPage *e = fast_entry(t, va);
+    u32 avail = 0, page = pa & ~0x3FFu;
+    u8 *host = ng_bus_direct(c->bus, page, write, &avail, &e->cost_n, &e->cost_s);
+    if (!host || avail < 0x400u) {
+        host = NULL;
+        /* Costs still come from the bus on every access. */
+    }
+    e->gen = c->bus->gen;
+    e->key = fast_key(va, user);
+    e->pa = page;
+    e->host = host;
+    e->free_ = free_;
+}
+
+static inline u32 rd_host(const u8 *p, int size)
+{
+    switch (size) {
+    case 1:
+        return p[0];
+    case 2:
+        return (u32)p[0] | ((u32)p[1] << 8);
+    default:
+        return ng_rd32le(p);
+    }
+}
+
+static inline void wr_host(u8 *p, u32 v, int size)
+{
+    switch (size) {
+    case 1:
+        p[0] = (u8)v;
+        break;
+    case 2:
+        p[0] = (u8)v;
+        p[1] = (u8)(v >> 8);
+        break;
+    default:
+        ng_wr32le(p, v);
+        break;
+    }
+}
+
+/* ---- memory access ---- */
+
 static int bus_check(ArmCpu *c)
 {
     if (!c->bus->fault) {
@@ -197,19 +248,32 @@ u32 arm_read(ArmCpu *c, u32 va, int size, int user)
     u32 pa, fsr, v;
     u8 cb = 0;
     int cyc = 0, cached;
+    ArmFastPage *e;
     if ((c->cp15.control & CR_A) && (va & (u32)(size - 1))) {
         data_fault(c, va, 0x1);
         return 0;
     }
-    fsr = cp15_translate(c, va, 0, user, &pa, &cb);
-    if (fsr) {
-        data_fault(c, va, fsr);
-        return 0;
+    e = fast_entry(c->fast_read, va);
+    if (e->gen == c->bus->gen && e->key == fast_key(va, user)) {
+        pa = (e->pa | (va & 0x3FFu)) & ~(u32)(size - 1);
+        if (e->host) {
+            ng_bus_charge(c->bus, pa, e->cost_n, e->cost_s, e->free_ ? NULL : &c->insn_cycles);
+            return rd_host(e->host + (pa & 0x3FFu), size);
+        }
+        cached = e->free_;
+    } else {
+        fsr = cp15_translate(c, va, 0, user, &pa, &cb);
+        if (fsr) {
+            data_fault(c, va, fsr);
+            return 0;
+        }
+        /* Until the cache model lands, a cacheable access in an enabled
+         * D-cache is treated as a hit (no memory cycles). See ACCURACY.md. */
+        cached = (c->cp15.control & CR_C) && (c->cp15.control & CR_M) && (cb & 2);
+        fast_fill(c, c->fast_read, va, user, pa, 0, cached);
+        pa &= ~(u32)(size - 1);
     }
-    /* Until the cache model lands, a cacheable access in an enabled
-     * D-cache is treated as a hit (no memory cycles). See ACCURACY.md. */
-    cached = (c->cp15.control & CR_C) && (c->cp15.control & CR_M) && (cb & 2);
-    v = ng_bus_read(c->bus, pa & ~(u32)(size - 1), size, cached ? NULL : &cyc);
+    v = ng_bus_read(c->bus, pa, size, cached ? NULL : &cyc);
     if (!bus_check(c)) {
         if (c->stop != ARM_STOP_BUS_FAULT) {
             data_fault(c, va, 0x8);
@@ -224,20 +288,34 @@ void arm_write(ArmCpu *c, u32 va, u32 value, int size, int user)
 {
     u32 pa, fsr;
     u8 cb = 0;
-    int cyc = 0;
+    int cyc = 0, buffered;
+    ArmFastPage *e;
     if ((c->cp15.control & CR_A) && (va & (u32)(size - 1))) {
         data_fault(c, va, 0x1);
         return;
     }
-    fsr = cp15_translate(c, va, 1, user, &pa, &cb);
-    if (fsr) {
-        data_fault(c, va, fsr);
-        return;
+    e = fast_entry(c->fast_write, va);
+    if (e->gen == c->bus->gen && e->key == fast_key(va, user)) {
+        pa = (e->pa | (va & 0x3FFu)) & ~(u32)(size - 1);
+        if (e->host) {
+            ng_bus_charge(c->bus, pa, e->cost_n, e->cost_s, e->free_ ? NULL : &c->insn_cycles);
+            wr_host(e->host + (pa & 0x3FFu), value, size);
+            return;
+        }
+        buffered = e->free_;
+    } else {
+        fsr = cp15_translate(c, va, 1, user, &pa, &cb);
+        if (fsr) {
+            data_fault(c, va, fsr);
+            return;
+        }
+        /* Bufferable writes go to the write buffer and cost nothing at
+         * issue until the write-buffer model lands. */
+        buffered = (c->cp15.control & CR_M) && (cb & 1);
+        fast_fill(c, c->fast_write, va, user, pa, 1, buffered);
+        pa &= ~(u32)(size - 1);
     }
-    /* Bufferable writes go to the write buffer and cost nothing at issue
-     * until the write-buffer model lands. */
-    ng_bus_write(c->bus, pa & ~(u32)(size - 1), value, size,
-                 ((c->cp15.control & CR_M) && (cb & 1)) ? NULL : &cyc);
+    ng_bus_write(c->bus, pa, value, size, buffered ? NULL : &cyc);
     if (!bus_check(c)) {
         if (c->stop != ARM_STOP_BUS_FAULT) {
             data_fault(c, va, 0x8);
@@ -252,14 +330,26 @@ static int fetch(ArmCpu *c, u32 va, int size, u32 *out)
 {
     u32 pa, fsr;
     u8 cb = 0;
-    int cyc = 0, cached;
-    fsr = cp15_translate(c, va, 2, (c->cpsr & 0x1Fu) == ARM_MODE_USR, &pa, &cb);
-    if (fsr) {
-        c->cp15.ifsr = fsr;
-        return 0;
+    int cyc = 0, cached, user = (c->cpsr & 0x1Fu) == ARM_MODE_USR;
+    ArmFastPage *e = fast_entry(c->fast_fetch, va);
+    if (e->gen == c->bus->gen && e->key == fast_key(va, user)) {
+        pa = e->pa | (va & 0x3FFu);
+        if (e->host) {
+            ng_bus_charge(c->bus, pa, e->cost_n, e->cost_s, e->free_ ? NULL : &c->insn_cycles);
+            *out = rd_host(e->host + (pa & 0x3FFu), size);
+            return 1;
+        }
+        cached = e->free_;
+    } else {
+        fsr = cp15_translate(c, va, 2, user, &pa, &cb);
+        if (fsr) {
+            c->cp15.ifsr = fsr;
+            return 0;
+        }
+        /* With the MMU off every fetch is cacheable when the I-cache is on. */
+        cached = (c->cp15.control & CR_I) && (!(c->cp15.control & CR_M) || (cb & 2));
+        fast_fill(c, c->fast_fetch, va, user, pa, 0, cached);
     }
-    /* With the MMU off every fetch is cacheable when the I-cache is on. */
-    cached = (c->cp15.control & CR_I) && (!(c->cp15.control & CR_M) || (cb & 2));
     *out = ng_bus_read(c->bus, pa, size, cached ? NULL : &cyc);
     if (c->bus->fault) {
         c->bus->fault = 0;
@@ -324,7 +414,7 @@ ArmStop arm_run(ArmCpu *c, u64 budget)
     c->stop = ARM_STOP_NONE;
     while (c->cycles < end) {
         u32 insn = 0;
-        int f;
+        int f, thumb;
 
         if (c->wfi) {
             /* nIRQ/nFIQ wake the core regardless of the CPSR masks. */
@@ -371,12 +461,25 @@ ArmStop arm_run(ArmCpu *c, u64 budget)
             }
         }
 
-        if (c->cpsr & PSR_T) {
-            f = fetch(c, c->pc, 2, &insn);
+        thumb = (c->cpsr & PSR_T) != 0;
+        {
+            /* The fetch fast path's hit case, inline (see fetch). */
+            u32 va = c->pc;
+            ArmFastPage *e = fast_entry(c->fast_fetch, va);
+            if (e->host && e->gen == c->bus->gen &&
+                e->key == fast_key(va, (c->cpsr & 0x1Fu) == ARM_MODE_USR)) {
+                u32 pa = e->pa | (va & 0x3FFu);
+                ng_bus_charge(c->bus, pa, e->cost_n, e->cost_s, e->free_ ? NULL : &c->insn_cycles);
+                insn = rd_host(e->host + (pa & 0x3FFu), thumb ? 2 : 4);
+                f = 1;
+            } else {
+                f = fetch(c, va, thumb ? 2 : 4, &insn);
+            }
+        }
+        if (thumb) {
             c->next_pc = c->pc + 2u;
             c->r[15] = c->pc + 4u;
         } else {
-            f = fetch(c, c->pc, 4, &insn);
             c->next_pc = c->pc + 4u;
             c->r[15] = c->pc + 8u;
         }
@@ -391,7 +494,7 @@ ArmStop arm_run(ArmCpu *c, u64 budget)
                 ng_log(NG_LOG_TRACE, "%08X: %0*X  cpsr=%08X", c->pc,
                        (c->cpsr & PSR_T) ? 4 : 8, insn, c->cpsr);
             }
-            if (c->cpsr & PSR_T) {
+            if (thumb) {
                 arm_exec_thumb(c, insn);
             } else {
                 arm_exec_arm(c, insn);

@@ -74,6 +74,23 @@ typedef struct ArmCp15
     ArmTlb itlb, dtlb;
 } ArmCp15;
 
+/* Fast paths (arm920t.c): what one successful translation of a 1 KB
+ * virtual page gave, so that later accesses to it skip the TLB search and
+ * the bus lookup with the same result and the same cycles. Every mapping
+ * and permission granule is at least 1 KB, so the whole page translates
+ * alike. An entry holds only while NgBus.gen is unchanged. */
+#define ARM_FAST_PAGES 256
+
+typedef struct ArmFastPage
+{
+    u64 gen;   /* NgBus.gen when filled; 0 = empty */
+    u32 key;   /* virtual page | 1 for user-mode permissions */
+    u32 pa;    /* physical page */
+    u8 *host;  /* host memory for the page, or NULL: use the bus */
+    int cost_n, cost_s;
+    int free_; /* no memory cycles (cache hit or write buffer) */
+} ArmFastPage;
+
 /* Why run() returned */
 typedef enum
 {
@@ -104,6 +121,7 @@ typedef struct ArmCpu
     /* Load-use interlocks: the cycle at which each register's pending
      * load result becomes available to a consumer. */
     u64 reg_ready[16];
+    u64 ready_max; /* the latest of reg_ready[], to skip the check */
 
     int irq_line, fiq_line; /* level-sensitive inputs from the ASIC */
     int wfi;                /* waiting for interrupt (CP15 c7, c0, 4) */
@@ -118,6 +136,10 @@ typedef struct ArmCpu
     NgBus *bus;
 
     u32 lfsr; /* deterministic pseudo-random source */
+
+    ArmFastPage fast_fetch[ARM_FAST_PAGES];
+    ArmFastPage fast_read[ARM_FAST_PAGES];
+    ArmFastPage fast_write[ARM_FAST_PAGES];
 
     /* High-level emulation of the UPP's on-chip ROM routines, which cannot
      * be read out of the chip (asic.c). Called before fetching an
@@ -161,8 +183,22 @@ u32 arm_read(ArmCpu *cpu, u32 va, int size, int user);
 void arm_write(ArmCpu *cpu, u32 va, u32 value, int size, int user);
 
 /* Interlock helpers (timing.h) */
-void arm_use_reg(ArmCpu *cpu, int reg);
-void arm_loaded_reg(ArmCpu *cpu, int reg, int latency);
+static inline void arm_use_reg(ArmCpu *c, int reg)
+{
+    u64 now = c->cycles + (u64)c->insn_cycles;
+    if (c->ready_max > now && c->reg_ready[reg] > now) {
+        c->insn_cycles += (int)(c->reg_ready[reg] - now);
+    }
+}
+
+static inline void arm_loaded_reg(ArmCpu *c, int reg, int latency)
+{
+    u64 ready = c->cycles + (u64)c->insn_cycles + (u64)latency;
+    c->reg_ready[reg] = ready;
+    if (ready > c->ready_max) {
+        c->ready_max = ready;
+    }
+}
 
 void arm_exec_arm(ArmCpu *cpu, u32 insn);
 void arm_exec_thumb(ArmCpu *cpu, u32 insn);

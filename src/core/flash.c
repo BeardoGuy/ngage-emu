@@ -199,9 +199,35 @@ static u32 flash_read(void *ctx, u32 off, int size)
     return lo | (hi << 16);
 }
 
+/* Reads that return the array unchanged can bypass flash_read (bus.h).
+ * While an erase runs, only sectors outside the bank (or, suspended, the
+ * sector) that reads status qualify; 64 KB spans keep that simple. */
+static const u8 *flash_direct(void *ctx, u32 off, u32 *avail)
+{
+    NgFlash *f = (NgFlash *)ctx;
+    u32 end = f->size;
+    if (f->status || f->autoselect || off >= f->size) {
+        return NULL;
+    }
+    erase_update(f);
+    if (f->erasing) {
+        if (reads_status(f, off)) {
+            return NULL;
+        }
+        end = (off & ~(FLASH_SECTOR - 1u)) + FLASH_SECTOR;
+        if (end > f->size) {
+            end = f->size;
+        }
+    }
+    *avail = end - off;
+    return contents(f) + off;
+}
+
 static void flash_write(void *ctx, u32 off, u32 v, int size)
 {
     NgFlash *f = (NgFlash *)ctx;
+    /* Any command may change what reads return (flash_direct). */
+    ng_bus_changed(f->bus);
     /* The part decodes command cycles on the low 11 address lines only, so
      * the unlock words 0x555/0x2AA match regardless of the bank or
      * partition base in the higher bits. [ROM] The bootstrap writes 0x55
@@ -359,6 +385,9 @@ static void flash_write(void *ctx, u32 off, u32 v, int size)
 
 void ng_flash_reset(NgFlash *f)
 {
+    if (f->bus) {
+        ng_bus_changed(f->bus);
+    }
     f->cycle = 0;
     f->autoselect = 0;
     f->config = 0;
@@ -376,6 +405,9 @@ void ng_flash_set_clock(NgFlash *f, const u64 *cycles, const u32 *hz)
 
 void ng_flash_free(NgFlash *f)
 {
+    if (f->bus) {
+        ng_bus_changed(f->bus);
+    }
     if (f->ram) {
         free(f->ram);
         f->ram = NULL;
@@ -385,6 +417,7 @@ void ng_flash_free(NgFlash *f)
 void ng_flash_map(NgFlash *f, NgBus *bus, const char *name, u32 base,
                   const u8 *array, u32 size, int cost_n, int cost_s)
 {
+    NgRegion *r;
     f->bus = bus;
     f->name = name;
     f->base = base;
@@ -395,5 +428,8 @@ void ng_flash_map(NgFlash *f, NgBus *bus, const char *name, u32 base,
     }
     f->size = size > FLASH_PART_SIZE ? FLASH_PART_SIZE : size;
     ng_flash_reset(f);
-    ng_bus_map_io(bus, name, base, FLASH_PART_SIZE, flash_read, flash_write, f, cost_n, cost_s);
+    r = ng_bus_map_io(bus, name, base, FLASH_PART_SIZE, flash_read, flash_write, f, cost_n, cost_s);
+    if (r) {
+        r->io_direct = flash_direct;
+    }
 }

@@ -18,6 +18,11 @@
 
 typedef u32 (*NgIoRead)(void *ctx, u32 offset, int size);
 typedef void (*NgIoWrite)(void *ctx, u32 offset, u32 value, int size);
+/* For an I/O region whose reads at `offset` currently have no side effects
+ * and return plain little-endian memory: a pointer to that memory, with
+ * *avail bytes readable from it. NULL when reads must go through io_read.
+ * The answer may change only together with NgBus.gen. */
+typedef const u8 *(*NgIoDirect)(void *ctx, u32 offset, u32 *avail);
 
 typedef struct NgRegion
 {
@@ -30,6 +35,7 @@ typedef struct NgRegion
     int cost_s;   /* cycles for a sequential access */
     NgIoRead io_read;
     NgIoWrite io_write;
+    NgIoDirect io_direct; /* optional */
     void *io_ctx;
 } NgRegion;
 
@@ -43,6 +49,10 @@ typedef struct NgBus
     int fault_write;
     u32 last_addr;   /* for sequential-access detection */
     u32 *pc_for_log; /* points at the CPU's current-instruction PC */
+    int last_region; /* index of the region found last */
+    /* Moves on whenever something that the CPU's fast paths remember may
+     * have changed: a mapping, a device's read mode, a TLB, CP15. */
+    u64 gen;
 } NgBus;
 
 void ng_bus_init(NgBus *bus);
@@ -62,6 +72,24 @@ void ng_bus_write(NgBus *bus, u32 addr, u32 value, int size, int *cycles);
  * whose behaviour is not modelled (yet). Logged with the PC and treated
  * like an unmapped access, so strict mode stops right there. */
 void ng_bus_unhandled(NgBus *bus, const char *dev, u32 addr, int write, int size, u32 value);
+
+/* Fast paths. Host memory that reads at physical `addr` return, with
+ * *avail bytes from there, or NULL when reads there must go through
+ * ng_bus_read. With `write`, only writable RAM qualifies. *cost_n and
+ * *cost_s receive the region's access costs. Valid until NgBus.gen moves. */
+u8 *ng_bus_direct(NgBus *bus, u32 addr, int write, u32 *avail, int *cost_n, int *cost_s);
+
+static inline void ng_bus_changed(NgBus *bus) { bus->gen++; }
+
+/* Charges an access the way ng_bus_read and ng_bus_write do. */
+static inline void ng_bus_charge(NgBus *bus, u32 addr, int cost_n, int cost_s, int *cycles)
+{
+    if (cycles) {
+        int seq = (addr == bus->last_addr + 4u) || (addr == bus->last_addr + 2u);
+        *cycles += seq ? cost_s : cost_n;
+    }
+    bus->last_addr = addr;
+}
 
 /* Debugger access: no side effects, no cost, no fault logging. */
 int ng_bus_peek(NgBus *bus, u32 addr, int size, u32 *out);

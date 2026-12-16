@@ -24,6 +24,9 @@
 void cp15_reset(ArmCpu *c)
 {
     memset(&c->cp15, 0, sizeof c->cp15);
+    if (c->bus) {
+        ng_bus_changed(c->bus);
+    }
     /* VINITHI is assumed low: the N-Gage ROM starts with its vectors at
      * physical address 0. */
     c->cp15.control = CR_SBO;
@@ -221,6 +224,7 @@ u32 cp15_translate(ArmCpu *c, u32 va, int access, int user, u32 *pa, u8 *cb)
         }
         e = tlb_victim(tlb);
         *e = tmp;
+        ng_bus_changed(c->bus); /* an entry was replaced */
         e->preserve = (u8)(tlb->lockdown & 1u);
     }
     section = (e->mask == 0xFFF00000u);
@@ -292,6 +296,9 @@ int cp15_mcr(ArmCpu *c, int opc1, int crn, int crm, int opc2, u32 v)
     if (opc1 != 0) {
         return 0;
     }
+    /* Control, TTB, domains, TLB operations, lockdown, process ID: all
+     * may change a translation the fast paths remember. */
+    ng_bus_changed(c->bus);
     switch (crn) {
     case 1:
         if ((v ^ p->control) & CR_B) {
