@@ -202,3 +202,24 @@ What running it showed [IMG]:
   tools/c55x_optable.py applies the correction.
 - No chip name in the image; the only library tag is "CSL VERSION 1.05".
 
+### The audio DSP's peripherals
+
+The chip on the board is marked TMS320DA250GHH (the 179-ball GHH package
+of TI's C5509), next to the ST M28W160BT flash, the AIC23 codec and a
+12.000 MHz crystal [board photo]. The I/O ports the firmware uses (found
+with `ngage-emu adsp --discover`, which lets unmodelled ports act as plain
+storage and counts the accesses) all fall on the C5509's peripheral
+pages [IMG; map: HYP until checked against the C5509 data manual]:
+
+| Port | C5509 peripheral | What the firmware does |
+| --- | --- | --- |
+| 0x0800-0x0813 | EMIF (EGCR, CEx, SDRAM) | writes each once |
+| 0x0C00-0x0CAB | DMA channels 0-5 (0x20 apart) | clears all six, twice |
+| 0x1000-0x1003 | timer 0 (TIM, PRD, TCR, PRSC) | sets it up |
+| 0x1C00 | clock mode register (CLKMD) | polls it, waiting for the PLL's lock bit |
+| 0x2400-0x2403 | timer 1 | sets it up |
+| 0x2804-0x281E, 0x2C04-, 0x3004- | McBSP 0, 1, 2 (SPCR, RCR, XCR, SRGR, MCR, ...) | resets all three |
+| 0x3400-0x3401 | GPIO (IODIR, IODATA) | |
+| 0x3C01-0x3C0C | I2C | sets it up (the AIC23's control port [HYP]) |
+| 0x6C00 | external bus selection (EBSR) | reads it |
+

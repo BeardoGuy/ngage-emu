@@ -81,26 +81,28 @@ enum
 };
 
 /* Status bits [TRM Figure 2-16]. */
-#define C55X_ST0_ACOV2 (1u << 15)
-#define C55X_ST0_ACOV3 (1u << 14)
-#define C55X_ST0_TC1   (1u << 13)
-#define C55X_ST0_TC2   (1u << 12)
-#define C55X_ST0_CARRY (1u << 11)
-#define C55X_ST0_ACOV0 (1u << 10)
-#define C55X_ST0_ACOV1 (1u << 9)
-#define C55X_ST1_BRAF  (1u << 15)
-#define C55X_ST1_CPL   (1u << 14)
-#define C55X_ST1_XF    (1u << 13)
-#define C55X_ST1_HM    (1u << 12)
-#define C55X_ST1_INTM  (1u << 11)
-#define C55X_ST1_M40   (1u << 10)
-#define C55X_ST1_SATD  (1u << 9)
-#define C55X_ST1_SXMD  (1u << 8)
-#define C55X_ST1_C16   (1u << 7)
-#define C55X_ST1_FRCT  (1u << 6)
-#define C55X_ST1_C54CM (1u << 5)
-#define C55X_ST2_ARMS  (1u << 15)
-#define C55X_ST2_CDPLC (1u << 8)
+#define C55X_ST0_ACOV2  (1u << 15)
+#define C55X_ST0_ACOV3  (1u << 14)
+#define C55X_ST0_TC1    (1u << 13)
+#define C55X_ST0_TC2    (1u << 12)
+#define C55X_ST0_CARRY  (1u << 11)
+#define C55X_ST0_ACOV0  (1u << 10)
+#define C55X_ST0_ACOV1  (1u << 9)
+#define C55X_ST1_BRAF   (1u << 15)
+#define C55X_ST1_CPL    (1u << 14)
+#define C55X_ST1_XF     (1u << 13)
+#define C55X_ST1_HM     (1u << 12)
+#define C55X_ST1_INTM   (1u << 11)
+#define C55X_ST1_M40    (1u << 10)
+#define C55X_ST1_SATD   (1u << 9)
+#define C55X_ST1_SXMD   (1u << 8)
+#define C55X_ST1_C16    (1u << 7)
+#define C55X_ST1_FRCT   (1u << 6)
+#define C55X_ST1_C54CM  (1u << 5)
+#define C55X_ST2_ARMS   (1u << 15)
+#define C55X_ST2_CDPLC  (1u << 8)
+#define C55X_ST2_EALLOW (1u << 11)
+#define C55X_ST2_DBGM   (1u << 12)
 
 typedef enum
 {
@@ -109,6 +111,10 @@ typedef enum
     C55X_STOP_BUS,        /* an access outside the modelled memory: see why */
     C55X_STOP_IDLE        /* executed IDLE with nothing to wake it */
 } C55xStop;
+
+/* I/O space (64K words): return 1 when the port exists, 0 to stop. */
+typedef int (*C55xIoRead)(void *ctx, u16 port, u16 *v);
+typedef int (*C55xIoWrite)(void *ctx, u16 port, u16 v);
 
 typedef struct C55x
 {
@@ -120,10 +126,14 @@ typedef struct C55x
     u32 insn_pc;        /* the one being executed */
     u64 cycles;
 
-    u16 *ram;        /* C55X_RAM_WORDS words */
-    const u8 *flash; /* the ADSP's flash, at C55X_FLASH_BYTE */
-    u32 flash_size;  /* bytes */
-    int fast_return; /* stack configuration from the reset vector [TRM 4.2] */
+    u16 *ram;           /* C55X_RAM_WORDS words */
+    const u8 *flash;    /* the ADSP's flash, at C55X_FLASH_BYTE */
+    u32 flash_size;     /* bytes */
+    int fast_return;    /* stack configuration from the reset vector [TRM 4.2] */
+    u16 dbstat;         /* the debug status register, saved on interrupts */
+    C55xIoRead io_read; /* NULL: every I/O access stops */
+    C55xIoWrite io_write;
+    void *io_ctx;
 
     /* single repeat (RPT, RPTCC): 1 armed for the next instruction, 2 on */
     int rpt_state;

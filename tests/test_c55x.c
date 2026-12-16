@@ -89,6 +89,78 @@ static const u8 sub[] = {
     0x04, /* RET */
 };
 
+/* A second program: a software interrupt, memory multiplies and bit
+ * instructions, POP to memory. */
+static const u8 prog2[] = {
+    0x46,
+    0xB2, /* 1000 BCLR INTM */
+    0xFB,
+    0x92,
+    0x00,
+    0x01,
+    0x98, /* 1002 MOV #1, mmap(@IVPD) */
+    0xEC,
+    0x31,
+    0x4E,
+    0x00,
+    0xF0,
+    0x00, /* 1007 AMAR *(#00F000h), XSP */
+    0x78,
+    0xE0,
+    0x00,
+    0x02, /* 100D MOV #0E000h, SSP */
+    0x95,
+    0x02, /* 1011 INTR #2 */
+    0xFB,
+    0x31,
+    0x00,
+    0x03,
+    0x00,
+    0x21,
+    0x00, /* 1013 MOV #3, *(#002100h) */
+    0x3C,
+    0x54, /* 101A MOV #5, T0 */
+    0xD3,
+    0x31,
+    0x14,
+    0x00,
+    0x21,
+    0x00, /* 101C MPYM *(#002100h), T0, AC1 */
+    0xE3,
+    0x31,
+    0x40,
+    0x00,
+    0x21,
+    0x00, /* 1022 BTSTSET #4, *(#002100h), TC1 */
+    0xEC,
+    0x06,
+    0x19, /* 1028 BTST @3, AC1, TC2 */
+    0xB5,
+    0x31,
+    0x00,
+    0x21,
+    0x00, /* 102B PSH *(#002100h) */
+    0xBB,
+    0x31,
+    0x00,
+    0x21,
+    0x02, /* 1030 POP *(#002102h) */
+    0x4A,
+    0x7E, /* 1035 B 1035h */
+};
+#define PROG2_END 0x1035u
+
+/* The interrupt service routine for vector 2, at byte 1180h (word 8C0h). */
+static const u8 isr[] = {
+    0xAF,
+    0x06,
+    0x98, /* MOV mmap(@ST1_55), AR7 */
+    0x3C,
+    0x9E, /* MOV #9, AR6 */
+    0x48,
+    0x05, /* RETI */
+};
+
 static size_t put_block(u8 *f, size_t at, u32 word_addr, const u8 *bytes, size_t n)
 {
     u32 words = (u32)((n + 1) / 2), k;
@@ -110,7 +182,32 @@ static size_t put_block(u8 *f, size_t at, u32 word_addr, const u8 *bytes, size_t
  * it until it reaches end or stops. */
 static C55xStop boot_and_run(NgAdsp *d, const u8 *code, size_t n, u32 end)
 {
-    static const u8 vectors[8] = { 0xCA, 0x00, 0x10, 0x00, 0x5E, 0x80, 0x5F, 0x80 };
+    static const u8 vectors[24] = {
+        0xCA,
+        0x00,
+        0x10,
+        0x00,
+        0x5E,
+        0x80,
+        0x5F,
+        0x80, /* reset: 1000h */
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x5E,
+        0x80,
+        0x5F,
+        0x80, /* NMI: unused */
+        0x00,
+        0x00,
+        0x11,
+        0x80,
+        0x5E,
+        0x80,
+        0x5F,
+        0x80, /* 2: 1180h */
+    };
     static u8 file[0x2000];
     char err[160];
     size_t at;
@@ -118,7 +215,8 @@ static C55xStop boot_and_run(NgAdsp *d, const u8 *code, size_t n, u32 end)
     memset(file, 0xFF, sizeof file);
     at = put_block(file, NG_ADSP_TABLE, 0x80, vectors, sizeof vectors);
     at = put_block(file, at, 0x800, code, n);
-    put_block(file, at, 0x880, sub, sizeof sub);
+    at = put_block(file, at, 0x880, sub, sizeof sub);
+    put_block(file, at, 0x8C0, isr, sizeof isr);
     memset(d, 0, sizeof *d);
     if (!ng_adsp_load(d, file, sizeof file) || !ng_adsp_boot(d, err, (int)sizeof err)) {
         CHECK_EQ("boots", 0, 1);
@@ -184,6 +282,25 @@ void test_c55x(void)
      * before it when the address is odd */
     CHECK_EQ("Lmem MSW", d.ram[0x2001], 0x0000);
     CHECK_EQ("Lmem LSW", d.ram[0x2000], 0x1239);
+    ng_adsp_free(&d);
+
+    CHECK_EQ("program 2 runs", boot_and_run(&d, prog2, sizeof prog2, PROG2_END),
+             C55X_STOP_BUDGET);
+    CHECK_EQ("program 2 ends", c->pc, PROG2_END);
+
+    /* INTR: the ISR ran with INTM set; RETI restored ST1 and the stacks */
+    CHECK_EQ("ISR ran", c->mmr[C55X_AR0 + 6], 9);
+    CHECK_EQ("INTM set in the ISR", (c->mmr[C55X_AR0 + 7] >> 11) & 1, 1);
+    CHECK_EQ("INTM back after RETI", (c->mmr[C55X_ST1] >> 11) & 1, 0);
+    CHECK_EQ("SP after RETI", c->mmr[C55X_SP], 0xF000);
+    CHECK_EQ("SSP after RETI", c->mmr[C55X_SSP], 0xE000);
+
+    /* memory multiply, bit instructions, POP to memory */
+    CHECK_EQ("MPYM Smem, T0, AC1", (u32)c55x_ac(c, 1), 15);
+    CHECK_EQ("BTSTSET tests the old bit", (c->mmr[C55X_ST0] >> 13) & 1, 0);
+    CHECK_EQ("BTSTSET sets the bit", d.ram[0x2100], 0x13);
+    CHECK_EQ("BTST @3, AC1", (c->mmr[C55X_ST0] >> 12) & 1, 1);
+    CHECK_EQ("PSH then POP Smem", d.ram[0x2102], 0x13);
     ng_adsp_free(&d);
 
     /* strict mode */

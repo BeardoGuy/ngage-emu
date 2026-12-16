@@ -43,7 +43,7 @@ static void usage(void)
             "                                  and the audio DSP's image (e.g. E403A400H450.USB),\n"
             "                                  or the folder holding them\n"
             "  ngage-emu info                  show the installed firmware\n"
-            "  ngage-emu adsp [--cycles N] [--trace]\n"
+            "  ngage-emu adsp [--cycles N] [--trace] [--discover]\n"
             "                                  boot the audio DSP on its own and show where it stops\n"
             "  ngage-emu run [options] <dir>   boot and run the application in <dir>\n"
             "  ngage-emu keys                  show the keyboard and gamepad layout\n"
@@ -577,11 +577,13 @@ static int cmd_adsp(int argc, char **argv)
 {
     NgMachine *m;
     u64 cycles = 100000000ull;
-    int i, trace = 0, code = 1;
+    int i, trace = 0, code = 1, discover = 0;
     char err[200], line[160];
     for (i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--trace")) {
             trace = 1;
+        } else if (!strcmp(argv[i], "--discover")) {
+            discover = 1;
         } else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) {
             cycles = strtoull(argv[++i], NULL, 0);
         } else {
@@ -593,7 +595,12 @@ static int cmd_adsp(int argc, char **argv)
     if (!m) {
         return 1;
     }
-    if (!load_installed_adsp(m)) {
+    if (discover) {
+        m->adsp.discover = (NgAdspDiscovery *)calloc(1, sizeof *m->adsp.discover);
+    }
+    if (discover && !m->adsp.discover) {
+        fprintf(stderr, "out of memory\n");
+    } else if (!load_installed_adsp(m)) {
         fprintf(stderr, "no audio DSP image installed. Run: ngage-emu install <E403A400H450.USB>\n");
     } else if (!ng_adsp_boot(&m->adsp, err, (int)sizeof err)) {
         fprintf(stderr, "the audio DSP does not boot: %s\n", err);
@@ -619,8 +626,21 @@ static int cmd_adsp(int argc, char **argv)
             printf("audio DSP: stopped after %llu cycles: %s\n  %s\n",
                    (unsigned long long)c->cycles, c->why, line);
         }
+        if (m->adsp.discover) {
+            const NgAdspDiscovery *x = m->adsp.discover;
+            u32 p;
+            printf("I/O ports used (port: first cycle, reads, writes, last value):\n");
+            for (p = 0; p < 0x10000; p++) {
+                if (x->first[p]) {
+                    printf("  %04X: %10llu %8u %8u  %04X\n", (unsigned)p,
+                           (unsigned long long)(x->first[p] - 1), (unsigned)x->reads[p],
+                           (unsigned)x->writes[p], (unsigned)x->value[p]);
+                }
+            }
+        }
         code = 0;
     }
+    free(m->adsp.discover);
     ng_machine_free(m);
     free(m);
     return code;

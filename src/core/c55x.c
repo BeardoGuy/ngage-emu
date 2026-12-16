@@ -344,7 +344,10 @@ static int pbyte(C55x *c, u32 a, u8 *v)
 static int rd(C55x *c, u32 a, int io, u16 *v)
 {
     if (io) {
-        return stop(c, C55X_STOP_UNMODELLED, "I/O read of port %04X not modelled", (unsigned)a);
+        if (!c->io_read || !c->io_read(c->io_ctx, (u16)a, v)) {
+            return stop(c, C55X_STOP_UNMODELLED, "I/O read of port %04X not modelled", (unsigned)a);
+        }
+        return 1;
     }
     if (!c55x_read(c, a, v)) {
         return stop(c, C55X_STOP_BUS, "read of data word %06X outside the modelled memory",
@@ -356,8 +359,11 @@ static int rd(C55x *c, u32 a, int io, u16 *v)
 static int wr(C55x *c, u32 a, int io, u16 v)
 {
     if (io) {
-        return stop(c, C55X_STOP_UNMODELLED, "I/O write of %04X to port %04X not modelled",
-                    (unsigned)v, (unsigned)a);
+        if (!c->io_write || !c->io_write(c->io_ctx, (u16)a, v)) {
+            return stop(c, C55X_STOP_UNMODELLED, "I/O write of %04X to port %04X not modelled",
+                        (unsigned)v, (unsigned)a);
+        }
+        return 1;
     }
     if (!c55x_write(c, a, v)) {
         return stop(c, C55X_STOP_BUS, "write of %04X to data word %06X outside the modelled memory",
@@ -437,6 +443,69 @@ static int ret(C55x *c)
     c->reta = ((u32)(hi & 0xFF) << 16) | lo;
     c->cfct = (u8)(hi >> 8);
     return 1;
+}
+
+/* ---- interrupts [TRM 5, 4.4; ISA INTR, RETI] ---- */
+
+/* Enter ISR k (0-31), returning to ret: ST2, ST0(15-9), ST1 and DBSTAT to
+ * the stacks, then RETA and CFCT as a call does; INTM = 1, DBGM = 1,
+ * EALLOW = 0. Bytes 1-3 of the vector at IVPD:k*8 (IVPH for 16-23) are the
+ * ISR's address. */
+static int isr_enter(C55x *c, int k, u32 ret)
+{
+    u32 v = ((u32)c->mmr[k >= 16 && k < 24 ? C55X_IVPH : C55X_IVPD] << 8) + (u32)k * 8;
+    u8 b[3];
+    int i;
+    for (i = 0; i < 3; i++) {
+        if (!pbyte(c, v + 1 + (u32)i, &b[i])) {
+            return stop(c, C55X_STOP_BUS, "interrupt vector %d at %06X outside the modelled memory",
+                        k, (unsigned)v);
+        }
+    }
+    if (!push(c, 0, ST2) || !push(c, 1, (u16)(ST0 & 0xFE00)) || !push(c, 0, ST1) ||
+        !push(c, 1, c->dbstat)) {
+        return 0;
+    }
+    if (!call(c, ret, ((u32)b[0] << 16) | ((u32)b[1] << 8) | b[2])) {
+        return 0;
+    }
+    ST1 |= C55X_ST1_INTM;
+    ST2 = (u16)((ST2 | C55X_ST2_DBGM) & ~C55X_ST2_EALLOW);
+    return 1;
+}
+
+/* RETI: the reverse of isr_enter. */
+static int reti(C55x *c)
+{
+    u16 st0, st1, st2;
+    if (!ret(c) || !pop(c, 1, &c->dbstat) || !pop(c, 0, &st1) || !pop(c, 1, &st0) ||
+        !pop(c, 0, &st2)) {
+        return 0;
+    }
+    c55x_write(c, C55X_ST1, st1);
+    c55x_write(c, C55X_ST0, (u16)((st0 & 0xFE00) | (ST0 & 0x01FF)));
+    c55x_write(c, C55X_ST2, st2);
+    return 1;
+}
+
+/* INTR k5 / TRAP k5: TRAP leaves INTM as it was [ISA TRAP] */
+static int i_intr(C55x *c, Insn *in)
+{
+    int k = in->b[1] & 0x1F, trap = in->b[1] >> 7;
+    u16 intm = ST1 & C55X_ST1_INTM;
+    if (!isr_enter(c, k, c->pc)) {
+        return 0;
+    }
+    if (trap) {
+        ST1 = (u16)((ST1 & ~C55X_ST1_INTM) | intm);
+    }
+    return 1;
+}
+
+static int i_reti(C55x *c, Insn *in)
+{
+    (void)in;
+    return reti(c);
 }
 
 /* ---- the D-unit ALU [TRM 2.10.2.9, 2.10.1.1-2] ---- */
@@ -1428,6 +1497,50 @@ static int i_btst(C55x *c, Insn *in)
     return 1;
 }
 
+/* BTST k4, Smem, TCx */
+static int i_btst_k4(C55x *c, Insn *in)
+{
+    u16 v;
+    if (!smem_rd(c, in, &v)) {
+        return 0;
+    }
+    set_tc(c, in->b[2] & 1, (v >> (in->b[2] >> 4)) & 1);
+    return 1;
+}
+
+/* BTSTSET / BTSTCLR / BTSTNOT k4, Smem, TCx and BSET / BCLR / BNOT src,
+ * Smem: test the bit (k4 forms), then change it in memory */
+static int i_bit_mem(C55x *c, Insn *in)
+{
+    int op = (in->b[2] >> 1) & 7, n, act;
+    u32 a;
+    int io;
+    u16 v;
+    if (!smem_ea(c, in, 1, &a, &io) || !rd(c, a, io, &v)) {
+        return 0;
+    }
+    if (op < 6) {
+        n = in->b[2] >> 4;
+        act = op >> 1;
+        set_tc(c, op & 1, (v >> n) & 1);
+    } else {
+        n = get_r16(c, in->b[2] >> 4) & 15;
+        act = op == 7 ? 2 : (in->b[2] & 1);
+    }
+    switch (act) {
+    case 0:
+        v = (u16)(v | (1u << n));
+        break;
+    case 1:
+        v = (u16)(v & ~(1u << n));
+        break;
+    default:
+        v = (u16)(v ^ (1u << n));
+        break;
+    }
+    return wr(c, a, io, v);
+}
+
 /* BCC[U] L8, src RELOP K8 */
 static int i_bcc_relop(C55x *c, Insn *in)
 {
@@ -1813,6 +1926,19 @@ static int i_psh_smem(C55x *c, Insn *in)
            push(c, 0, (u16)(v >> 16));
 }
 
+/* POP Smem / POP dbl(Lmem): [HYP] the address is formed before SP moves */
+static int i_pop_smem(C55x *c, Insn *in)
+{
+    u32 a;
+    int io;
+    u16 hi, lo;
+    if (in->b[0] == 0xBB) {
+        return smem_ea(c, in, 1, &a, &io) && pop(c, 0, &lo) && wr(c, a, io, lo);
+    }
+    return smem_ea(c, in, 2, &a, &io) && pop(c, 0, &hi) && pop(c, 0, &lo) &&
+           wr32(c, a, io, ((u32)hi << 16) | lo);
+}
+
 /* RPT k8 / RPT k16 / RPTCC k8, cond: the next instruction (pair) runs
  * RPTC + 1 times [ISA RPT, RPTCC] */
 static int i_rpt(C55x *c, Insn *in)
@@ -2161,6 +2287,117 @@ static int i_mac_tx(C55x *c, Insn *in)
     return 1;
 }
 
+/* The Smem multiplies (D2h-D5h, F8h): the memory operand signed, both
+ * operands unsigned in MPYMU [HYP]; U (T3 = Smem) loads T3 with it. */
+static int i_mpym(C55x *c, Insn *in)
+{
+    int k = in->b[0] == 0xF8, b = in->b[k ? 3 : 2], u3, rnd, d, s, op;
+    s32 x, y;
+    s64 acc;
+    u16 v;
+    if (!smem_rd(c, in, &v)) {
+        return 0;
+    }
+    u3 = k ? (b >> 1) & 1 : b >> 7;
+    rnd = k ? b & 1 : (b >> 6) & 1;
+    x = (s16)v;
+    if (u3) {
+        c->mmr[C55X_T0 + 3] = v;
+    }
+    if (k) { /* MPYMK Smem, K8, ACx / MACMK Smem, K8, [ACx,] ACy */
+        d = (b >> 4) & 3;
+        s = b >> 6;
+        y = (s8)in->b[2];
+        if (b & 4) {
+            acc = sx40(c55x_ac(c, s));
+            mac_store(c, d, &acc, mul17(c, x, y), 0, rnd, 1);
+        } else {
+            mac_store(c, d, NULL, mul17(c, x, y), 0, rnd, 1);
+        }
+        return 1;
+    }
+    d = (b >> 4) & 3;
+    s = b & 3;
+    op = (b >> 2) & 3;
+    switch (in->b[0]) {
+    case 0xD2: /* MACM / MASM Smem, [ACx,] ACy; SQAM / SQSM */
+        if (op < 2) {
+            acc = sx40(c55x_ac(c, d));
+            mac_store(c, d, &acc, mul17(c, x, ac_hi17(c, s)), op, rnd, 1);
+        } else {
+            acc = sx40(c55x_ac(c, s));
+            mac_store(c, d, &acc, mul17(c, x, x), op - 2, rnd, 1);
+        }
+        return 1;
+    case 0xD3:
+        if (op == 0) { /* MPYM Smem, [ACx,] ACy */
+            mac_store(c, d, NULL, mul17(c, x, ac_hi17(c, s)), 0, rnd, 1);
+        } else if (op == 2) { /* SQRM Smem, ACx */
+            mac_store(c, d, NULL, mul17(c, x, x), 0, rnd, 1);
+        } else if (op == 3 && (b & 8)) { /* MPYMU */
+            y = c->mmr[C55X_T0 + s];
+            mac_store(c, d, NULL, mul17(c, (s32)v, y), 0, rnd, 1);
+        } else if (op & 1) { /* MPYM Smem, Tx, ACx */
+            y = (s16)c->mmr[C55X_T0 + s];
+            mac_store(c, d, NULL, mul17(c, x, y), 0, rnd, 1);
+        } else {
+            return unmodelled(c, in, "this form");
+        }
+        return 1;
+    default: /* D4h MACM / D5h MASM Smem, Tx, [ACx,] ACy */
+        y = (s16)c->mmr[C55X_T0 + ((b >> 2) & 3)];
+        acc = sx40(c55x_ac(c, s));
+        mac_store(c, d, &acc, mul17(c, x, y), in->b[0] == 0xD5, rnd, 1);
+        return 1;
+    }
+}
+
+/* BSET / BCLR / BTSTP / BNOT / BTST Baddr, src: register-bit addressing
+ * [TRM 6.3.3]: a direct @bitoffset, or the bit number an AR indirect mode
+ * forms (its 16 low bits [HYP]) */
+static int i_regbit(C55x *c, Insn *in)
+{
+    int r = in->b[2] >> 4, op = (in->b[2] >> 1) & 7, bits = r < 4 ? 40 : 16, n;
+    u64 v = r < 4 ? c55x_ac(c, r) : get_r16(c, r);
+    if (in->smem & 1) {
+        u32 a;
+        int io;
+        if (!smem_ea(c, in, 1, &a, &io)) {
+            return 0;
+        }
+        n = (int)(a & 0xFFFF);
+    } else {
+        n = in->smem >> 1;
+    }
+    if (n >= bits || (op == 2 && n + 1 >= bits)) {
+        return unmodelled(c, in, "a bit beyond the register");
+    }
+    switch (op) {
+    case 0:
+        v |= 1ull << n;
+        break;
+    case 1:
+        v &= ~(1ull << n);
+        break;
+    case 2: /* BTSTP: TC1 = bit n, TC2 = bit n + 1 */
+        set_tc(c, 0, (int)((v >> n) & 1));
+        set_tc(c, 1, (int)((v >> (n + 1)) & 1));
+        return 1;
+    case 3:
+        v ^= 1ull << n;
+        break;
+    default:
+        set_tc(c, in->b[2] & 1, (int)((v >> n) & 1));
+        return 1;
+    }
+    if (r < 4) {
+        set_ac(c, r, v);
+    } else {
+        set_r16(c, r, (u16)v);
+    }
+    return 1;
+}
+
 /* MOV -k4, dst */
 static int i_mov_mk4(C55x *c, Insn *in)
 {
@@ -2365,6 +2602,31 @@ static const HandlerOf handlers[] = {
     { "11110000AAAAAAAIKKKKKKKKKKKKKKKK", i_cmp_smem_k16 },
     { "11110001AAAAAAAIKKKKKKKKKKKKKKKK", i_cmp_smem_k16 },
     { "11100000AAAAAAAIFSSSxxxt", i_btst },
+    { "100101010xxkkkkk", i_intr },
+    { "100101011xxkkkkk", i_intr },
+    { "0100100Exxxxx101", i_reti },
+    { "11010010AAAAAAAIU%DD00SS", i_mpym },
+    { "11010010AAAAAAAIU%DD01SS", i_mpym },
+    { "11010010AAAAAAAIU%DD10SS", i_mpym },
+    { "11010010AAAAAAAIU%DD11SS", i_mpym },
+    { "11010011AAAAAAAIU%DD00SS", i_mpym },
+    { "11010011AAAAAAAIU%DD10xx", i_mpym },
+    { "11010011AAAAAAAIU%DDu1ss", i_mpym },
+    { "11010100AAAAAAAIU%DDssSS", i_mpym },
+    { "11010101AAAAAAAIU%DDssSS", i_mpym },
+    { "11111000AAAAAAAIKKKKKKKKxxDDx0U%", i_mpym },
+    { "11111000AAAAAAAIKKKKKKKKSSDDx1U%", i_mpym },
+    { "11011100AAAAAAAIkkkkxx00", i_btst_k4 },
+    { "11011100AAAAAAAIkkkkxx01", i_btst_k4 },
+    { "11100011AAAAAAAIkkkk000x", i_bit_mem },
+    { "11100011AAAAAAAIkkkk001x", i_bit_mem },
+    { "11100011AAAAAAAIkkkk010x", i_bit_mem },
+    { "11100011AAAAAAAIkkkk011x", i_bit_mem },
+    { "11100011AAAAAAAIkkkk100x", i_bit_mem },
+    { "11100011AAAAAAAIkkkk101x", i_bit_mem },
+    { "11100011AAAAAAAIFSSS1100", i_bit_mem },
+    { "11100011AAAAAAAIFSSS1101", i_bit_mem },
+    { "11100011AAAAAAAIFSSS111x", i_bit_mem },
     { "01101111FSSSccxuKKKKKKKKLLLLLLLL", i_bcc_relop },
     { "11111100AAAAAAAILLLLLLLLLLLLLLLL", i_bcc_ar },
     { "0100101E0LLLLLLL", i_4a },
@@ -2431,6 +2693,8 @@ static const HandlerOf handlers[] = {
     { "0101000ExxSSx111", i_50 },
     { "10110101AAAAAAAI", i_psh_smem },
     { "10110111AAAAAAAI", i_psh_smem },
+    { "10111011AAAAAAAI", i_pop_smem },
+    { "10111000AAAAAAAI", i_pop_smem },
     { "0100110Ekkkkkkkk", i_rpt },
     { "0100100Exxxxx000", i_rpt_csr },
     { "0100100EFSSSx001", i_rpt_csr },
@@ -2453,6 +2717,11 @@ static const HandlerOf handlers[] = {
     { "0100010E01x0FDDD", i_sft1 },
     { "0100010E01x1FDDD", i_sft1 },
     { "0011111EkkkkFDDD", i_mov_mk4 },
+    { "11101100AAAAAAAIFSSS000x", i_regbit },
+    { "11101100AAAAAAAIFSSS001x", i_regbit },
+    { "11101100AAAAAAAIFSSS010x", i_regbit },
+    { "11101100AAAAAAAIFSSS011x", i_regbit },
+    { "11101100AAAAAAAIFSSS100t", i_regbit },
     { "0001111EKKKKKKKKSSDDxx0%", i_mpyk },
     { "0001111EKKKKKKKKSSDDss1%", i_mpyk },
     { "01111001KKKKKKKKKKKKKKKKSSDDxx0%", i_mpyk },

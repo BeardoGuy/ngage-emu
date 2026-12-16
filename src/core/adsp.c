@@ -73,6 +73,43 @@ static u32 be32(const u8 *p)
     return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
 }
 
+/* ---- I/O space ---- */
+
+static void discovered(NgAdsp *d, u16 port, int write)
+{
+    NgAdspDiscovery *x = d->discover;
+    if (!x->first[port]) {
+        x->first[port] = d->cpu.cycles + 1;
+    }
+    if (write) {
+        x->writes[port]++;
+    } else {
+        x->reads[port]++;
+    }
+}
+
+static int io_read(void *ctx, u16 port, u16 *v)
+{
+    NgAdsp *d = (NgAdsp *)ctx;
+    if (d->discover) {
+        discovered(d, port, 0);
+        *v = d->discover->value[port];
+        return 1;
+    }
+    return 0;
+}
+
+static int io_write(void *ctx, u16 port, u16 v)
+{
+    NgAdsp *d = (NgAdsp *)ctx;
+    if (d->discover) {
+        discovered(d, port, 1);
+        d->discover->value[port] = v;
+        return 1;
+    }
+    return 0;
+}
+
 int ng_adsp_boot(NgAdsp *d, char *err, int errlen)
 {
     u32 at = NG_ADSP_TABLE, vec = 0xFFFFFFFFu;
@@ -89,6 +126,9 @@ int ng_adsp_boot(NgAdsp *d, char *err, int errlen)
     }
     memset(d->ram, 0, C55X_RAM_WORDS * sizeof *d->ram); /* [HYP] RAM reads 0 */
     c55x_init(&d->cpu, d->ram, d->flash, NG_ADSP_FLASH_SIZE);
+    d->cpu.io_read = io_read;
+    d->cpu.io_write = io_write;
+    d->cpu.io_ctx = d;
     for (;;) {
         u32 addr, count, k;
         if (at + 8 > NG_ADSP_FLASH_SIZE) {

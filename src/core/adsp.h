@@ -40,11 +40,22 @@ typedef struct NgAdspInfo
 
 #define NG_ADSP_TABLE 0x1000u /* the load table's flash offset */
 
+/* Discovery: unmodelled I/O ports act as plain storage (reading back what
+ * was written, else 0) and every access is counted, to see which ports the
+ * firmware uses. Not the real hardware: for finding out what to model. */
+typedef struct NgAdspDiscovery
+{
+    u16 value[0x10000];
+    u32 reads[0x10000], writes[0x10000];
+    u64 first[0x10000]; /* cycle of the first access + 1, 0 for none */
+} NgAdspDiscovery;
+
 typedef struct NgAdsp
 {
     u8 *flash; /* NG_ADSP_FLASH_SIZE bytes, NULL without an image */
     u16 *ram;  /* C55X_RAM_WORDS, after ng_adsp_boot */
     C55x cpu;
+    NgAdspDiscovery *discover; /* set by the caller to discover; owned by it */
 } NgAdsp;
 
 /* Checks that a file is an ADSP flash image. Returns 1, or 0 with a
