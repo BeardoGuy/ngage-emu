@@ -421,6 +421,10 @@ static u32 sbus_mask(const NgAsic *a)
     return bits >= 32 ? ~0u : (1u << bits) - 1;
 }
 
+static u16 lprf_read(NgAsic *a, u32 reg);
+static void lprf_write(NgAsic *a, u32 reg, u16 v);
+#define LPRF_BASE 0xA0u /* serial bus device 5: registers 0xA0-0xBF */
+
 static void sbus_command(NgAsic *a, u16 cmd)
 {
     if (cmd & SBUS_READ) {
@@ -430,6 +434,9 @@ static void sbus_command(NgAsic *a, u16 cmd)
         }
         if (sbus_index(cmd) == NG_UEM_ADC_RESULT) {
             v = uem_adc(a);
+        }
+        if ((sbus_index(cmd) & 0x1E0u) == LPRF_BASE) {
+            v = lprf_read(a, sbus_index(cmd) & 0x1Fu);
         }
         v &= sbus_mask(a);
         a->sbus_data = (u16)v;
@@ -461,6 +468,9 @@ static void sbus_write_data(NgAsic *a, u16 lo)
     }
     if (sbus_index(a->sbus_cmd) == UEM_REG(UEM_ADSP)) {
         adsp_power(a);
+    }
+    if ((sbus_index(a->sbus_cmd) & 0x1E0u) == LPRF_BASE) {
+        lprf_write(a, sbus_index(a->sbus_cmd) & 0x1Fu, lo);
     }
     a->sbus_cmd |= SBUS_DONE;
 }
@@ -1109,6 +1119,236 @@ static void adsp_advance(NgAsic *a, u64 now)
     }
 }
 
+/* --- Bluetooth (LPRF) chip stand-in -------------------------------------
+ *
+ * The Bluetooth chip sits on serial bus device 5 (registers 0xA0-0xBF) and
+ * raises interrupt group 3 bit 4. There is no chip model yet: this stand-in
+ * answers just enough of the link and of HCI for the start-up self-tests,
+ * so SelfTestServer's Bluetooth test no longer blocks ENOS's LCD test.
+ * The chip's own firmware (NEM-4 folder) is for a real model later.
+ *
+ * Link, from btldd.ldd (0x503F0A50) and cbus.dll (logical registers
+ * 0x25-0x2C at table 0x50383574) [ROM]:
+ *     reg 0   data, 16-bit words, high byte first
+ *     reg 1   length of the chip's message (read once per message)
+ *     reg 6   host writes: 0 then 1 = release reset. Reads: status
+ *             bit 2 write finished, bit 4 message waiting, bit 6 header
+ *             in reg 8, bit 7 reset done (reason in reg 9), bit 8 event
+ *     reg 8   header: bits 14-15 type, 0-13 length. Host writes
+ *             0x8000|n (wants to send n), 0xC000|n (n bytes written);
+ *             the chip answers type 0 (go ahead) and 0x4000|n (received)
+ *     reg 9   reset reason, bit 3 = normal start
+ *     reg 10  host writes 0x8000 to wake the chip
+ * Exchange: reset release -> reset done; wake -> grant (type 0, length 0);
+ * 0x8000|n -> header n; data words; 0xC000|n -> 0x4000|n. The chip sends a
+ * message by setting status bit 4 with the length in reg 1.
+ * Which read clears which status bit, and all timings, are [HYP].
+ *
+ * Messages both ways are [type][0x00][HCI packet], type 1 = command,
+ * 4 = event (seen in the first command, 01 00 05 10 00) [ROM].
+ * Nokia's test command 0xFC03 carries [0][id][...]; BTTestServer
+ * (0x5036ED4A) expects a vendor event 0xFF with [0][0][id][result][...] and
+ * reads the result for id 1 from byte 3 [ROM]. The stand-in reports every
+ * test as passed [HYP]. */
+#define LPRF_IRQ_GROUP  3
+#define LPRF_IRQ_BIT    0x0010u
+#define LPRF_ST_WRITTEN 0x0004u
+#define LPRF_ST_MESSAGE 0x0010u
+#define LPRF_ST_HEADER  0x0040u
+#define LPRF_ST_RESET   0x0080u
+#define LPRF_ST_EVENT   0x0100u
+#define LPRF_RESET_US   2000u /* [HYP] */
+#define LPRF_WAKE_US    1000u /* [HYP] */
+
+static void lprf_raise(NgAsic *a, u16 status)
+{
+    a->lprf_status |= status;
+    grp_raise(a, LPRF_IRQ_GROUP, LPRF_IRQ_BIT);
+}
+
+static u16 lprf_read(NgAsic *a, u32 reg)
+{
+    u16 v = (u16)a->sbus_regs[LPRF_BASE + reg];
+    switch (reg) {
+    case 0:
+        v = 0;
+        if (a->lprf_out_pos < a->lprf_out_len) {
+            v = (u16)(a->lprf_out[a->lprf_out_pos] << 8);
+        }
+        a->lprf_out_pos++;
+        if (a->lprf_out_pos < a->lprf_out_len) {
+            v |= a->lprf_out[a->lprf_out_pos];
+        }
+        a->lprf_out_pos++;
+        if (a->lprf_out_pos >= a->lprf_out_len) {
+            a->lprf_status &= (u16)~LPRF_ST_MESSAGE;
+        }
+        break;
+    case 1:
+        v = a->lprf_out_len;
+        break;
+    case 6:
+        /* btldd reads the status twice for a finished write: once for
+         * the event, once for the "written" bit [HYP]. */
+        v = a->lprf_status;
+        a->lprf_status &= (u16)((v & LPRF_ST_EVENT) ? ~LPRF_ST_EVENT : ~LPRF_ST_WRITTEN);
+        break;
+    case 8:
+        v = a->lprf_hdr;
+        a->lprf_status &= (u16)~LPRF_ST_HEADER;
+        break;
+    case 9:
+        v = a->lprf_reason;
+        a->lprf_status &= (u16)~LPRF_ST_RESET;
+        break;
+    default:
+        break;
+    }
+    return v;
+}
+
+/* Queues a message for the host; appends while the last one is unread. */
+static void lprf_send(NgAsic *a, const u8 *msg, unsigned len)
+{
+    if (a->lprf_out_pos < a->lprf_out_len) {
+        if (a->lprf_out_len + len > sizeof a->lprf_out) {
+            ng_log(NG_LOG_WARN, "lprf: message dropped, the host has not read the last one");
+            return;
+        }
+    } else {
+        a->lprf_out_len = a->lprf_out_pos = 0;
+    }
+    memcpy(a->lprf_out + a->lprf_out_len, msg, len);
+    a->lprf_out_len = (u16)(a->lprf_out_len + len);
+    lprf_raise(a, LPRF_ST_MESSAGE);
+}
+
+static void lprf_command(NgAsic *a, unsigned len)
+{
+    /* Return parameters of the commands BT start-up reads [HYP values]. */
+    static const u8 version[] = { 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00 };
+    static const u8 features[] = { 0xFF, 0xFF, 0x0F, 0x00, 0x08, 0x08, 0x00, 0x00 };
+    static const u8 buffers[] = { 0x53, 0x01, 0x40, 0x08, 0x00, 0x08, 0x00 };
+    static const u8 bdaddr[] = { 0x01, 0x00, 0x00, 0xE0, 0x00, 0x00 };
+    const u8 *in = a->lprf_in;
+    const u8 *ret = NULL;
+    unsigned n = 0, op, i, ret_len = 0;
+    u8 ev[64];
+
+    if (len > a->lprf_in_len) {
+        len = a->lprf_in_len;
+    }
+    if (len < 5 || in[0] != 0x01) {
+        ng_log(NG_LOG_WARN, "lprf: unhandled message type %02X (%u bytes)", len ? in[0] : 0u, len);
+        return;
+    }
+    op = in[2] | ((unsigned)in[3] << 8);
+    ng_log(NG_LOG_INFO, "lprf: HCI command %04X", op);
+    switch (op) {
+    case 0x1001:
+        ret = version;
+        ret_len = sizeof version;
+        break;
+    case 0x1003:
+        ret = features;
+        ret_len = sizeof features;
+        break;
+    case 0x1005:
+        ret = buffers;
+        ret_len = sizeof buffers;
+        break;
+    case 0x1009:
+        ret = bdaddr;
+        ret_len = sizeof bdaddr;
+        break;
+    default:
+        break;
+    }
+    /* Command Complete: one more command allowed, status 0. */
+    ev[n++] = 0x04;
+    ev[n++] = 0x00;
+    ev[n++] = 0x0E;
+    ev[n++] = 0;
+    ev[n++] = 1;
+    ev[n++] = (u8)op;
+    ev[n++] = (u8)(op >> 8);
+    ev[n++] = 0x00;
+    if (ret) {
+        memcpy(ev + n, ret, ret_len);
+        n += ret_len;
+    }
+    ev[3] = (u8)(n - 4);
+    lprf_send(a, ev, n);
+    if (op == 0xFC03u && len >= 7) {
+        n = 0;
+        ev[n++] = 0x04;
+        ev[n++] = 0x00;
+        ev[n++] = 0xFF;
+        ev[n++] = 0;
+        ev[n++] = 0x00;
+        ev[n++] = 0x00;
+        ev[n++] = in[6];
+        ev[n++] = 0x00; /* result: passed */
+        for (i = 7; i < len && n < sizeof ev; i++) {
+            ev[n++] = in[i];
+        }
+        ev[3] = (u8)(n - 4);
+        lprf_send(a, ev, n);
+    }
+}
+
+static void lprf_write(NgAsic *a, u32 reg, u16 v)
+{
+    switch (reg) {
+    case 0:
+        if (a->lprf_in_len + 2u <= sizeof a->lprf_in) {
+            a->lprf_in[a->lprf_in_len++] = (u8)(v >> 8);
+            a->lprf_in[a->lprf_in_len++] = (u8)v;
+        }
+        break;
+    case 6:
+        if (!(a->lprf_ctrl & 1u) && (v & 1u)) {
+            a->lprf_reset_at = a->cpu->cycles + (u64)a->cpu_hz / 1000000u * LPRF_RESET_US;
+        }
+        a->lprf_ctrl = v;
+        break;
+    case 8:
+        if ((v & 0xC000u) == 0x8000u) { /* the host wants to send */
+            a->lprf_in_len = 0;
+            a->lprf_hdr = (u16)(v & 0x3FFFu);
+            lprf_raise(a, LPRF_ST_HEADER);
+        } else if ((v & 0xC000u) == 0xC000u) { /* the host has sent */
+            a->lprf_hdr = (u16)(0x4000u | (v & 0x3FFFu));
+            lprf_raise(a, LPRF_ST_HEADER);
+            lprf_command(a, v & 0x3FFFu);
+            a->lprf_in_len = 0;
+        }
+        break;
+    case 10:
+        if (v & 0x8000u) {
+            a->lprf_status &= (u16)~LPRF_ST_RESET;
+            a->lprf_wake_at = a->cpu->cycles + (u64)a->cpu_hz / 1000000u * LPRF_WAKE_US;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void lprf_advance(NgAsic *a, u64 now)
+{
+    if (a->lprf_reset_at && now >= a->lprf_reset_at) {
+        a->lprf_reset_at = 0;
+        a->lprf_reason = 0x0008u;
+        lprf_raise(a, LPRF_ST_RESET);
+    }
+    if (a->lprf_wake_at && now >= a->lprf_wake_at) {
+        a->lprf_wake_at = 0;
+        a->lprf_hdr = 0; /* go ahead */
+        lprf_raise(a, LPRF_ST_HEADER);
+    }
+}
+
 /* --- SIM interface -----------------------------------------------------
  *
  * The SIM card's UART at +150800 (16-bit registers) and the card behind it
@@ -1330,6 +1570,7 @@ void ng_asic_advance(NgAsic *a, u64 now)
     a->now = now;
     dsp_advance(a, now);
     adsp_advance(a, now);
+    lprf_advance(a, now);
     sim_advance(a, now);
     if (a->mmc.done_at && now >= a->mmc.done_at) {
         ng_mmc_advance(&a->mmc, now);
@@ -1435,6 +1676,12 @@ u64 ng_asic_next_event(const NgAsic *a)
     if (a->adsp_boot_at && a->adsp_boot_at < best) {
         best = a->adsp_boot_at;
     }
+    if (a->lprf_reset_at && a->lprf_reset_at < best) {
+        best = a->lprf_reset_at;
+    }
+    if (a->lprf_wake_at && a->lprf_wake_at < best) {
+        best = a->lprf_wake_at;
+    }
     if (a->adsp_byte_at && a->adsp_byte_at < best) {
         best = a->adsp_byte_at;
     }
@@ -1490,9 +1737,35 @@ static u32 gpio_levels(const NgAsic *a)
  * 0x5C write memory, 0x94 sleep out, 0xAF display on). The first picture
  * is 0xD680 bytes = 176 x 208 pixels of 12 bits, sent as 0x4780 words of
  * two 16-bit pixels. [EXT] (MiSTer core) the low 12 bits of each half are
- * one 4:4:4 pixel, low half first. [HYP] The address window is the whole
- * screen and write-memory starts at its top left (the window parameters
- * are not decoded yet). */
+ * one 4:4:4 pixel, low half first.
+ * The column and page commands take one 4-byte parameter word, a 0 word
+ * after it. Whole-screen pictures send columns 0x0B100002 and pages
+ * 0x0D000000; updates of single rows send pages 0x00100000 or 0x06E0006D
+ * with 88 words, of 20 rows 0x0D0000BC with 1760 words [ROM: runs]. [HYP]
+ * So bits 20-31 are the end and bits 0-11 the start: pages from start up
+ * to end - 1, columns from start to end with the panel's column 2 the
+ * screen's first. Write memory starts at the window's top left and fills
+ * it row by row. */
+#define LCD_CASET   0x15u
+#define NG_LCD_COLS 176u
+#define LCD_PASET   0x75u
+#define LCD_COL0    2u
+
+static void lcd_window(NgAsic *a, u32 v)
+{
+    u32 lo = v & 0xFFFu, hi = v >> 20, rows = a->lcd_pixels / NG_LCD_COLS;
+    if (a->lcd_cmd == LCD_CASET) {
+        lo = lo >= LCD_COL0 ? lo - LCD_COL0 : 0;
+        hi = hi >= LCD_COL0 ? hi - LCD_COL0 : 0;
+        a->lcd_x0 = (u16)(lo < NG_LCD_COLS ? lo : NG_LCD_COLS - 1);
+        a->lcd_x1 = (u16)(hi < NG_LCD_COLS ? hi : NG_LCD_COLS - 1);
+    } else {
+        hi = hi ? hi - 1 : 0;
+        a->lcd_y0 = (u16)(lo < rows ? lo : rows - 1);
+        a->lcd_y1 = (u16)(hi < rows ? hi : rows - 1);
+    }
+}
+
 static void lcd_data(NgAsic *a, u32 v)
 {
     a->lcd_data = v;
@@ -1500,16 +1773,30 @@ static void lcd_data(NgAsic *a, u32 v)
     if (a->lcd_cfg & LCD_CFG_PIXELS) {
         int i;
         for (i = 0; i < 2 && a->lcd_fb && a->lcd_pixels; i++) {
-            a->lcd_fb[a->lcd_pos] = (u16)((v >> (16 * i)) & 0x0FFFu);
-            a->lcd_pos = (a->lcd_pos + 1u) % a->lcd_pixels;
+            u32 at = (u32)a->lcd_y * NG_LCD_COLS + a->lcd_x;
+            if (at < a->lcd_pixels) {
+                a->lcd_fb[at] = (u16)((v >> (16 * i)) & 0x0FFFu);
+            }
+            if (a->lcd_x < a->lcd_x1) {
+                a->lcd_x++;
+            } else {
+                a->lcd_x = a->lcd_x0;
+                a->lcd_y = (u16)(a->lcd_y < a->lcd_y1 ? a->lcd_y + 1 : a->lcd_y0);
+            }
         }
         return;
     }
     if (LCD_CFG_MODE(a->lcd_cfg) == LCD_MODE_CMD) {
         a->lcd_cmd = (u8)v;
+        a->lcd_param = 0;
         if (a->lcd_cmd == LCD_RAMWR) {
-            a->lcd_pos = 0;
+            a->lcd_x = a->lcd_x0;
+            a->lcd_y = a->lcd_y0;
         }
+        return;
+    }
+    if ((a->lcd_cmd == LCD_CASET || a->lcd_cmd == LCD_PASET) && a->lcd_param++ == 0) {
+        lcd_window(a, v);
     }
 }
 
@@ -2324,6 +2611,9 @@ void ng_asic_reset(NgAsic *a)
     a->cpu = cpu;
     a->lcd_fb = fb;
     a->lcd_pixels = pixels;
+    /* [HYP] the panel's window is the whole screen until set */
+    a->lcd_x1 = NG_LCD_COLS - 1;
+    a->lcd_y1 = (u16)(pixels ? pixels / NG_LCD_COLS - 1 : 0);
     a->cpu_hz = SYSCLK_HZ;
     a->now = cpu->cycles;
     a->sbus_regs[NG_SBUS_ID_REG] = NG_SBUS_ID;

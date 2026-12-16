@@ -99,11 +99,13 @@ typedef struct NgAsic
     u32 plain[NG_PLAIN_REGS]; /* storage registers, see asic.c */
     /* Display interface at 0x121200, see asic.c. */
     u32 lcd_cfg, lcd_ctrl, lcd_data;
-    u64 lcd_words;  /* data words sent, for the log */
-    u16 *lcd_fb;    /* the panel's picture (XRGB4444), set by the machine */
-    u32 lcd_pixels; /* pixels in lcd_fb */
-    u32 lcd_pos;    /* next pixel the panel writes */
-    u8 lcd_cmd;     /* last panel command */
+    u64 lcd_words;                      /* data words sent, for the log */
+    u16 *lcd_fb;                        /* the panel's picture (XRGB4444), set by the machine */
+    u32 lcd_pixels;                     /* pixels in lcd_fb */
+    u16 lcd_x0, lcd_x1, lcd_y0, lcd_y1; /* the panel's write window, inclusive */
+    u16 lcd_x, lcd_y;                   /* next pixel the panel writes */
+    u8 lcd_param;                       /* parameter words since the command */
+    u8 lcd_cmd;                         /* last panel command */
     /* DMA controller at 0x120060 and 0x120300, see asic.c. */
     u32 dma_cfg; /* 0x120060: 4 bits per channel */
     u32 dma_reg[NG_DMA_CHANNELS][NG_DMA_REGS];
@@ -139,6 +141,11 @@ typedef struct NgAsic
     u8 adsp_in[300];  /* frame coming from the phone */
     u16 adsp_in_len;
     u8 adsp_on, adsp_seq, adsp_sync;
+    /* Stand-in for the Bluetooth (LPRF) chip on serial bus device 5, see asic.c. */
+    u16 lprf_ctrl, lprf_status, lprf_reason, lprf_hdr;
+    u64 lprf_reset_at, lprf_wake_at;
+    u8 lprf_out[300], lprf_in[300];
+    u16 lprf_in_len, lprf_out_len, lprf_out_pos;
     /* Stand-in for the DSP's side of the MDI mailboxes, see asic.c. */
     u64 dsp_hello_at; /* cycle of the DSP's first message; 0: none due */
     u32 dsp_m2d_msgs; /* MCU-to-DSP messages taken */
