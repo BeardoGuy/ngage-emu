@@ -193,6 +193,10 @@ static void flash_write(void *ctx, u32 off, u32 v, int size)
         f->erase_end = *f->now + f->erase_left;
         return;
     }
+    /* [DS] Erase Suspend and Erase Resume are ignored when no sector
+     * erase is running or suspended. [ROM] The Symbian flash driver can
+     * suspend an erase that has just finished (seen at 0x50384D58). */
+    if (f->cycle == 0 && (v == 0xB0 || (v == 0x30 && !f->erasing))) return;
 
     /* Data cycle of a word program (after AA/55/A0): NOR programming only
      * clears bits, so AND the written value into the current contents.

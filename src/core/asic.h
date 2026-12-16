@@ -125,7 +125,18 @@ typedef struct NgAsic {
     u64 clock32k;                   /* 32768 Hz ticks since reset */
     u16 adc_sel;                    /* UEM ADC control (channel), see asic.c */
     /* General-purpose pins at 0x120C00, see asic.c. */
-    u32 gpio_out, gpio_dir, gpio_in, gpio_cfg;
+    u32 gpio_out, gpio_input, gpio_in, gpio_cfg;   /* gpio_input: 1 = input */
+    /* Stand-in for the audio DSP on the serial port at 0x150500, see asic.c. */
+    u8 uart_rx[16];                 /* receive FIFO */
+    u8 uart_rx_wp, uart_rx_rp;      /* its write and read positions */
+    u64 uart_tx_done_at;            /* cycle the transmit FIFO has emptied; 0: idle */
+    u8 adsp_out[512];               /* bytes on their way from the audio DSP */
+    u16 adsp_out_len, adsp_out_pos;
+    u64 adsp_byte_at;               /* cycle the next of them arrives; 0: none */
+    u64 adsp_boot_at;               /* cycle the audio DSP has started; 0: not due */
+    u8 adsp_in[300];                /* frame coming from the phone */
+    u16 adsp_in_len;
+    u8 adsp_on, adsp_seq, adsp_sync;
     /* Stand-in for the DSP's side of the MDI mailboxes, see asic.c. */
     u64 dsp_hello_at;               /* cycle of the DSP's first message; 0: none due */
     u32 dsp_m2d_msgs;               /* MCU-to-DSP messages taken */

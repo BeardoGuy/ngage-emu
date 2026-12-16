@@ -230,17 +230,20 @@
  *              interrupt handler acknowledges through +08 and runs the
  *              timer queue. So [HYP] mode 1 raises interrupt source n
  *              when the counter passes below 0, and keeps counting.
- *     +120C00                general-purpose pins [ROM] (kernel driver at
- *                            0x503F3200 bit-bangs a serial link on them):
- *         +04  read: pin levels (it samples bit 0 for the answer)
+ *     +120C00                general-purpose pins [ROM]:
+ *         +04  read: pin levels
  *         +0C  write: set output bits (1 = set)
  *         +10  write: clear output bits (1 = clear)
- *         +14  read-modify-write: bit 18 set before use [HYP] output
- *              enable (direction)
+ *         +14  direction, 1 = input [ROM: sit.dll (0x503F3200) makes
+ *              pin 0 an input and drives pins 1 and 18; adspctrl.ldd
+ *              reads pin 0 and drives pin 1; ekeyb.dll switches pin 19
+ *              between input and driven low, the open-drain way]
  *         +18  read-modify-write by the kernel (flash 0xA5704, mask
  *              077472F4) [HYP] pin function or pull set-up; stored
- *              [HYP] an output pin reads back its own level; inputs read
- *              gpio_in, 0 until the chip on the other end is modelled.
+ *              An output pin reads back its own level [HYP]; inputs read
+ *              gpio_in, 0 until the chip on the other end is modelled,
+ *              except pin 0, the audio DSP's answer (see gpio_levels),
+ *              and pin 9, high while the audio DSP runs (adsp_power).
  *     +14B000 (16 bit)       read: 0082 on a phone [DEV]; the kernel
  *                            (flash 0xBF3E4) compares it with 107F to
  *                            pick a hardware variant: [HYP] a chip
@@ -424,6 +427,10 @@ static void sbus_command(NgAsic *a, u16 cmd)
 }
 
 static void sim_uem(NgAsic *a, u32 v);
+static void adsp_power(NgAsic *a);
+#define UEM_ADSP       0x10u            /* UEM register of the audio DSP, see adsp_power */
+#define UEM_ADSP_RUN   0x0020u
+#define GPIO_ADSP_RUNNING 0x00000200u  /* pin 9: the audio DSP runs, see adsp_power */
 
 static void sbus_write_data(NgAsic *a, u16 lo)
 {
@@ -432,6 +439,7 @@ static void sbus_write_data(NgAsic *a, u16 lo)
     a->sbus_regs[sbus_index(a->sbus_cmd)] = (((u32)a->sbus_data_hi << 16) | lo) & sbus_mask(a);
     if ((sbus_index(a->sbus_cmd) & 0xFFu) == UEM_ADC_CTRL) a->adc_sel = (u16)a->sbus_regs[sbus_index(a->sbus_cmd)];
     if (sbus_index(a->sbus_cmd) == 0x28u) sim_uem(a, a->sbus_regs[0x28]);
+    if (sbus_index(a->sbus_cmd) == UEM_REG(UEM_ADSP)) adsp_power(a);
     a->sbus_cmd |= SBUS_DONE;
 }
 #define SYSCLK_HZ  26000000u
@@ -681,6 +689,7 @@ void ng_asic_set_source(NgAsic *a, int id, int level)
 #define MDI_D2M_WRITE    0x3ECu
 #define MDI_D2M_READ     0x3EEu
 #define MDI_D2M_BIT      0x0400u     /* group 2 bit 10, interrupt 0x405 */
+#define MDI_M2D_TAKEN_BIT 0x0200u    /* group 2 bit 9, interrupt 0x406 */
 #define PN_DEV_DSP       0x7Cu
 #define PN_RES_ROUTER    0xD0u
 #define PN_REGISTER_REQ  0x04u
@@ -756,6 +765,7 @@ static void dsp_take(NgAsic *a)
         }
     }
     mdi_put(a, MDI_M2D_READ, (u16)r);
+    grp_raise(a, 2, MDI_M2D_TAKEN_BIT);
 }
 
 static void dsp_release(NgAsic *a)
@@ -774,6 +784,230 @@ static void dsp_advance(NgAsic *a, u64 now)
         dsp_send(a, hello, sizeof hello);
     }
     if (mdi_get(a, MDI_M2D_WRITE) != mdi_get(a, MDI_M2D_READ)) dsp_take(a);
+}
+
+/* --- audio DSP stand-in -------------------------------------------------
+ *
+ * Besides the DSP behind the MDI mailboxes, the phone has an audio DSP, a
+ * TI TMS320DA250 ("ADSP") with a program of its own, which is not
+ * emulated. Symbian's adspserver.exe talks to it over the serial port at
+ * +150500 (euart1.pdd, "ADSPComm"; 57600 bit/s, 0x510ED752) [ROM]:
+ *     +5A  write: bytes put in the transmit FIFO, minus one; +54 write:
+ *          each byte to send, in bits 8-15 (0x510E8BE8).
+ *     +56  read: next received byte in bits 8-15; +62 read: receive FIFO
+ *          positions, write in bits 4-7, read in bits 0-3. The interrupt
+ *          handler (0x510E8D58) reads +56 until the two match.
+ *     Group 1 (+1500BA) bits 3 and 5 are the receive interrupt: the
+ *     handler empties the FIFO on either and acknowledges both; the port
+ *     enables them when it opens (0x510E87DC). Bit 4 is the transmit one:
+ *     after writing the bytes the driver enables it and waits for it to
+ *     refill the FIFO or, with nothing left, to finish the write.
+ *     [HYP] It is raised when the bytes put in the FIFO have gone out.
+ * The frames are PhoNet ones: media, receiver, sender, resource, length
+ * (big-endian), the payload, a 0 byte if the length is odd, and two check
+ * bytes, the XOR of the even- and of the odd-numbered bytes before them
+ * (0x510EE3FC). The payload's last two bytes are a fragment count and a
+ * sequence byte: bits 0-2 its number, bit 6 set on a message's first
+ * fragment (the count byte then counts the fragments down to 1), bit 7 clear
+ * when the sender wants an acknowledgement. An acknowledgement is
+ * resource 0x7F with the acknowledged resource and sequence number as its
+ * payload (0x510EDD1C). The server starts its frames with two 0x55 bytes;
+ * frames from the DSP have none and must start with media 0x20, which the
+ * receiver looks for (0x510EEE18). The server reads frames
+ * of resources 0x82, 0xD0 and 0x7F there. It runs
+ * the audio DSP through the UEM, register 0x10 bit 5 set and register
+ * 0x0F bits 4-7 clear (0x510ED370, through adspctrl.ldd controls 4 and
+ * 5), and then waits for resource 0xD0 message 4 from it, which it
+ * answers with message 5 (0x510ECBB0).
+ * adspctrl.ldd watches GPIO pin 9 (0x510E9DFC, "IrqGPIO9High"/"Low") and
+ * the server waits for it before it talks to the DSP. [HYP] The audio DSP
+ * drives pin 9 high once it has started and low while it is held.
+ * Requests to the DSP's program (resource 0x82) carry the receiving and
+ * the sending object in bytes 6 and 7 of the payload, a transaction id
+ * and the message id; ENOS's start-up self-test sends ST_ADSP_RUN_REQ
+ * (0x2B) this way and expects ST_ADSP_RUN_RESP (0x8B) [ROM].
+ * [HYP] The stand-in sends message 4 10 ms after the audio DSP is let
+ * run, acknowledges every frame that asks for it, and answers each first
+ * fragment of a resource 0x82 request with the same body, the objects
+ * swapped and message id + 0x60, the offset of the answers the server
+ * itself expects (0x4B -> 0xAB, 0x17 -> 0x77, 0x1C -> 0x7C). Device 0x10
+ * is a guess; the server copies the devices into its answers.
+ */
+#define UART_TX_DATA   0x54u
+#define UART_RX_DATA   0x56u
+#define UART_RX_POS    0x62u
+#define UART_TX_COUNT  0x5Au
+#define UART_RX_EVENT  0x0020u          /* group 1 */
+#define UART_TX_EVENT  0x0010u
+#define UART_BYTE_NS   173611u          /* 10 bits at 57600 bit/s */
+#define ADSP_BOOT_US   10000u
+#define PN_MEDIA_ADSP  0x20u
+#define PN_DEV_HOST    0x00u
+#define PN_DEV_ADSP    0x10u            /* [HYP] */
+#define PN_RES_ACK     0x7Fu
+#define PN_RES_ADSP    0xD0u
+#define PN_RES_ADSP_ISI 0x82u          /* requests to the audio DSP's program */
+#define ADSP_READY     0x04u            /* message: the audio DSP has started */
+
+static u16 uart_rx_take(NgAsic *a)
+{
+    u8 c;
+    if (a->uart_rx_rp == a->uart_rx_wp) return 0;
+    c = a->uart_rx[a->uart_rx_rp];
+    a->uart_rx_rp = (u8)((a->uart_rx_rp + 1u) & 15u);
+    return (u16)(c << 8);
+}
+
+static void adsp_log(const char *what, const u8 *f, u32 n)
+{
+    static const char d[] = "0123456789ABCDEF";
+    char hex[3 * 64 + 4];
+    u32 i, m = n < 64 ? n : 64;
+    for (i = 0; i < m; i++) {
+        hex[3 * i] = d[f[i] >> 4];
+        hex[3 * i + 1] = d[f[i] & 15];
+        hex[3 * i + 2] = ' ';
+    }
+    hex[m ? 3 * m - 1 : 0] = 0;
+    ng_log(NG_LOG_INFO, "adsp: %s (%u bytes): %s%s", what, (unsigned)n, hex, n > m ? " ..." : "");
+}
+
+/* Queues a frame from the audio DSP: header (6 bytes) and payload. */
+static void adsp_send(NgAsic *a, const u8 *f, u32 n)
+{
+    u8 x[2] = { 0, 0 };
+    u32 i, start;
+    if (a->adsp_out_pos == a->adsp_out_len) a->adsp_out_pos = a->adsp_out_len = 0;
+    if (a->adsp_out_len + n + 3u > sizeof a->adsp_out) return;
+    start = a->adsp_out_len;
+    memcpy(a->adsp_out + start, f, n);
+    a->adsp_out_len = (u16)(start + n);
+    if (n & 1u) a->adsp_out[a->adsp_out_len++] = 0;
+    for (i = start; i < a->adsp_out_len; i++) x[(i - start) & 1u] ^= a->adsp_out[i];
+    a->adsp_out[a->adsp_out_len++] = x[0];
+    a->adsp_out[a->adsp_out_len++] = x[1];
+    adsp_log("to the phone", a->adsp_out + start, a->adsp_out_len - start);
+    if (!a->adsp_byte_at) a->adsp_byte_at = a->cpu->cycles + 1u;
+}
+
+/* A frame from the phone, without the leading 0x55 bytes. */
+static void adsp_frame(NgAsic *a, const u8 *f, u32 n)
+{
+    u32 len = (u32)((f[4] << 8) | f[5]), i;
+    u8 x[2] = { 0, 0 };
+    for (i = 0; i + 2 < n; i++) x[i & 1u] ^= f[i];
+    adsp_log("from the phone", f, n);
+    if (x[0] != f[n - 2] || x[1] != f[n - 1]) {
+        ng_log(NG_LOG_WARN, "adsp: frame from the phone with a bad check sum, ignored");
+        return;
+    }
+    if (f[3] == PN_RES_ACK || len < 2 || !a->adsp_on) return;
+    if (!(f[6 + len - 1] & 0x80u)) {
+        u8 ack[8];
+        ack[0] = f[0];
+        ack[1] = f[2];
+        ack[2] = f[1];
+        ack[3] = PN_RES_ACK;
+        ack[4] = 0;
+        ack[5] = 2;
+        ack[6] = f[3];
+        ack[7] = (u8)(f[6 + len - 1] & 7u);
+        adsp_send(a, ack, sizeof ack);
+    }
+    if (f[3] == PN_RES_ADSP_ISI && len >= 6 && (f[6 + len - 1] & 0x40u) && f[6 + len - 2] == 1) {
+        /* [HYP] A request: answered with the same body, its message id
+         * plus 0x60 (ENOS's ST_ADSP_RUN_REQ 0x2B is answered by 0x8B,
+         * and the server reads 0xAB for its 0x4B; 0x510ECE24). */
+        u8 r[300];
+        memcpy(r, f, 6 + len);
+        r[1] = f[2];
+        r[2] = f[1];
+        r[6] = f[7];                        /* the sender's object (task) */
+        r[7] = f[6];
+        r[9] = (u8)(f[9] + 0x60u);
+        r[6 + len - 2] = 1;
+        r[6 + len - 1] = (u8)(0x40u | (a->adsp_seq++ & 7u));
+        adsp_send(a, r, 6 + len);
+    }
+}
+
+/* A byte the phone sends to the audio DSP. */
+static void adsp_take_byte(NgAsic *a, u8 c)
+{
+    u32 need;
+    if (a->adsp_sync < 2) {                 /* hunt for the two sync bytes */
+        a->adsp_sync = c == 0x55u ? (u8)(a->adsp_sync + 1u) : 0;
+        return;
+    }
+    if (!a->adsp_in_len && c == 0x55u) return;
+    if (a->adsp_in_len < sizeof a->adsp_in) a->adsp_in[a->adsp_in_len++] = c;
+    if (a->adsp_in_len < 6) return;
+    need = (u32)((a->adsp_in[4] << 8) | a->adsp_in[5]);
+    need = 6u + need + (need & 1u) + 2u;
+    if (need > sizeof a->adsp_in) {
+        ng_log(NG_LOG_WARN, "adsp: frame from the phone too long (%u bytes), dropped", (unsigned)need);
+        a->adsp_in_len = 0;
+        a->adsp_sync = 0;
+        return;
+    }
+    if (a->adsp_in_len < need) return;
+    adsp_frame(a, a->adsp_in, need);
+    a->adsp_in_len = 0;
+    a->adsp_sync = 0;
+}
+
+/* The UEM register that runs the audio DSP was written. */
+static void adsp_power(NgAsic *a)
+{
+    int run = (a->sbus_regs[UEM_REG(UEM_ADSP)] & UEM_ADSP_RUN) != 0;
+    if (run && !a->adsp_on) {
+        a->adsp_on = 1;
+        a->adsp_boot_at = a->cpu->cycles + (u64)a->cpu_hz / 1000000u * ADSP_BOOT_US;
+    } else if (!run && a->adsp_on) {
+        a->adsp_on = 0;
+        a->adsp_boot_at = 0;
+        a->adsp_byte_at = 0;
+        a->adsp_out_len = a->adsp_out_pos = 0;
+        ng_log(NG_LOG_INFO, "adsp: stopped");
+        a->gpio_in &= ~GPIO_ADSP_RUNNING;
+    }
+}
+
+static void adsp_advance(NgAsic *a, u64 now)
+{
+    if (a->adsp_boot_at && now >= a->adsp_boot_at) {
+        u8 ready[9];
+        a->adsp_boot_at = 0;
+        ready[0] = PN_MEDIA_ADSP;
+        ready[1] = PN_DEV_HOST;
+        ready[2] = PN_DEV_ADSP;
+        ready[3] = PN_RES_ADSP;
+        ready[4] = 0;
+        ready[5] = 3;
+        ready[6] = ADSP_READY;
+        ready[7] = 1;                       /* one fragment */
+        ready[8] = (u8)(0x40u | (a->adsp_seq++ & 7u)); /* first fragment, acknowledgement wanted */
+        ng_log(NG_LOG_INFO, "adsp: started (stand-in)");
+        a->gpio_in |= GPIO_ADSP_RUNNING;
+        adsp_send(a, ready, sizeof ready);
+    }
+    if (a->uart_tx_done_at && now >= a->uart_tx_done_at) {
+        a->uart_tx_done_at = 0;
+        grp_raise(a, 1, UART_TX_EVENT);
+    }
+    while (a->adsp_byte_at && now >= a->adsp_byte_at) {
+        u8 next = (u8)((a->uart_rx_wp + 1u) & 15u);
+        if (a->adsp_out_pos == a->adsp_out_len) { a->adsp_byte_at = 0; break; }
+        if (next == a->uart_rx_rp) {        /* FIFO full: the DSP waits */
+            a->adsp_byte_at = now + (u64)a->cpu_hz / 1000000u * UART_BYTE_NS / 1000u;
+            break;
+        }
+        a->uart_rx[a->uart_rx_wp] = a->adsp_out[a->adsp_out_pos++];
+        a->uart_rx_wp = next;
+        grp_raise(a, 1, UART_RX_EVENT);
+        a->adsp_byte_at += (u64)a->cpu_hz / 1000000u * UART_BYTE_NS / 1000u;
+        if (a->adsp_out_pos == a->adsp_out_len) a->adsp_byte_at = 0;
+    }
 }
 
 /* --- SIM interface -----------------------------------------------------
@@ -961,6 +1195,7 @@ void ng_asic_advance(NgAsic *a, u64 now)
     int n;
     a->now = now;
     dsp_advance(a, now);
+    adsp_advance(a, now);
     sim_advance(a, now);
     if (a->mmc.done_at && now >= a->mmc.done_at) { ng_mmc_advance(&a->mmc, now); mmc_lines(a); }
     for (n = 0; n < NG_DMA_CHANNELS; n++)
@@ -1036,12 +1271,35 @@ u64 ng_asic_next_event(const NgAsic *a)
     }
     if (a->dsp_hello_at && (a->grp_en[2] & MDI_D2M_BIT) && a->dsp_hello_at < best)
         best = a->dsp_hello_at > a->now ? a->dsp_hello_at : a->now;
+    if (a->adsp_boot_at && a->adsp_boot_at < best) best = a->adsp_boot_at;
+    if (a->adsp_byte_at && a->adsp_byte_at < best) best = a->adsp_byte_at;
+    if (a->uart_tx_done_at && a->uart_tx_done_at < best) best = a->uart_tx_done_at;
     if (a->sim_next_at && a->sim_next_at < best) best = a->sim_next_at;
     if (a->sim_txdone_at && a->sim_txdone_at < best) best = a->sim_txdone_at;
     if (ng_mmc_next_event(&a->mmc) < best) best = ng_mmc_next_event(&a->mmc);
     for (n = 0; n < NG_DMA_CHANNELS; n++)
         if (a->dma_done_at[n] && a->dma_done_at[n] < best) best = a->dma_done_at[n];
     return best;
+}
+
+/* --- general-purpose pins ---------------------------------------------
+ *
+ * [ROM] adspctrl.ldd starts the TI audio DSP (TMS320DA250) with a
+ * handshake on two pins (0x510E9A14): it waits for pin 0 to read low,
+ * sets pin 1, waits for pin 0 to read high, clears pin 1 and waits for
+ * pin 0 to read low again; if pin 0 does not follow in time it gives up
+ * with -33 (time-out). [HYP] Pin 0 is the audio DSP's acknowledge line
+ * and follows the request on pin 1 whenever pin 1 is driven. The audio
+ * DSP itself is not emulated; this only lets its driver start.
+ */
+#define GPIO_ADSP_ACK  0x00000001u
+#define GPIO_ADSP_REQ  0x00000002u
+
+static u32 gpio_levels(const NgAsic *a)
+{
+    u32 in = a->gpio_in;
+    if (!(a->gpio_input & GPIO_ADSP_REQ) && (a->gpio_out & GPIO_ADSP_REQ)) in |= GPIO_ADSP_ACK;
+    return (a->gpio_out & ~a->gpio_input) | (in & a->gpio_input);
 }
 
 /* --- display panel ---------------------------------------------------- */
@@ -1186,8 +1444,8 @@ static u32 periph_read(void *ctx, u32 off, int size)
         if (off == 0x120020) return a->clk_ack;
         if (off == 0x120034) return a->clk_34;
         if (off == 0x120038) return a->clk_38;
-        if (off == GPIO + 0x04) return (a->gpio_out & a->gpio_dir) | (a->gpio_in & ~a->gpio_dir);
-        if (off == GPIO + 0x14) return a->gpio_dir;
+        if (off == GPIO + 0x04) return gpio_levels(a);
+        if (off == GPIO + 0x14) return a->gpio_input;
         if (off == GPIO + 0x18) return a->gpio_cfg;
         if (off >= MMC && off < MMC + 4u * NG_MMC_REGS) { u32 v = ng_mmc_read(&a->mmc, off - MMC); mmc_lines(a); return v; }
         if (off == DMA_CFG) return a->dma_cfg;
@@ -1252,6 +1510,8 @@ static u32 periph_read(void *ctx, u32 off, int size)
     if (size == 2 && off >= FBUS && off < FBUS + 2u * NG_FBUS_REGS) {
         if (off == FBUS + 4) return FBUS_STATUS_IDLE;
         if (off == FBUS + FBUS_EVENTS) return (u16)(a->fbus[FBUS_EVENTS >> 1] | FBUS_TX_DONE);
+        if (off == FBUS + UART_RX_POS) return (u16)(((a->uart_rx_wp & 15u) << 4) | (a->uart_rx_rp & 15u));
+        if (off == FBUS + UART_RX_DATA) return uart_rx_take(a);
         return a->fbus[(off - FBUS) >> 1];
     }
     if (size == 2) {
@@ -1456,7 +1716,7 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
         if (off == 0x120038) { a->clk_38 = v; return; }
         if (off == GPIO + 0x0C) { a->gpio_out |= v; return; }
         if (off == GPIO + 0x10) { a->gpio_out &= ~v; return; }
-        if (off == GPIO + 0x14) { a->gpio_dir = v; return; }
+        if (off == GPIO + 0x14) { a->gpio_input = v; return; }
         if (off == GPIO + 0x18) { a->gpio_cfg = v; return; }
         if (off >= MMC && off < MMC + 4u * NG_MMC_REGS) { ng_mmc_write(&a->mmc, off - MMC, v, a->cpu->cycles); mmc_lines(a); return; }
         if (off == LCD_IF) { a->lcd_cfg = v; return; }
@@ -1506,6 +1766,9 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
     if (size == 2 && off == SETCLR) { a->setclr |= (u16)v; return; }
     if (size == 2 && off >= FBUS && off < FBUS + 2u * NG_FBUS_REGS) {
         if (off == FBUS + FBUS_EVENTS) { a->fbus[FBUS_EVENTS >> 1] &= (u16)~v; return; }
+        if (off == FBUS + UART_TX_DATA) adsp_take_byte(a, (u8)(v >> 8));
+        if (off == FBUS + UART_TX_COUNT)
+            a->uart_tx_done_at = a->cpu->cycles + ((v & 15u) + 1u) * ((u64)a->cpu_hz / 1000000u * UART_BYTE_NS / 1000u);
         a->fbus[(off - FBUS) >> 1] = (u16)v;
         return;
     }
