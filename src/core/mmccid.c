@@ -83,7 +83,7 @@ void ng_cid_format(const u8 cid[NG_CID_BYTES], char hex[2 * NG_CID_BYTES + 1], c
     char name[7];
     int i;
     for (i = 0; i < NG_CID_BYTES; i++) {
-        sprintf(hex + 2 * i, "%02X", cid[i]);
+        snprintf(hex + 2 * i, 3, "%02X", cid[i]);
     }
     for (i = 0; i < 6; i++) {
         name[i] = (cid[3 + i] >= 0x20 && cid[3 + i] < 0x7F) ? (char)cid[3 + i] : '.';

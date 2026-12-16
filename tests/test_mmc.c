@@ -24,7 +24,7 @@ void test_mmc(void)
 
     /* Empty slot: a command with a response times out. */
     ng_mmc_reset(&m);
-    CHECK_EQ("mmc idle", ng_mmc_next_event(&m), ~(u64)0);
+    CHECK_EQ("mmc idle", ng_mmc_next_event(&m) == ~(u64)0, 1);
     CHECK_EQ("mmc cmd idle line", ng_mmc_line(&m, NG_MMC_SRC_CMD_IDLE), 1);
     ng_mmc_write(&m, 0x1C, 1, 100);
     ng_mmc_write(&m, 0x04, 0x49, 100);

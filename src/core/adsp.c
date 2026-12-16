@@ -63,5 +63,65 @@ int ng_adsp_load(NgAdsp *d, const u8 *file, size_t size)
 void ng_adsp_free(NgAdsp *d)
 {
     free(d->flash);
+    free(d->ram);
     d->flash = NULL;
+    d->ram = NULL;
+}
+
+static u32 be32(const u8 *p)
+{
+    return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
+}
+
+int ng_adsp_boot(NgAdsp *d, char *err, int errlen)
+{
+    u32 at = NG_ADSP_TABLE, vec = 0xFFFFFFFFu;
+    if (!d->flash) {
+        snprintf(err, (size_t)errlen, "no audio DSP image");
+        return 0;
+    }
+    if (!d->ram) {
+        d->ram = (u16 *)malloc(C55X_RAM_WORDS * sizeof *d->ram);
+        if (!d->ram) {
+            snprintf(err, (size_t)errlen, "out of memory");
+            return 0;
+        }
+    }
+    memset(d->ram, 0, C55X_RAM_WORDS * sizeof *d->ram); /* [HYP] RAM reads 0 */
+    c55x_init(&d->cpu, d->ram, d->flash, NG_ADSP_FLASH_SIZE);
+    for (;;) {
+        u32 addr, count, k;
+        if (at + 8 > NG_ADSP_FLASH_SIZE) {
+            snprintf(err, (size_t)errlen, "the load table runs off the flash");
+            return 0;
+        }
+        addr = be32(d->flash + at);
+        count = be32(d->flash + at + 4);
+        if (addr == 0xFFFFFFFFu) {
+            break; /* erased flash ends it */
+        }
+        if (count > C55X_RAM_WORDS || addr + count > C55X_RAM_WORDS || addr < C55X_MMRS ||
+            at + 8 + count * 2 > NG_ADSP_FLASH_SIZE) {
+            snprintf(err, (size_t)errlen, "load table block at %X (%X words to %X) is not in RAM",
+                     (unsigned)at, (unsigned)count, (unsigned)addr);
+            return 0;
+        }
+        if (vec == 0xFFFFFFFFu) {
+            vec = addr * 2; /* the first block: the vector table */
+        }
+        for (k = 0; k < count; k++) {
+            const u8 *p = d->flash + at + 8 + k * 2;
+            d->ram[addr + k] = (u16)((p[0] << 8) | p[1]);
+        }
+        at += 8 + count * 2;
+    }
+    if (vec == 0xFFFFFFFFu) {
+        snprintf(err, (size_t)errlen, "the load table is empty");
+        return 0;
+    }
+    if (!c55x_reset_to(&d->cpu, vec)) {
+        snprintf(err, (size_t)errlen, "%s", d->cpu.why);
+        return 0;
+    }
+    return 1;
 }

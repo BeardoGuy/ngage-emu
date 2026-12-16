@@ -29,9 +29,9 @@
 #define CHANGES_MAGIC "NGFLCHG1"
 #define CHANGES_BLOCK 0x10000u
 /* The audio DSP's flash image, as installed (adsp.h). */
-#define ADSP_FILE     "ADSP.USB"
-#define IMEI_FILE     "IMEI.txt"
-#define CID_FILE      "CID.txt"
+#define ADSP_FILE "ADSP.USB"
+#define IMEI_FILE "IMEI.txt"
+#define CID_FILE  "CID.txt"
 
 static void usage(void)
 {
@@ -43,6 +43,8 @@ static void usage(void)
             "                                  and the audio DSP's image (e.g. E403A400H450.USB),\n"
             "                                  or the folder holding them\n"
             "  ngage-emu info                  show the installed firmware\n"
+            "  ngage-emu adsp [--cycles N] [--trace]\n"
+            "                                  boot the audio DSP on its own and show where it stops\n"
             "  ngage-emu run [options] <dir>   boot and run the application in <dir>\n"
             "  ngage-emu keys                  show the keyboard and gamepad layout\n"
             "  ngage-emu imei [IMEI]           show or set the virtual phone's IMEI (kept)\n"
@@ -569,6 +571,61 @@ static u8 *load_installed_flash(int *from_rom)
     return image;
 }
 
+/* Boots the audio DSP alone and runs it until it meets something not
+ * modelled (or for --cycles N), then shows where it is. */
+static int cmd_adsp(int argc, char **argv)
+{
+    NgMachine *m;
+    u64 cycles = 100000000ull;
+    int i, trace = 0, code = 1;
+    char err[200], line[160];
+    for (i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--trace")) {
+            trace = 1;
+        } else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) {
+            cycles = strtoull(argv[++i], NULL, 0);
+        } else {
+            usage();
+            return 1;
+        }
+    }
+    m = (NgMachine *)calloc(1, sizeof *m);
+    if (!m) {
+        return 1;
+    }
+    if (!load_installed_adsp(m)) {
+        fprintf(stderr, "no audio DSP image installed. Run: ngage-emu install <E403A400H450.USB>\n");
+    } else if (!ng_adsp_boot(&m->adsp, err, (int)sizeof err)) {
+        fprintf(stderr, "the audio DSP does not boot: %s\n", err);
+    } else {
+        C55x *c = &m->adsp.cpu;
+        C55xStop s = C55X_STOP_BUDGET;
+        printf("audio DSP: reset vector -> %06X\n", (unsigned)c->pc);
+        while (c->cycles < cycles) {
+            if (trace) {
+                c55x_disasm(c, c->pc, line, (int)sizeof line);
+                printf("%s\n", line);
+            }
+            s = c55x_run(c, trace ? 1 : cycles - c->cycles);
+            if (s != C55X_STOP_BUDGET) {
+                break;
+            }
+        }
+        if (s == C55X_STOP_BUDGET) {
+            printf("audio DSP: still running at %06X after %llu cycles\n", (unsigned)c->pc,
+                   (unsigned long long)c->cycles);
+        } else {
+            c55x_disasm(c, c->pc, line, (int)sizeof line);
+            printf("audio DSP: stopped after %llu cycles: %s\n  %s\n",
+                   (unsigned long long)c->cycles, c->why, line);
+        }
+        code = 0;
+    }
+    ng_machine_free(m);
+    free(m);
+    return code;
+}
+
 static int cmd_info(void)
 {
     int from_rom;
@@ -836,6 +893,9 @@ int main(int argc, char **argv)
     }
     if (!strcmp(argv[1], "info") && argc == 2) {
         return cmd_info();
+    }
+    if (!strcmp(argv[1], "adsp")) {
+        return cmd_adsp(argc - 2, argv + 2);
     }
     if (!strcmp(argv[1], "run")) {
         return cmd_run(argc - 2, argv + 2);

@@ -175,7 +175,8 @@ part of the MCU files. What it shows [IMG]:
 | Offset | What |
 | --- | --- |
 | 0x000000 | 0xAC bytes that look random (a signature or key, [HYP]), then 0xFF to 0x1000 |
-| 0x001000 | code; starts with a C55x-style table of 8-byte interrupt vectors (`00 00 00 80 00 00 00 80`, then `EA 44 E8 5D 5E 80 5F 80` repeated) |
+| 0x001000 | load table: blocks of { 32-bit word address, 32-bit word count, the words }, big-endian, 17 of them, up to word 0x1FFA4; erased flash (0xFFFFFFFF) at 0x017698 ends it. The first block (0x80 words to word 0x80, byte 0x100) is the interrupt vector table: 32 entries of 8 bytes, the reset vector `CA 44 12 00` (start at 0x441200; bits 29-28 = 0: dual 16-bit stacks, fast return), most others `EA 44 E8 5D` (a default handler in the flash) |
+| 0x041200 | the reset code, run from the flash itself at program byte address 0x441200 [HYP: flash at 0x400000, as CE1 on TI's C5509]; it calls into the loaded blocks within its first ten instructions, so something (the DA250's boot ROM [HYP]) loads the table first |
 | 0x06AB80 | flash driver part names: Intel GT28F160B3T, ST M28W160BT, M28W160CT (16 Mbit, 16-bit, top boot), `dev_flash.c` |
 | 0x06CAD0 | TI Chip Support Library: "CSL VERSION 1.05 [Nov  1 2001]" |
 | 0x06CD9A | version "ENOS4.00-ADSP4.00-HH4.50" |
@@ -185,6 +186,19 @@ Strings are UTF-16 big-endian (C55x 16-bit words). Source file names give
 the program's parts: MP3/AAC/AMR-WB decoders, MIDI, FM radio, AIC23 codec
 (`aud_aic23.c`), USB mass storage ("Nokia N-Gage"), the MCU link
 (`c_madi_rx.c`, `c_madi_msg_tsk.c`), a downloader (`dloader_tsk.c`),
-self-tests (`test_selftest.c`). Which part of the file the DSP sees where
-is not known yet; the emulator puts the file at flash offset 0 [HYP].
+self-tests (`test_selftest.c`). The emulator puts the file at flash offset
+0 [HYP].
+
+What running it showed [IMG]:
+
+- Relative branches count from the next instruction: 652 of 738 relative
+  branches in the first 32 KB of code land on an instruction start that
+  way, 239 counted from the branch itself.
+- The parallel-enable bit is in the second instruction of a pair
+  (`CALL P24 || MOV k4, dst`, 606 times: CALL has no such bit).
+- TI's opcode table (SPRU374G Table 6-1) has `MOV XAsrc, dbl(Lmem)` at
+  `ED ... XSSS 0101`; the image uses `EB ... XSSS 0101` (about 3,900 times,
+  with XAR0-3, XSP and XSSP numbers), so RETA's store is `EB ... xxxx 0100`.
+  tools/c55x_optable.py applies the correction.
+- No chip name in the image; the only library tag is "CSL VERSION 1.05".
 

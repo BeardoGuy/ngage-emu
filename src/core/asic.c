@@ -626,7 +626,7 @@ static u16 genio_input(const NgAsic *a, int port)
     if (port == 0) {
         for (i = 0; i < sizeof kp_rocker / sizeof kp_rocker[0]; i++) {
             if (a->keys & NG_KEY_BIT(kp_rocker[i].key)) {
-                in &= (u16)~kp_rocker[i].genio;
+                in = (u16)(in & ~kp_rocker[i].genio);
             }
         }
     }
@@ -1483,7 +1483,7 @@ static u16 lprf_read(NgAsic *a, u32 reg)
         }
         a->lprf_out_pos++;
         if (a->lprf_out_pos >= a->lprf_out_len) {
-            a->lprf_status &= (u16)~LPRF_ST_MESSAGE;
+            a->lprf_status = (u16)(a->lprf_status & ~LPRF_ST_MESSAGE);
         }
         break;
     case 1:
@@ -1497,11 +1497,11 @@ static u16 lprf_read(NgAsic *a, u32 reg)
         break;
     case 8:
         v = a->lprf_hdr;
-        a->lprf_status &= (u16)~LPRF_ST_HEADER;
+        a->lprf_status = (u16)(a->lprf_status & ~LPRF_ST_HEADER);
         break;
     case 9:
         v = a->lprf_reason;
-        a->lprf_status &= (u16)~LPRF_ST_RESET;
+        a->lprf_status = (u16)(a->lprf_status & ~LPRF_ST_RESET);
         break;
     default:
         break;
@@ -1628,7 +1628,7 @@ static void lprf_write(NgAsic *a, u32 reg, u16 v)
         break;
     case 10:
         if (v & 0x8000u) {
-            a->lprf_status &= (u16)~LPRF_ST_RESET;
+            a->lprf_status = (u16)(a->lprf_status & ~LPRF_ST_RESET);
             a->lprf_wake_at = a->cpu->cycles + (u64)a->cpu_hz / 1000000u * LPRF_WAKE_US;
         }
         break;
@@ -1703,7 +1703,7 @@ static void sim_irq(NgAsic *a)
     if (a->sim_status) {
         grp_raise(a, SIM_GROUP, SIM_GROUP_BIT);
     } else {
-        a->grp_pend[SIM_GROUP] &= (u16)~SIM_GROUP_BIT;
+        a->grp_pend[SIM_GROUP] = (u16)(a->grp_pend[SIM_GROUP] & ~SIM_GROUP_BIT);
         grp_update(a, SIM_GROUP);
     }
 }
@@ -1820,7 +1820,7 @@ static int sim_write(NgAsic *a, u32 r, u16 v)
     a->sim_reg[r >> 1] = v;
     switch (r) {
     case 0x00:
-        a->sim_status &= (u16)~v;
+        a->sim_status = (u16)(a->sim_status & ~v);
         sim_irq(a);
         break;
     case 0x08:
@@ -2781,12 +2781,12 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
         return;
     }
     if (size == 2 && off == SETCLR2 + 2) {
-        a->setclr2 &= (u16)~v;
+        a->setclr2 = (u16)(a->setclr2 & ~v);
         return;
     }
     if (size == 2 && off >= FBUS && off < FBUS + 2u * NG_FBUS_REGS) {
         if (off == FBUS + FBUS_EVENTS) {
-            a->fbus[FBUS_EVENTS >> 1] &= (u16)~v;
+            a->fbus[FBUS_EVENTS >> 1] = (u16)(a->fbus[FBUS_EVENTS >> 1] & ~v);
             return;
         }
         if (off == FBUS + UART_TX_DATA) {
@@ -2799,19 +2799,19 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
         return;
     }
     if (size == 2 && off == SETCLR + 2) {
-        a->setclr &= (u16)~v;
+        a->setclr = (u16)(a->setclr & ~v);
         return;
     }
     if (size == 2) {
         int g;
         for (g = 0; g < NG_IRQ_GROUPS; g++) {
             if (off == grp_pending[g]) {
-                a->grp_pend[g] &= (u16)~v;
+                a->grp_pend[g] = (u16)(a->grp_pend[g] & ~v);
                 grp_update(a, g);
                 return;
             }
             if (off == grp_disable[g]) {
-                a->grp_en[g] &= (u16)~v;
+                a->grp_en[g] = (u16)(a->grp_en[g] & ~v);
                 grp_update(a, g);
                 return;
             }
@@ -2848,10 +2848,10 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
             a->genio_latch[1] |= (u16)v;
             return;
         case 0x04:
-            a->genio_latch[0] &= (u16)~v;
+            a->genio_latch[0] = (u16)(a->genio_latch[0] & ~v);
             return;
         case 0x08:
-            a->genio_latch[1] &= (u16)~v;
+            a->genio_latch[1] = (u16)(a->genio_latch[1] & ~v);
             return;
         case 0x0E:
             a->genio_dir[0] = (u16)v;

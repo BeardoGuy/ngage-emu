@@ -11,11 +11,22 @@
  * "ENOS4.00-ADSP4.00-HH4.50" and TI's CSL 1.05 (Nov 2001).
  * [HYP] The file is the flash from offset 0 on; the rest reads erased.
  *
- * Not emulated yet: the DSP core. asic.c plays the DSP's side towards the
- * MCU. */
+ * The flash's layout [IMG]: 0-ABh a header that reads random (a signature?);
+ * from 1000h a load table of blocks { 32-bit word address, 32-bit word
+ * count, the words }, big-endian, ending in erased flash (FFFFFFFFh) at
+ * 17698h; the first block is the interrupt vector table (80h words to word
+ * 80h, byte 100h); code that runs from the flash itself from 41200h on.
+ * [HYP] At reset the DA250's boot ROM (not public) copies the load table into
+ * RAM and takes the reset vector it loaded: the reset code (441200h) calls
+ * into a loaded block within its first ten instructions. ng_adsp_boot does
+ * the same.
+ *
+ * The core runs on its own (ngage-emu adsp) until it meets something not
+ * modelled; asic.c still plays the DSP's side towards the MCU. */
 #ifndef NG_ADSP_H
 #define NG_ADSP_H
 
+#include "c55x.h"
 #include "ng_types.h"
 
 #include <stddef.h>
@@ -27,9 +38,13 @@ typedef struct NgAdspInfo
     char version[64]; /* e.g. "ENOS4.00-ADSP4.00-HH4.50" */
 } NgAdspInfo;
 
+#define NG_ADSP_TABLE 0x1000u /* the load table's flash offset */
+
 typedef struct NgAdsp
 {
     u8 *flash; /* NG_ADSP_FLASH_SIZE bytes, NULL without an image */
+    u16 *ram;  /* C55X_RAM_WORDS, after ng_adsp_boot */
+    C55x cpu;
 } NgAdsp;
 
 /* Checks that a file is an ADSP flash image. Returns 1, or 0 with a
@@ -40,5 +55,10 @@ int ng_adsp_check(const u8 *file, size_t size, NgAdspInfo *info, char *err, int 
  * Returns 0 when out of memory. */
 int ng_adsp_load(NgAdsp *d, const u8 *file, size_t size);
 void ng_adsp_free(NgAdsp *d);
+
+/* Resets the DSP and does what its boot ROM does [HYP]: loads the load
+ * table into RAM and starts at the reset vector the table's first block
+ * put at byte address 100h (word 80h). Returns 0 with a reason in err. */
+int ng_adsp_boot(NgAdsp *d, char *err, int errlen);
 
 #endif
