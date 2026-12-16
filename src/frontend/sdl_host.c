@@ -9,6 +9,14 @@
 #define FRAME_W 640
 #define FRAME_H 480
 
+/* Host frame period: events, keys and the screen are handled this often,
+ * however slow the emulation. */
+#define HOST_FRAME_NS (1000000000ull / 60u)
+/* Most emulated time the host owes the guest. When the emulation runs
+ * slower than the phone, older debt is dropped: the guest's time runs
+ * slower than wall-clock time instead of the window stalling to catch up. */
+#define MAX_LAG_NS (HOST_FRAME_NS * 2u)
+
 /* Loads the device bezel and finds the magenta area the LCD goes into. */
 static SDL_Texture *load_frame(SDL_Renderer *ren, SDL_FRect *screen)
 {
@@ -111,8 +119,9 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
     SDL_Renderer *ren;
     SDL_Texture *tex, *frame;
     SDL_FRect screen;
-    Uint64 start_ns;
-    double emu_ns = 0.0; /* emulated time so far */
+    Uint64 start_ns, next_frame_ns, title_ns;
+    double emu_ns = 0.0; /* emulated time so far, against start_ns */
+    double title_emu_ns = 0.0;
     int scale = opt->scale > 0 ? opt->scale : 1;
     int code = 0, running = 1, halted = 0;
     NgInput input;
@@ -131,7 +140,9 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         SDL_Quit();
         return 1;
     }
-    SDL_SetRenderVSync(ren, 1);
+    /* No vsync: Present must not block the emulation, which paces itself
+     * below. */
+    SDL_SetRenderVSync(ren, 0);
     /* Whatever the window or screen size: the largest whole-number scale of
      * the 640x480 frame, centred, black around it, nearest-neighbour. */
     SDL_SetRenderLogicalPresentation(ren, FRAME_W, FRAME_H, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
@@ -144,9 +155,11 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
     ng_log(NG_LOG_INFO, "controls: run \"ngage-emu keys\" for the layout");
 
     start_ns = SDL_GetTicksNS();
+    next_frame_ns = start_ns;
+    title_ns = start_ns;
     while (running) {
         SDL_Event ev;
-        Uint64 elapsed;
+        Uint64 now, elapsed, deadline;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_QUIT) {
                 running = 0;
@@ -167,9 +180,12 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         /* Emulated time follows wall-clock time at the CPU clock the guest
          * has programmed; the guest never runs faster than the hardware.
          * Run in slices of at most 1 ms so a clock change takes effect
-         * promptly. */
-        elapsed = SDL_GetTicksNS() - start_ns;
-        while (!halted && emu_ns < (double)elapsed) {
+         * promptly, and for one host frame of wall-clock time at most, so
+         * the window keeps answering however slow the emulation is. */
+        now = SDL_GetTicksNS();
+        elapsed = now - start_ns;
+        deadline = now + HOST_FRAME_NS;
+        while (!halted && emu_ns < (double)elapsed && SDL_GetTicksNS() < deadline) {
             double hz = (double)m->cpu_hz;
             u64 want = (u64)(((double)elapsed - emu_ns) * hz / 1e9) + 1, before = m->cpu.cycles;
             ArmStop s;
@@ -190,6 +206,21 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         if (opt->max_cycles && m->cpu.cycles >= opt->max_cycles) {
             halted = 1;
         }
+        now = SDL_GetTicksNS();
+        if (halted) {
+            emu_ns = (double)(now - start_ns);
+        } else if ((double)(now - start_ns) - emu_ns > (double)MAX_LAG_NS) {
+            start_ns = now - (Uint64)emu_ns - MAX_LAG_NS;
+        }
+        if (now - title_ns >= 1000000000ull) {
+            /* Speed against the phone, once a second. */
+            char title[64];
+            SDL_snprintf(title, sizeof title, halted ? "ngage-emu - stopped" : "ngage-emu - %d%%",
+                         (int)((emu_ns - title_emu_ns) * 100.0 / (double)(now - title_ns) + 0.5));
+            SDL_SetWindowTitle(win, title);
+            title_ns = now;
+            title_emu_ns = emu_ns;
+        }
         SDL_UpdateTexture(tex, NULL, m->framebuffer, NG_LCD_W * 2);
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
@@ -198,6 +229,14 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         }
         SDL_RenderTexture(ren, tex, NULL, &screen);
         SDL_RenderPresent(ren);
+        /* Caught up (or stopped): wait for the next host frame. */
+        next_frame_ns += HOST_FRAME_NS;
+        now = SDL_GetTicksNS();
+        if (next_frame_ns > now) {
+            SDL_DelayNS(next_frame_ns - now);
+        } else {
+            next_frame_ns = now;
+        }
     }
     ng_input_quit(&input);
     SDL_DestroyTexture(tex);
