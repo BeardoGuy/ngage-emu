@@ -584,6 +584,17 @@ static void save_screenshot(NgMachine *m, const char *path)
     SDL_DestroySurface(s);
 }
 
+/* The host's local time in seconds since 1970, for the phone's clock. */
+static unsigned long long host_local_seconds(void)
+{
+    SDL_Time now;
+    SDL_DateTime dt;
+    if (!SDL_GetCurrentTime(&now) || !SDL_TimeToDateTime(now, &dt, true)) {
+        return 0;
+    }
+    return (unsigned long long)(SDL_NS_TO_SECONDS(now) + dt.utc_offset);
+}
+
 static int cmd_run(int argc, char **argv)
 {
     NgHostOptions opt;
@@ -678,6 +689,7 @@ static int cmd_run(int argc, char **argv)
     }
     memcpy(m->imei, imei, sizeof m->imei);
     memcpy(m->mmc_cid, cid, sizeof m->mmc_cid);
+    m->asic.rtc_start = host_local_seconds();
     m->cpu.trace = trace;
     m->cpu.trace_from = trace_from;
     m->cpu.strict = !lenient;

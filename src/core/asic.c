@@ -456,6 +456,35 @@ static void lprf_write(NgAsic *a, u32 reg, u16 v);
 #define ZOCUS_REF_VALUE  2200u /* [HYP] mid-range, the constant ENOS uses */
 #define ZOCUS_SAMPLE_VAL 1000u /* [HYP] */
 
+/* UEM real-time clock [ROM: rtc.dll at 0x5034DE20]. rtc.dll reads the
+ * time of day from UEM registers 0x11 (seconds, 6 bits), 0x12 (minutes,
+ * 6 bits) and 0x13 (hours, 5 bits), cbus.dll's logical registers 32-34,
+ * then the seconds again until they hold still (0x5034F374). UEM register
+ * 1 (8 bits) counts days: it adds them to a date it keeps itself
+ * (0x5034F728). Registers 2 and 3 are the alarm (minutes; hours with
+ * bit 7 set to enable it), 0x15 and 0x16 control registers. 0x12 and
+ * 0x13 written are other, write-only registers (cbus.dll logical 0x12 and
+ * 0x13): writes keep going to storage. The clock runs on the 32 kHz
+ * sleep clock and keeps running through a reset; the host sets where it
+ * starts (rtc_start), which a phone's battery-backed clock would hold.
+ * UEM register 4 says whether the clock was set: at start-up rtc.dll
+ * treats the clock as never set (and the phone asks for the time) when it
+ * reads 0 or the day counter reads 255 (0x5034E0DC); once the time is set
+ * it writes 0xC0 to bits 6-7 (0x5034ED6C). The battery keeps registers 2-4
+ * through a reset. [HYP] They power on as on a phone whose battery kept
+ * its clock running: no alarm, register 4 0xC0. */
+#define UEM_RTC_DAY       0x21u
+#define UEM_RTC_SET       0x24u
+#define UEM_RTC_SET_VALUE 0xC0u
+#define UEM_RTC_SEC       0x31u
+#define UEM_RTC_MIN       0x32u
+#define UEM_RTC_HOUR      0x33u
+
+static u64 rtc_seconds(const NgAsic *a)
+{
+    return a->rtc_start + a->clock32k / 32768u;
+}
+
 static void sbus_command(NgAsic *a, u16 cmd)
 {
     if (cmd & SBUS_READ) {
@@ -474,6 +503,22 @@ static void sbus_command(NgAsic *a, u16 cmd)
         }
         if (sbus_index(cmd) == ZOCUS_SAMPLE) {
             v = ZOCUS_SAMPLE_VAL;
+        }
+        switch (sbus_index(cmd)) {
+        case UEM_RTC_SEC:
+            v = (u32)(rtc_seconds(a) % 60u);
+            break;
+        case UEM_RTC_MIN:
+            v = (u32)(rtc_seconds(a) / 60u % 60u);
+            break;
+        case UEM_RTC_HOUR:
+            v = (u32)(rtc_seconds(a) / 3600u % 24u);
+            break;
+        case UEM_RTC_DAY:
+            v = (u32)(rtc_seconds(a) / 86400u % 256u);
+            break;
+        default:
+            break;
         }
         v &= sbus_mask(a);
         a->sbus_data = (u16)v;
@@ -2663,8 +2708,13 @@ void ng_asic_reset(NgAsic *a)
     ArmCpu *cpu = a->cpu;
     u16 *fb = a->lcd_fb;
     u32 pixels = a->lcd_pixels;
+    u64 rtc = rtc_seconds(a); /* the UEM clock runs on */
+    u32 battery[3];
     /* [HYP] Everything reads as zero after reset until measured. */
+    memcpy(battery, &a->sbus_regs[UEM_REG(2)], sizeof battery);
     memset(a, 0, sizeof *a);
+    a->rtc_start = rtc;
+    memcpy(&a->sbus_regs[UEM_REG(2)], battery, sizeof battery);
     a->bus = bus;
     a->cpu = cpu;
     a->lcd_fb = fb;
@@ -2690,6 +2740,7 @@ void ng_asic_init(NgAsic *a, NgBus *bus, ArmCpu *cpu)
     a->cpu = cpu;
     cpu->rom_hle = rom_hle;
     cpu->rom_hle_ctx = a;
+    a->sbus_regs[UEM_RTC_SET] = UEM_RTC_SET_VALUE; /* power-on, see UEM_RTC_SET */
     ng_bus_map_io(bus, "onchip", NG_ISRAM_PA, NG_ISRAM_SIZE, onchip_read, onchip_write, a,
                   ISRAM_COST, ISRAM_COST);
     ng_bus_map_io(bus, "memctl", NG_MEMCTL_PA, NG_MEMCTL_SIZE, memctl_read, memctl_write, a,

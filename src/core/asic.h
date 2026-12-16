@@ -127,8 +127,9 @@ typedef struct NgAsic
     u16 clkmode;                                        /* 0x150002, see asic.c */
     u16 fbus[NG_FBUS_REGS];                             /* FBUS serial port, see asic.c */
     u64 frame_frac;
-    u64 clock32k; /* 32768 Hz ticks since reset */
-    u16 adc_sel;  /* UEM ADC control (channel), see asic.c */
+    u64 clock32k;  /* 32768 Hz ticks since reset */
+    u64 rtc_start; /* UEM real-time clock at reset, in seconds; see asic.c */
+    u16 adc_sel;   /* UEM ADC control (channel), see asic.c */
     /* General-purpose pins at 0x120C00, see asic.c. */
     u32 gpio_out, gpio_input, gpio_in, gpio_cfg; /* gpio_input: 1 = input */
     /* Stand-in for the audio DSP on the serial port at 0x150500, see asic.c. */
