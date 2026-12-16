@@ -150,7 +150,7 @@ static const u8 prog2[] = {
 };
 #define PROG2_END 0x1035u
 
-/* A third: exponent, mantissa and the register-pair moves. */
+/* A third: exponent, mantissa, the register-pair moves, BAND and B ACx. */
 static const u8 prog3[] = {
     0x3C,
     0x10, /* 1000 MOV #1, AC0 */
@@ -172,10 +172,32 @@ static const u8 prog3[] = {
     0x00,
     0x22,
     0x00, /* 100E MOV dbl(*(#002200h)), pair(AR0) */
+    0xF2,
+    0x31,
+    0x00,
+    0x10,
+    0x00,
+    0x22,
+    0x00, /* 1014 BAND *(#002200h), #0010h, TC1 */
+    0xF3,
+    0x31,
+    0x00,
+    0x01,
+    0x00,
+    0x22,
+    0x00, /* 101B BAND *(#002200h), #0001h, TC2 */
+    0x76,
+    0x10,
+    0x2A,
+    0x38, /* 1022 MOV #102Ah, AC3 */
+    0x91,
+    0x03, /* 1026 B AC3 */
     0x4A,
-    0x7E, /* 1014 B 1014h */
+    0x7E, /* 1028 B 1028h (B AC3 failed) */
+    0x4A,
+    0x7E, /* 102A B 102Ah */
 };
-#define PROG3_END 0x1014u
+#define PROG3_END 0x102Au
 
 /* The interrupt service routine for vector 2, at byte 1180h (word 8C0h). */
 static const u8 isr[] = {
@@ -359,6 +381,9 @@ void test_c55x(void)
     CHECK_EQ("pair store LSW", d.ram[0x2201], 0xFFE2);
     CHECK_EQ("pair load AR0", c->mmr[C55X_AR0], 30);
     CHECK_EQ("pair load AR1", c->mmr[C55X_AR0 + 1], 0xFFE2);
+    CHECK_EQ("BAND: 1Eh AND 10h sets TC1", (c->mmr[C55X_ST0] >> 13) & 1, 1);
+    CHECK_EQ("BAND: 1Eh AND 1 clears TC2", (c->mmr[C55X_ST0] >> 12) & 1, 0);
+    CHECK_EQ("B AC3", c->pc, 0x102A);
     ng_adsp_free(&d);
 
     /* strict mode */

@@ -1571,6 +1571,17 @@ static int i_btst_k4(C55x *c, Insn *in)
     return 1;
 }
 
+/* BAND Smem, k16, TCx: TCx = (Smem AND k16) != 0 [SPRU374G BAND] */
+static int i_band(C55x *c, Insn *in)
+{
+    u16 v;
+    if (!smem_rd(c, in, &v)) {
+        return 0;
+    }
+    set_tc(c, in->b[0] & 1, (v & (u16)((in->b[2] << 8) | in->b[3])) != 0);
+    return 1;
+}
+
 /* BTSTSET / BTSTCLR / BTSTNOT k4, Smem, TCx and BSET / BCLR / BNOT src,
  * Smem: test the bit (k4 forms), then change it in memory */
 static int i_bit_mem(C55x *c, Insn *in)
@@ -2751,6 +2762,8 @@ static const HandlerOf handlers[] = {
     { "11010101AAAAAAAIU%DDssSS", i_mpym },
     { "11111000AAAAAAAIKKKKKKKKxxDDx0U%", i_mpym },
     { "11111000AAAAAAAIKKKKKKKKSSDDx1U%", i_mpym },
+    { "11110010AAAAAAAIkkkkkkkkkkkkkkkk", i_band },
+    { "11110011AAAAAAAIkkkkkkkkkkkkkkkk", i_band },
     { "11011100AAAAAAAIkkkkxx00", i_btst_k4 },
     { "11011100AAAAAAAIkkkkxx01", i_btst_k4 },
     { "11100011AAAAAAAIkkkk000x", i_bit_mem },
@@ -2768,6 +2781,7 @@ static const HandlerOf handlers[] = {
     { "0100101E1lllllll", i_4a },
     { "01101110xCCCCCCCLLLLLLLLLLLLLLLL", i_callcc },
     { "01101001xCCCCCCCPPPPPPPPPPPPPPPPPPPPPPPP", i_callcc },
+    { "10010001xxxxxxSS", i_call_ac },
     { "10010010xxxxxxSS", i_call_ac },
     { "11101101AAAAAAAIXDDD1111", i_mov_lmem_x },
     { "11101011AAAAAAAIXSSS0101", i_mov_lmem_x },

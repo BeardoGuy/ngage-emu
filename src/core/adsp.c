@@ -185,6 +185,18 @@ static int ext_write(void *ctx, u32 w, u16 v)
     return 0;
 }
 
+/* ---- the DMA controller's view of data space ---- */
+
+static int dma_mem_read(void *ctx, u32 w, u16 *v)
+{
+    return c55x_read(&((NgAdsp *)ctx)->cpu, w, v);
+}
+
+static int dma_mem_write(void *ctx, u32 w, u16 v)
+{
+    return c55x_write(&((NgAdsp *)ctx)->cpu, w, v);
+}
+
 int ng_adsp_boot(NgAdsp *d, char *err, int errlen)
 {
     u32 at = NG_ADSP_TABLE, vec = 0xFFFFFFFFu;
@@ -207,6 +219,9 @@ int ng_adsp_boot(NgAdsp *d, char *err, int errlen)
         }
     }
     c5509_reset(d->io);
+    d->io->mem_read = dma_mem_read;
+    d->io->mem_write = dma_mem_write;
+    d->io->mem_ctx = d;
     memset(d->ram, 0, C55X_RAM_WORDS * sizeof *d->ram); /* [HYP] RAM reads 0 */
     c55x_init(&d->cpu, d->ram, d->flash, NG_ADSP_FLASH_SIZE);
     d->cpu.io_read = io_read;
@@ -260,6 +275,12 @@ C55xStop ng_adsp_run(NgAdsp *d, u64 budget)
         u64 next = c5509_sync(d->io, c->cycles);
         u32 irq = c5509_take_irqs(d->io);
         int k;
+        if (d->io->failed) {
+            c->stopped = C55X_STOP_UNMODELLED;
+            snprintf(c->why, sizeof c->why, "cycle %llu: %s", (unsigned long long)c->cycles,
+                     d->io->why);
+            break;
+        }
         for (k = 0; irq; k++, irq >>= 1) {
             if (irq & 1) {
                 c55x_raise(c, k);

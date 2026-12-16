@@ -213,13 +213,20 @@ each access by name):
 | Port | C5509 peripheral | What the firmware does |
 | --- | --- | --- |
 | 0x0800-0x0813 | EMIF | clears all, then CE1 (the flash) to 1225h/153Fh/00FFh, EGCR to 0001h |
-| 0x0C00-0x0CAF | DMA channels 0-5 (0x20 apart) | clears all six; arms channel 0 (CCR 4BC5h) on McBSP1's receive event, channel 2 (CCR 1846h) on its transmit event |
+| 0x0C00-0x0CAF | DMA channels 0-5 (0x20 apart) | clears all six; enables channel 0 (CCR 4BC5h) on McBSP1's receive event: 9 words from DRR1_1 to RAM, auto-initialized, two buffers; sets up channel 2 (CCR 1846h, not enabled yet) for 32-bit words from RAM to DXR2_1/DXR1_1 on its transmit event |
 | 0x1000-0x1003, 0x2400-0x2403 | timers 0 and 1 | starts both, auto-reloaded |
 | 0x1C00 | clock mode register (CLKMD) | 0290h: PLL on, x5 = 60 MHz from the 12 MHz crystal; polls LOCK |
-| 0x2800-, 0x2C00-, 0x3000- | McBSP 0, 1, 2 | resets all three; McBSP1: PCR 4905h (receive clock from the DSP, frame sync from outside), receiver, then transmitter out of reset |
+| 0x2800-, 0x2C00-, 0x3000- | McBSP 0, 1, 2 | resets all three; McBSP1: receive 9 16-bit words a frame, transmit one 32-bit word a frame; PCR 4905h: the receive clock from the DSP's sample rate generator (CPU clock / 29, about 2.07 MHz), the receive frame sync and the transmit clock from the device on the other end, the transmit frame sync on each DXR-to-XSR copy; receiver, transmitter, sample rate and frame sync generators out of reset |
 | 0x3400-0x3401 | GPIO | GPIO5 made an output (IODIR 0034h) |
 | 0x3C01-0x3C0C | I2C | sets it up (the AIC23's control port [HYP]) |
 | 0x6C00 | external bus selection (EBSR) | reads it |
+
+Then the firmware writes the 32-bit word 0002 2222h to McBSP1 twice by
+hand (DXR2_1, DXR1_1): the first goes to the transmit shift register at
+once, the second waits for the transmit clock, which the device on the
+other end drives. It polls SPCR2_1 for XRDY for 90 million cycles (1.5 s
+at 60 MHz) and then sets up the watchdog (WDTCR2 0890h) [IMG; what the
+other device is, and what it answers, is not known yet].
 
 Memory [SPRS205K Figure 3-1]: on-chip RAM is bytes 0x000000-0x03FFFF
 (128K words), CE1 is bytes 0x400000-0x7FFFFF, where the flash answers
