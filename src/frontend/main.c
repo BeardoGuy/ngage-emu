@@ -28,6 +28,8 @@
 #define CHANGES_FILE  "FLASH-CHANGES.BIN"
 #define CHANGES_MAGIC "NGFLCHG1"
 #define CHANGES_BLOCK 0x10000u
+/* The audio DSP's flash image, as installed (adsp.h). */
+#define ADSP_FILE     "ADSP.USB"
 #define IMEI_FILE     "IMEI.txt"
 #define CID_FILE      "CID.txt"
 
@@ -37,7 +39,8 @@ static void usage(void)
             "ngage-emu %s - Nokia N-Gage emulator\n\n"
             "usage:\n"
             "  ngage-emu install <files|dir>   install the phone's firmware (once): the two\n"
-            "                                  service files (e.g. nem440.3c1 and nem440.326),\n"
+            "                                  service files (e.g. nem440.3c1 and nem440.326)\n"
+            "                                  and the audio DSP's image (e.g. E403A400H450.USB),\n"
             "                                  or the folder holding them\n"
             "  ngage-emu info                  show the installed firmware\n"
             "  ngage-emu run [options] <dir>   boot and run the application in <dir>\n"
@@ -237,6 +240,7 @@ typedef struct
     u8 *data;
     size_t size;
     NgFwInfo fw;
+    NgAdspInfo adsp; /* for the audio DSP's image */
 } Input;
 
 #define MAX_INPUTS 8
@@ -309,6 +313,31 @@ static int install_sym_rom(Input *in)
     return 0;
 }
 
+/* Keeps the audio DSP's flash image. */
+static int install_adsp(const Input *in)
+{
+    char *dst;
+    if (!save_installed(ADSP_FILE, in->data, in->size, &dst)) {
+        return 1;
+    }
+    printf("audio DSP     %s (%s)\n  -> %s\n", in->path, in->adsp.version, dst);
+    SDL_free(dst);
+    return 0;
+}
+
+/* After installing the phone's firmware: say so when the audio DSP has no
+ * image yet. */
+static void note_missing_adsp(void)
+{
+    char *path = data_path(ADSP_FILE);
+    SDL_PathInfo pi;
+    if (path && !SDL_GetPathInfo(path, &pi)) {
+        printf("no audio DSP image installed: install the data package's .USB file too\n"
+               "  (for V4.03: E403A400H450.USB); the phone still runs without it for now\n");
+    }
+    SDL_free(path);
+}
+
 static int install_firmware(Input *in, int n)
 {
     char err[160], *dst;
@@ -376,15 +405,25 @@ static int install_firmware(Input *in, int n)
     return 0;
 }
 
+/* 1 if the loaded input is the audio DSP's image (not a Nokia firmware
+ * file, which starts with 0xA2). */
+static int is_adsp(Input *in)
+{
+    char err[160];
+    return in->size && in->data[0] != 0xA2 &&
+           ng_adsp_check(in->data, in->size, &in->adsp, err, (int)sizeof err);
+}
+
 static int cmd_install(int argc, char **argv)
 {
-    Input in[MAX_INPUTS];
+    Input in[MAX_INPUTS], adsp;
     char err[160], **names = NULL;
-    int i, n = 0, code = 1, fw = 0;
+    int i, n = 0, code = 1, fw = 0, have_adsp = 0;
     SDL_PathInfo pi;
 
+    memset(&adsp, 0, sizeof adsp);
     if (argc == 1 && SDL_GetPathInfo(argv[0], &pi) && pi.type == SDL_PATHTYPE_DIRECTORY) {
-        /* A folder: take the firmware files in it. */
+        /* A folder: take the firmware files and the audio DSP image in it. */
         int count = 0;
         names = SDL_GlobDirectory(argv[0], NULL, 0, &count);
         for (i = 0; names && i < count; i++) {
@@ -395,6 +434,11 @@ static int cmd_install(int argc, char **argv)
                 SDL_free(path);
                 continue;
             }
+            if (!have_adsp && is_adsp(&in[n - 1])) {
+                adsp = in[--n];
+                have_adsp = 1;
+                continue;
+            }
             if (in[n - 1].data[0] != 0xA2 ||
                 !ng_fw_check(in[n - 1].data, in[n - 1].size, &in[n - 1].fw, err, (int)sizeof err)) {
                 n--;
@@ -402,7 +446,7 @@ static int cmd_install(int argc, char **argv)
                 SDL_free(path);
             }
         }
-        if (!n) {
+        if (!n && !have_adsp) {
             fprintf(stderr, "%s holds no Nokia firmware files\n", argv[0]);
             goto done;
         }
@@ -412,6 +456,15 @@ static int cmd_install(int argc, char **argv)
             if (!add_input(in, &n, argv[i], 0)) {
                 goto done;
             }
+            if (is_adsp(&in[n - 1])) {
+                if (have_adsp) {
+                    fprintf(stderr, "%s and %s are both audio DSP images: give one\n", adsp.path,
+                            in[n - 1].path);
+                    goto done;
+                }
+                adsp = in[--n];
+                have_adsp = 1;
+            }
         }
         for (i = 0; i < n; i++) {
             if (in[i].size && in[i].data[0] == 0xA2) {
@@ -420,6 +473,9 @@ static int cmd_install(int argc, char **argv)
         }
         if (n == 1 && !fw) {
             code = install_sym_rom(&in[0]);
+            if (!code && have_adsp) {
+                code = install_adsp(&adsp);
+            }
             goto done;
         }
         for (i = 0; i < n; i++) {
@@ -429,16 +485,53 @@ static int cmd_install(int argc, char **argv)
             }
         }
     }
-    code = install_firmware(in, n);
+    /* The audio DSP's image alone leaves the installed firmware as it is. */
+    code = n ? install_firmware(in, n) : 0;
+    if (!code) {
+        if (have_adsp) {
+            code = install_adsp(&adsp);
+        } else {
+            note_missing_adsp();
+        }
+    }
 done:
     if (names) {
         for (i = 0; i < n; i++) {
             SDL_free((void *)in[i].path);
         }
+        if (have_adsp) {
+            SDL_free((void *)adsp.path);
+        }
         SDL_free(names);
     }
     free_inputs(in, n);
+    SDL_free(adsp.data);
     return code;
+}
+
+/* The installed audio DSP image into the machine; 0 when there is none
+ * (the phone runs without it for now) or it is damaged. */
+static int load_installed_adsp(NgMachine *m)
+{
+    char *path = data_path(ADSP_FILE), err[160];
+    size_t size = 0;
+    u8 *data = path ? (u8 *)SDL_LoadFile(path, &size) : NULL;
+    NgAdspInfo info;
+    int ok = 0;
+    if (!data) {
+        ng_log(NG_LOG_INFO, "no audio DSP image installed");
+    } else if (!ng_adsp_check(data, size, &info, err, (int)sizeof err)) {
+        ng_log(NG_LOG_WARN, "the installed audio DSP image %s is damaged (%s): install it again",
+               path, err);
+    } else if (!ng_adsp_load(&m->adsp, data, size)) {
+        ng_log(NG_LOG_WARN, "out of memory for the audio DSP's flash");
+    } else {
+        ng_log(NG_LOG_INFO, "audio DSP image %s (%s)", path, info.version);
+        ok = 1;
+    }
+    SDL_free(data);
+    SDL_free(path);
+    return ok;
 }
 
 /* The installed flash contents, NG_FLASH_IMAGE_SIZE bytes; *from_rom is
@@ -495,6 +588,22 @@ static int cmd_info(void)
     print_info(&ri);
     SDL_free(path);
     SDL_free(image);
+    path = data_path(ADSP_FILE);
+    {
+        size_t size = 0;
+        u8 *data = path ? (u8 *)SDL_LoadFile(path, &size) : NULL;
+        NgAdspInfo ai;
+        if (!data) {
+            printf("audio DSP: no image installed\n");
+        } else if (!ng_adsp_check(data, size, &ai, err, (int)sizeof err)) {
+            printf("audio DSP %s: damaged (%s)\n", path, err);
+        } else {
+            printf("audio DSP %s\n  version        %s\n  size           %lu bytes\n", path,
+                   ai.version, (unsigned long)size);
+        }
+        SDL_free(data);
+    }
+    SDL_free(path);
     return 0;
 }
 
@@ -687,6 +796,7 @@ static int cmd_run(int argc, char **argv)
         ng_log(NG_LOG_WARN, "running a SYM.ROM dump: only the first flash chip is filled; "
                             "install the firmware files for a complete phone");
     }
+    load_installed_adsp(m);
     memcpy(m->imei, imei, sizeof m->imei);
     memcpy(m->mmc_cid, cid, sizeof m->mmc_cid);
     m->asic.rtc_start = host_local_seconds();

@@ -12,7 +12,7 @@ comes from; the ROM findings are also tagged in the source.
 | UEM (D190, UEMK 4.4) | Power management, charging, RTC, 32 kHz sleep clock, watchdog, SIM, part of the external interfaces. Talks to UPP_WD2 over CBus | manual |
 | Flash D310, D311, D313 | AMD Am29N643GT70MVAI (marking N643G7MI): 64 Mbit (4M × 16), 1.8 V, burst, multiplexed address/data bus, top boot. Chip enables on UPP_WD2 MEMCONT(2), (7), (9); write-protect on GENIO 17, 18, 27 | schematics, board photo |
 | SDRAM D312 | Samsung K4M28163PD-JG1L, 128 Mbit (8M × 16), 1.8 V, 16-bit data bus, 14 address lines, on its own bus | schematics |
-| ADSP | TI TMS320DA250 audio DSP: MP3/AAC, USB, MMC; its own 16 Mbit flash; 12 MHz clock | manual |
+| ADSP | TI TMS320DA250 audio DSP (C55x core): MP3/AAC, USB, MMC; its own 16 Mbit flash; 12 MHz clock. Its flash image is the Phoenix data package's AdspFile (4.03: E403A400H450.USB, version ENOS4.00-ADSP4.00-HH4.50), see below | manual, image |
 | Bluetooth N430 | LRB-2 module, clocked from the 26 MHz system clock and the 32 kHz sleep clock; has its own watchdog | manual |
 | Display | MD-TFD LCD, 176 × 208, 4096 colours, 4 white LEDs | manual |
 | Keypad | matrix on UPP_WD2 GPIO: rows 0-5 on GPIO 13, 12, 14, 15, 17, 18; columns 0-5 on GPIO 8, 9, 10, 11, 16, 30. Rocker on GENIO 1, 2, 10, 13, 11 (ROCKER1-5); music key on GENIO 28. 10 LEDs | troubleshooting test points |
@@ -166,3 +166,25 @@ values are exact):
 | 0x58150112, 0x58150114, 0x58150116 | falling 0x9F..0, 0x9F, rising ~202 per second | a frame counter on a 32 kHz clock (160 ticks a frame) |
 | 0x5814B000 | 0x0082 | chip revision (the kernel compares it with 0x107F) |
 | 0x58148000, 0x58149000, 0x5814A000 | 0x2492, 0x2213, 0x2C02 | the three DPLL controls; 0x2213 = locked, x4 = 104 MHz |
+
+## Audio DSP flash image
+
+E403A400H450.USB (1,506,378 bytes), named by NEM_4.ini's `AdspFile`; not
+part of the MCU files. What it shows [IMG]:
+
+| Offset | What |
+| --- | --- |
+| 0x000000 | 0xAC bytes that look random (a signature or key, [HYP]), then 0xFF to 0x1000 |
+| 0x001000 | code; starts with a C55x-style table of 8-byte interrupt vectors (`00 00 00 80 00 00 00 80`, then `EA 44 E8 5D 5E 80 5F 80` repeated) |
+| 0x06AB80 | flash driver part names: Intel GT28F160B3T, ST M28W160BT, M28W160CT (16 Mbit, 16-bit, top boot), `dev_flash.c` |
+| 0x06CAD0 | TI Chip Support Library: "CSL VERSION 1.05 [Nov  1 2001]" |
+| 0x06CD9A | version "ENOS4.00-ADSP4.00-HH4.50" |
+| 0x0C0000 | Beatnik sound bank (`IREZ`) for the MIDI synthesiser (`minibae.c`) |
+
+Strings are UTF-16 big-endian (C55x 16-bit words). Source file names give
+the program's parts: MP3/AAC/AMR-WB decoders, MIDI, FM radio, AIC23 codec
+(`aud_aic23.c`), USB mass storage ("Nokia N-Gage"), the MCU link
+(`c_madi_rx.c`, `c_madi_msg_tsk.c`), a downloader (`dloader_tsk.c`),
+self-tests (`test_selftest.c`). Which part of the file the DSP sees where
+is not known yet; the emulator puts the file at flash offset 0 [HYP].
+

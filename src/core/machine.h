@@ -2,6 +2,7 @@
 #ifndef NG_MACHINE_H
 #define NG_MACHINE_H
 
+#include "adsp.h"
 #include "arm920t.h"
 #include "asic.h"
 #include "bus.h"
@@ -26,6 +27,7 @@ typedef struct NgMachine
     ArmCpu cpu;
     NgAsic asic;
     NgFlash flash[NG_FLASH_CHIPS];
+    NgAdsp adsp; /* the audio DSP, see adsp.h */
     NgRomInfo rom_info;
     u8 *rom;   /* flash contents, NG_FLASH_IMAGE_SIZE bytes */
     u8 *sdram; /* 16 MB */

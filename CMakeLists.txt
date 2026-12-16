@@ -43,6 +43,7 @@ endif()
 
 # Emulation core: plain C99, no SDL, no platform headers.
 add_library(ngcore STATIC
+  src/core/adsp.c
   src/core/bus.c
   src/core/cp15.c
   src/core/arm920t.c

@@ -134,6 +134,7 @@ void ng_machine_free(NgMachine *m)
     for (i = 0; i < NG_FLASH_CHIPS; i++) {
         ng_flash_free(&m->flash[i]);
     }
+    ng_adsp_free(&m->adsp);
     free(m->rom);
     free(m->sdram);
     m->rom = NULL;
