@@ -1,0 +1,210 @@
+/* ngage-emu: Nokia service firmware files (see nokiafw.h). */
+#include "nokiafw.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static u32 be(const u8 *p, int n)
+{
+    u32 v = 0;
+    while (n--) v = (v << 8) | *p++;
+    return v;
+}
+
+static u8 sum8(const u8 *p, size_t n)
+{
+    u8 s = 0;
+    while (n--) s = (u8)(s + *p++);
+    return s;
+}
+
+long ng_flash_image_offset(u32 pa)
+{
+    u32 chip = pa / NG_FLASH_CHIP_STRIDE, off = pa % NG_FLASH_CHIP_STRIDE;
+    if (chip >= NG_FLASH_CHIPS || off >= NG_FLASH_CHIP_SIZE) return -1;
+    return (long)(chip * NG_FLASH_CHIP_SIZE + off);
+}
+
+/* Walks the file; with image set, writes the data blocks into it. */
+static int walk(const u8 *f, size_t size, NgFwInfo *info, u8 *image, char *err, int errlen)
+{
+    size_t p, end;
+    u32 i, count;
+    memset(info, 0, sizeof *info);
+    if (size < 9 || f[0] != 0xA2) {
+        snprintf(err, (size_t)errlen, "not a Nokia firmware file (it does not start with A2)");
+        return 0;
+    }
+    end = 5 + (size_t)be(f + 1, 4);
+    if (end > size) goto truncated;
+    count = be(f + 5, 4);
+    for (p = 9, i = 0; i < count; i++) {
+        u8 len;
+        if (p + 2 > end) goto truncated;
+        len = f[p + 1];
+        if (p + 2 + len > end) goto truncated;
+        if (f[p] == 0xC3) {
+            size_t n = len < sizeof info->name ? len : sizeof info->name - 1;
+            memcpy(info->name, f + p + 2, n);
+            info->name[n] = 0;
+        }
+        p += 2 + (size_t)len;
+    }
+    if (p != end) {
+        snprintf(err, (size_t)errlen, "the header's fields do not fill the header");
+        return 0;
+    }
+    while (p < size) {
+        if (f[p] == 0x25) {
+            u32 total, got = 0;
+            if (p + 15 > size) goto truncated;
+            total = be(f + p + 6, 4);
+            p += 15;
+            while (got < total) {
+                u32 len;
+                if (p + 6 > size || f[p] != 0x20) goto bad;
+                if ((u8)(0xFF - sum8(f + p + 1, 4)) != f[p + 5]) goto bad;
+                len = be(f + p + 1, 4);
+                if (len > size - p - 6 || len > total - got) goto bad;
+                p += 6 + (size_t)len;
+                got += len;
+            }
+            info->has_loader = 1;
+        } else if (f[p] == 0x14) {
+            u32 pa, len;
+            long off;
+            if (p + 10 > size) goto truncated;
+            if ((u8)(0xFF - sum8(f + p + 1, 8)) != f[p + 9]) goto bad;
+            pa = be(f + p + 1, 4);
+            len = be(f + p + 6, 3);
+            if (len > size - p - 10) goto truncated;
+            if ((u8)(sum8(f + p + 10, len) + f[p + 5]) != 0) {
+                snprintf(err, (size_t)errlen, "the data of the block for %08X is damaged (checksum)", pa);
+                return 0;
+            }
+            off = ng_flash_image_offset(pa);
+            if (len == 0 || off < 0 || ng_flash_image_offset(pa + len - 1) != off + (long)len - 1) {
+                snprintf(err, (size_t)errlen, "a block for %08X-%08X lies outside the N-Gage's flash",
+                         pa, pa + len - 1);
+                return 0;
+            }
+            if (image) memcpy(image + off, f + p + 10, len);
+            info->blocks++;
+            info->bytes += len;
+            p += 10 + (size_t)len;
+        } else {
+            snprintf(err, (size_t)errlen, "unknown block type %02X at offset %lu", f[p], (unsigned long)p);
+            return 0;
+        }
+    }
+    if (!info->blocks) {
+        snprintf(err, (size_t)errlen, "the file holds no flash data");
+        return 0;
+    }
+    return 1;
+truncated:
+    snprintf(err, (size_t)errlen, "the file is cut short");
+    return 0;
+bad:
+    snprintf(err, (size_t)errlen, "a block header at offset %lu is damaged", (unsigned long)p);
+    return 0;
+}
+
+int ng_fw_check(const u8 *file, size_t size, NgFwInfo *info, char *err, int errlen)
+{
+    return walk(file, size, info, NULL, err, errlen);
+}
+
+void ng_fw_apply(const u8 *file, size_t size, u8 *image)
+{
+    NgFwInfo info;
+    char err[160];
+    walk(file, size, &info, image, err, (int)sizeof err);
+}
+
+/* ---------------------------------------------------------- the coded area
+ *
+ * [DEV] The MCU file holds flash 0x0000A000-0x002B2FFF coded; a phone holds
+ * it plain (the bootstrap's MD5 check covers it). The ROM header names the
+ * area at 0x174: start, end, then three words that look like a key id and
+ * key. Found by comparing the V4.03 files with a phone's flash: every
+ * 16-bit word w at byte address a is stored as L(w) ^ Q(a >> 1), with L a
+ * fixed linear map of the word's bits and Q a quadratic function of the
+ * halfword address's 21 bits (a constant, one word per bit, one per pair
+ * of bits). The tables below undo it; they hold for all 1.39 million words
+ * of the area. Other key ids need their own tables. */
+#define FW_CODED_AT     0x174u
+#define FW_CODED_START  0x0000A000u
+#define FW_CODED_END    0x002B3000u
+#define FW_KEY_ID       0x00000BC4u
+#define FW_KEY_0        0x61232DBCu
+#define FW_KEY_1        0x80044352u
+
+/* L^-1 as columns: bit j of the stored word flips the word by fw_linv[j] */
+static const u16 fw_linv[16] = {0x0401, 0x0012, 0x2004, 0x8008, 0x0010, 0x00A0, 0x0144, 0x0080, 0x0109, 0x0202, 0x4400, 0x0840, 0x1000, 0x2200, 0x5000, 0x8020};
+static const u16 fw_const = 0x6F33;
+static const u16 fw_lin[21] = {0xE16C, 0x270B, 0xA21E, 0x0212, 0x3216, 0x775F, 0xAB4F, 0xBB5E, 0xA3BF, 0xA2A6, 0xFF6F, 0xD5ED, 0xA3BF, 0xFFEF, 0x1212, 0x0080, 0x5401, 0x77F7, 0xFDED, 0xA2B6, 0xD509};
+static const u16 fw_quad[21][21] = {
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0080, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x1000, 0x0000, 0x00A0, 0x0000, 0x0000, 0x0000, 0x0000, 0x0012, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x5401, 0x0000, 0x0000, 0x0000, 0x0000, 0xA5ED, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x5400, 0x0000, 0x2216, 0x80A8, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x80A0, 0x2212, 0xF7FF, 0x0000, 0x0000, 0x0000, 0x5000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0010, 0x0000, 0x5400, 0x0000, 0x0000, 0xD5A9, 0x0000, 0x00A0, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x1000, 0x0212, 0x5401, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x2216, 0x0000, 0x0000, 0xD5A9, 0x0000, 0x0000, 0x0000, 0x0012, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0010, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x80A8, 0x0000, 0x0000, 0x0000, 0x0080, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x80A0, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+};
+
+static u32 le32(const u8 *p)
+{
+    return p[0] | (p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+static u16 fw_mask(u32 h)
+{
+    u16 v = fw_const;
+    int i, j;
+    for (i = 0; i < 21; i++) {
+        if (!((h >> i) & 1)) continue;
+        v ^= fw_lin[i];
+        for (j = i + 1; j < 21; j++)
+            if ((h >> j) & 1) v ^= fw_quad[i][j];
+    }
+    return v;
+}
+
+int ng_fw_decode(u8 *image, char *err, int errlen)
+{
+    const u8 *h = image + FW_CODED_AT;
+    u32 start = le32(h), end = le32(h + 4), a;
+    if (start == 0xFFFFFFFFu) return 0;    /* no coded area */
+    if (start != FW_CODED_START || end != FW_CODED_END || le32(h + 8) != FW_KEY_ID ||
+        le32(h + 12) != FW_KEY_0 || le32(h + 16) != FW_KEY_1) {
+        snprintf(err, (size_t)errlen, "the ROM's coded area (%08lX-%08lX, key %08lX) is not one this "
+                 "emulator can decode (only V4.03's)", (unsigned long)start, (unsigned long)end,
+                 (unsigned long)le32(h + 12));
+        return -1;
+    }
+    for (a = start; a < end; a += 2) {
+        u16 w = (u16)((image[a] | (image[a + 1] << 8)) ^ fw_mask(a >> 1)), v = 0;
+        int j;
+        for (j = 0; j < 16; j++)
+            if ((w >> j) & 1) v ^= fw_linv[j];
+        image[a] = (u8)v;
+        image[a + 1] = (u8)(v >> 8);
+    }
+    return 1;
+}

@@ -1,0 +1,168 @@
+# NEM-4 hardware facts
+
+From the Nokia NEM-4 service manual (baseband, parts list, troubleshooting
+chapters, issue 1 09/2003) and from the NEM-4 ROM. Each fact says where it
+comes from; the ROM findings are also tagged in the source.
+
+## Chips
+
+| Part | What | Source |
+| --- | --- | --- |
+| UPP_WD2 | Engine ASIC: ARM MCU, DSP and digital control logic. A PDA version of Nokia's DCT4 UPP. Runs Symbian and the GSM stack | manual |
+| UEM (D190, UEMK 4.4) | Power management, charging, RTC, 32 kHz sleep clock, watchdog, SIM, part of the external interfaces. Talks to UPP_WD2 over CBus | manual |
+| Flash D310, D311, D313 | AMD Am29N643GT70MVAI (marking N643G7MI): 64 Mbit (4M × 16), 1.8 V, burst, multiplexed address/data bus, top boot. Chip enables on UPP_WD2 MEMCONT(2), (7), (9); write-protect on GENIO 17, 18, 27 | schematics, board photo |
+| SDRAM D312 | Samsung K4M28163PD-JG1L, 128 Mbit (8M × 16), 1.8 V, 16-bit data bus, 14 address lines, on its own bus | schematics |
+| ADSP | TI TMS320DA250 audio DSP: MP3/AAC, USB, MMC; its own 16 Mbit flash; 12 MHz clock | manual |
+| Bluetooth N430 | LRB-2 module, clocked from the 26 MHz system clock and the 32 kHz sleep clock; has its own watchdog | manual |
+| Display | MD-TFD LCD, 176 × 208, 4096 colours, 4 white LEDs | manual |
+| Keypad | matrix on UPP_WD2 GPIO: rows 0-5 on GPIO 13, 12, 14, 15, 17, 18; columns 0-5 on GPIO 8, 9, 10, 11, 16, 30. Rocker on GENIO 1, 2, 10, 13, 11 (ROCKER1-5); music key on GENIO 28. 10 LEDs | troubleshooting test points |
+| FM radio | Nectar, controlled over I2C | manual |
+
+## Clocks
+
+| Clock | Rate | Source |
+| --- | --- | --- |
+| System clock | 26 MHz VCXO (through the Mjoelner RF ASIC); off in sleep | manual |
+| MCU after reset | runs directly on the 26 MHz clock while the DSP is held in reset | manual |
+| DPLLs | three identical: MCU (up to 104 MHz), DSP (up to 117 MHz), accessory interfaces | manual |
+| SDRAM interface | 104 MHz | manual |
+| Flash interface | 104 / 3 MHz, burst | manual |
+| MMC | 8.66 MHz | manual |
+| SIM | 3.25 MHz | manual |
+| Sleep clock | 32.768 kHz from UEM, to UPP_WD2, Bluetooth and the current sensor | manual |
+
+The emulator starts the ARM at 26 MHz and paces it by `cpu_hz`, which the
+guest's DPLL programming will set once that register is decoded.
+
+## Physical memory map (UPP_WD2)
+
+From the V4.03 firmware files and the bootstrap's region table for this
+board (V4.03 flash 0x830, chosen by the flash ID, see below):
+
+| Physical | Size | What |
+| --- | --- | --- |
+| 0x00000000 | 8 MB | flash chip: ROM image 0-7 MB, then 0x00700000 + 960 KB (region table) |
+| 0x02000000 | 8 MB | flash chip: ROM image 7-11 MB in its first 4 MB; 0x02400000 is a separate region (the C: drive's flash file system, not in the firmware files) |
+| 0x04000000 | 8 MB | flash chip: rest of the ROM image to 0x046B5000, language pack 0x04730000-0x047FFFFF |
+| 0x06000000 | | probed by the bootstrap, no chip fitted |
+| 0x08000000 | 4 KB | memory controller |
+| 0x0A000000 | 16 MB | SDRAM |
+| 0x0C000000 | 2 MB | peripheral window, kernel virtual 0x58000000 |
+| 0x0C000000 | 16 KB | on-chip ROM the kernel calls into (+0CF4-+0F38); data reads give all ones, contents unknown |
+| 0x0C004000 | 2 KB | on-chip RAM, repeated to 0x0C007FFF and again at 0x0C00C000 |
+| 0x0C010000 | 960 KB | DSP memory: the kernel copies the DSP code (flash 0xA000 on) to 0x0C030100 and 0x0C06FF00 |
+| 0x0C120000 | | clock registers, interrupt controller, timers, pins (see asic.c) |
+| 0x0C148000 | | three DPLLs, 0x1000 apart; 0x0C149000 clocks the CPU |
+| 0x0C150112 | | 32 kHz frame counter |
+| 0x0C150420 | | serial bus to the UEM |
+| 0x0D000000 | 16 MB | device region; the kernel writes its debug text to 0x0DE00000 |
+
+## Flash identification
+
+The bootstrap reads the ID of each chip select with both the Intel and the
+AMD command sets, and accepts 16 parts (makers 0x01 AMD, 0x89 Intel,
+0xEC Samsung, 0x20 ST). Each part has its own row of memory-controller
+timing and burst set-up; the boot halts if a chip select answers with an
+ID it does not know.
+
+The device word 01 of the chip at 0x02000000 picks one of three memory
+layouts (V4.03 code at 0x9B4): 22D1 one 16 MB flash and 8 MB RAM, 257E
+or 267E the three-chip layout above with 16 MB RAM. Only the second fits
+the NEM-4 and its firmware files. A second check (0x5AD8) reads words 01,
+0E, 0F and 03 and accepts 257E/2502/2500 or 267E/2602/2600, each only with
+bit 0 of word 03 clear. The emulator answers 0001, 257E, 2502, 2500 and
+word 03 = 0010; which of the two the Am29N643G really returns is open
+(the Am29BDS643G data sheet lists 227E/2202/2200, which this board does
+not accept).
+
+## Nokia firmware files
+
+The service package's MCU file (`nem440.3c1`) and language pack
+(`nem440.326`) are what `ngage-emu install` reads. Format:
+
+| Part | Layout |
+| --- | --- |
+| File header | byte A2, big-endian u32 length, u32 count, then {tag, length, bytes} fields; C2 and C3 are names ("WD2 BT2", "STARSHIP & BT ALGORITHM", "WD2 ALGORITHM") |
+| Block 0x25 | MCU file only: the flash loader the phone's boot ROM runs, not flash contents. 15-byte header with its total length at offset 6, then chunks {0x20, u32 length, 0xFF minus the sum of the length bytes, data} |
+| Block 0x14 | flash data: u32 physical address, two's complement of the data's byte sum, u24 length, 0xFF minus the sum of header bytes 1-8, data |
+
+All 2268 + 167 blocks of V4.03 pass both checksums. The language pack is
+written after the MCU file and replaces nine of its blocks (the ROM header,
+with a new checksum, and directory entries for the language files). The
+resulting ROM image (linked at 0x50000000, 0x011C0000 bytes) holds 1017
+files; `System\Versions\sw.txt` reads "V 4.03, 26-11-2003, NEM-4".
+
+## Bootstrap sequence (V4.03)
+
+What the bootstrap does on the way to the kernel, as far as the emulator
+follows it (register details in `src/core/asic.c`):
+
+1. Memory controller set-up, flash identification on every chip select
+   (above), burst configuration of the flash (AMD command C0).
+2. Clock: control 0x0C120004 = 0C, wait for bit 26 of 0x0C120020; DPLL
+   0x0C149000 = 2210 (26 MHz x 4 = 104 MHz), wait for lock; control = 03,
+   wait for bit 27.
+3. Display: a port line on 0x0C150200 pulses the display reset, then the
+   display interface at 0x0C121200 sends an Epson-style command set and
+   clears the 176 x 208 screen.
+4. Serial bus 0x0C150420 to the companion chips: register writes, and an
+   ADC reading (device 15, register 58) that picks a start-up path.
+5. Reset cause 0x0C150000 bits 1-3: on anything but power-on the 16 MB
+   SDRAM is pattern-tested.
+6. Page tables at 0x0A074000 from the layout table at 0x830; MMU on. The
+   device measurement 0x09064000 is very likely this value with two
+   nibbles read one level low.
+7. ROM check (0x356C): MD5 over two ranges, compared with the table at
+   0x8F00; a mismatch halts at 0x3290. The ranges are the language pack
+   (0x51230000-0x5136BFFF) and the main image (0x50009000-0x511B4FFF).
+   [DEV] Both match on a phone. The main range covers flash
+   0x0000A000-0x002B2FFF, which the ROM header names at 0x174 (start
+   0xA000, end 0x2B3000, then 0xBC4, 0x61232DBC, 0x80044352). The MCU
+   file holds that area coded; a phone holds it plain (it looks like DSP
+   code, not ARM). Each 16-bit word w at byte address a is stored as
+   L(w) ^ Q(a >> 1): L a fixed linear map of the word's bits, Q a
+   quadratic function of the halfword address's 21 bits. Found by
+   comparing the files with a phone's flash; `install` undoes it
+   (nokiafw.c), and the digest then matches.
+8. Timer at 0x0C120A00 (0x3200): +04 control 2, +10 and +18 load
+   0x0115B5C0, +08 cleared, then 0x0C120108 = 1 and IRQs on; 0x3268
+   waits for +08 to become nonzero.
+9. After the check (0x33E4) the bootstrap moves ROM 0x5000A000-0x50316FFF
+   to flash +0x500000 in the page tables: [DEV] a phone maps 0x5000A000
+   to 0x0050A000 and 0x50300000 to 0x00800000 (chip 0 again, the chip
+   decodes 23 address bits), and keeps flash 0-5 MB at 0x51400000.
+
+## Measured on a device
+
+Read with `device/ngpeek` on a NEM-4 in supervisor mode (the values come
+back through a timing channel, so single nibbles can be off; the on-chip RAM
+contents decode to sensible ARM code, which supports the readings).
+
+| What | Value | Meaning |
+| --- | --- | --- |
+| TTB (second run) | 0x0A074000 | the same as the emulator's bootstrap builds |
+| CP15 ID | 0x54029152 | TI ARM915T, revision 2: the CPU is not an ARM920T |
+| CP15 cache type | 0x05109149 | 16 KB instruction cache, 8 KB data cache, both 2-way, 16-byte lines, write-back |
+| CP15 control | 0x0000127F | MMU, alignment checks, both caches, write buffer and R (ROM protection) on; V off, so the vectors are at virtual 0 |
+| CP15 TTB | 0x09064000 | first run; two nibbles read one level low: a second run reads 0x0A074000 |
+| CP15 DACR | 0x45555517 | in the file server's context |
+| CP15 PID | 0 | no fast context switching |
+| CP15 TLB lockdown | D 0x01D00000, I 0x03C00000 | |
+| CPSR in a driver's factory function | 0x8000001B | undefined-instruction mode, interrupts enabled |
+| Vectors at virtual 0 | `ldr pc, [pc, #0x28]` for the first seven, `ldr r8, [pc, #0x2C]` for FIQ | |
+| 0x58120014, 0x58120018 | 0x2A118480 both | the clock pair, at stock speed |
+| On-chip RAM 0x58004758 onwards | the flash routines the bootstrap copied there, including the AMD burst set-up (AA, 55, C0 = set configuration register) | |
+
+Later dumps with `dump` lines (memory copied with interrupts off, so the
+values are exact):
+
+| What | Value | Meaning |
+| --- | --- | --- |
+| 0x58000000-0x58003FFF, 0x58008000-0x5800BFFF | all ones | not readable as data; the kernel runs Thumb code at 0x58000CF4-0x58000F38: an on-chip ROM |
+| 0x58004000-0x58007FFF | one 2 KB block, repeated | the on-chip RAM; 0x5800C000-0x5800FFFF repeats it again |
+| Timer n at 0x58120A00 + 0x20n | timer0 mode 2, counter falling, reload 0x632EA; timer5 mode 1, free-running | about 812.5 kHz and 32 kHz |
+| 0x58120104, 0x58120144, 0x58120184 | 0x02000001, 0x00114000, 0x00000800 | the interrupt sources the kernel enabled |
+| 0x58120020 | 0x3E103FF4 | clock status: bits 25-29 set |
+| 0x58150112, 0x58150114, 0x58150116 | falling 0x9F..0, 0x9F, rising ~202 per second | a frame counter on a 32 kHz clock (160 ticks a frame) |
+| 0x5814B000 | 0x0082 | chip revision (the kernel compares it with 0x107F) |
+| 0x58148000, 0x58149000, 0x5814A000 | 0x2492, 0x2213, 0x2C02 | the three DPLL controls; 0x2213 = locked, x4 = 104 MHz |

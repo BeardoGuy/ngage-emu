@@ -1,0 +1,51 @@
+/* ngage-emu: the Nokia N-Gage (NEM-4 / RH-29) as a whole machine. */
+#ifndef NG_MACHINE_H
+#define NG_MACHINE_H
+
+#include "arm920t.h"
+#include "asic.h"
+#include "bus.h"
+#include "flash.h"
+#include "imei.h"
+#include "mmccid.h"
+#include "nokiafw.h"
+#include "keys.h"
+#include "romimage.h"
+
+/* Clocks, from the NEM-4 service manual: a 26 MHz VCXO is the system
+ * clock; after reset the MCU runs on it directly until software starts
+ * its DPLL, which can take it up to 104 MHz. */
+#define NG_SYSCLK_HZ   26000000u
+#define NG_CPU_MAX_HZ  104000000u
+#define NG_LCD_W    176
+#define NG_LCD_H    208
+
+typedef struct NgMachine {
+    NgBus bus;
+    ArmCpu cpu;
+    NgAsic asic;
+    NgFlash flash[NG_FLASH_CHIPS];
+    NgRomInfo rom_info;
+    u8 *rom;                /* flash contents, NG_FLASH_IMAGE_SIZE bytes */
+    u8 *sdram;              /* 16 MB */
+    /* 12-bit display contents as 0x0RGB per pixel, for the host. */
+    u16 framebuffer[NG_LCD_W * NG_LCD_H];
+    /* Keys held on the device: NG_KEY_BIT(NgKey) set while down. */
+    u32 keys;
+    char imei[NG_IMEI_DIGITS + 1];   /* see imei.h */
+    u8 mmc_cid[NG_CID_BYTES];        /* the memory card's CID, see mmccid.h */
+    /* Current ARM920T clock: NG_SYSCLK_HZ after reset, then whatever the
+     * guest programs into the MCU DPLL. */
+    u32 cpu_hz;
+} NgMachine;
+
+/* Takes a copy of a flash image (NG_FLASH_IMAGE_SIZE bytes, see
+ * nokiafw.h). Returns 0 on failure. */
+int  ng_machine_init(NgMachine *m, const u8 *flash);
+void ng_machine_free(NgMachine *m);
+void ng_machine_reset(NgMachine *m);
+ArmStop ng_machine_run(NgMachine *m, u64 cycles);
+/* The host reports the held keys whenever they change. */
+void ng_machine_set_keys(NgMachine *m, u32 keys);
+
+#endif

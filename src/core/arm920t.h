@@ -1,0 +1,166 @@
+/* ngage-emu: ARM920T processor (ARM9TDMI core, ARMv4T, CP15 MMU).
+ *
+ * Instruction set: ARMv4T only. Everything that ARMv5 added (CLZ, BLX,
+ * LDRD/STRD, PLD, Q-arithmetic, Thumb BLX) takes the Undefined
+ * Instruction exception, as on the real chip.
+ *
+ * Timing: every instruction is charged in core (FCLK) cycles following
+ * the ARM9TDMI pipeline: issue cycles, load-use interlocks and branch
+ * refill, plus memory cycles from the bus for uncached accesses and page
+ * table walks. All numbers live in timing.h with their provenance. */
+#ifndef NG_ARM920T_H
+#define NG_ARM920T_H
+
+#include "ng_types.h"
+#include "bus.h"
+
+#define ARM_MODE_USR 0x10u
+#define ARM_MODE_FIQ 0x11u
+#define ARM_MODE_IRQ 0x12u
+#define ARM_MODE_SVC 0x13u
+#define ARM_MODE_ABT 0x17u
+#define ARM_MODE_UND 0x1Bu
+#define ARM_MODE_SYS 0x1Fu
+
+#define PSR_N 0x80000000u
+#define PSR_Z 0x40000000u
+#define PSR_C 0x20000000u
+#define PSR_V 0x10000000u
+#define PSR_I 0x00000080u
+#define PSR_F 0x00000040u
+#define PSR_T 0x00000020u
+
+/* CP15 c1 control register bits (ARM920T) */
+#define CR_M  (1u << 0)   /* MMU enable */
+#define CR_A  (1u << 1)   /* alignment fault checking */
+#define CR_C  (1u << 2)   /* D-cache */
+#define CR_B  (1u << 7)   /* big-endian */
+#define CR_S  (1u << 8)   /* system protection */
+#define CR_R  (1u << 9)   /* ROM protection */
+#define CR_I  (1u << 12)  /* I-cache */
+#define CR_V  (1u << 13)  /* high vectors */
+#define CR_RR (1u << 14)  /* round-robin cache replacement */
+
+#define ARM_TLB_ENTRIES 64
+
+typedef struct ArmTlbEntry {
+    u32 mva;        /* modified virtual base, aligned to the mapping size */
+    u32 mask;       /* address bits that select the mapping */
+    u32 pa;         /* physical base */
+    u8  valid;
+    u8  preserve;   /* loaded while the lockdown P bit was set */
+    u8  domain;
+    u8  cb;         /* C and B bits */
+    u8  ap[4];      /* access permission per subpage */
+    u8  sub_shift;  /* subpage index = (mva >> sub_shift) & 3 */
+} ArmTlbEntry;
+
+typedef struct ArmTlb {
+    ArmTlbEntry e[ARM_TLB_ENTRIES];
+    u32 lockdown;   /* c10: base [31:26], victim [25:20], P [0] */
+} ArmTlb;
+
+typedef struct ArmCp15 {
+    u32 control;
+    u32 ttb;
+    u32 dacr;
+    u32 dfsr, ifsr, far;
+    u32 fcse_pid;
+    u32 dcache_lock, icache_lock;
+    u32 c15_test;
+    ArmTlb itlb, dtlb;
+} ArmCp15;
+
+/* Why run() returned */
+typedef enum {
+    ARM_STOP_NONE = 0,
+    ARM_STOP_BUDGET,      /* cycle budget used up */
+    ARM_STOP_BUS_FAULT,   /* strict mode: unmapped physical access */
+    ARM_STOP_UNSUPPORTED, /* guest used a feature not yet modelled */
+    ARM_STOP_BREAK        /* debugger breakpoint */
+} ArmStop;
+
+typedef struct ArmCpu {
+    u32 r[16];
+    u32 cpsr;
+    u32 spsr;              /* SPSR of the current mode */
+    /* banked registers: index 0 usr/sys, 1 fiq, 2 irq, 3 svc, 4 abt, 5 und */
+    u32 bank_r13[6], bank_r14[6], bank_spsr[6];
+    u32 usr_r8_12[5], fiq_r8_12[5];
+
+    u32 pc;                /* address of the instruction being executed */
+    u32 next_pc;           /* address of the next instruction */
+    int branched;          /* current instruction wrote the PC */
+
+    u64 cycles;            /* core (FCLK) cycles since reset */
+    int insn_cycles;       /* cycles charged to the current instruction */
+
+    /* Load-use interlocks: the cycle at which each register's pending
+     * load result becomes available to a consumer. */
+    u64 reg_ready[16];
+
+    int irq_line, fiq_line;   /* level-sensitive inputs from the ASIC */
+    int wfi;                  /* waiting for interrupt (CP15 c7, c0, 4) */
+
+    int abort;                /* set by memory helpers on a data abort */
+    ArmStop stop;
+    int strict;               /* stop on unmapped physical accesses */
+    int trace;
+    u64 trace_from;        /* with trace: first cycle to log */
+
+    ArmCp15 cp15;
+    NgBus *bus;
+
+    u32 lfsr;                 /* deterministic pseudo-random source */
+
+    /* High-level emulation of the UPP's on-chip ROM routines, which cannot
+     * be read out of the chip (asic.c). Called before fetching an
+     * instruction from the ROM's virtual page; off is pc & 0xFFF. Returns 1
+     * when it has emulated the routine and set next_pc to the return. */
+    int (*rom_hle)(struct ArmCpu *c, void *ctx, u32 off);
+    void *rom_hle_ctx;
+} ArmCpu;
+
+void arm_init(ArmCpu *cpu, NgBus *bus);
+void arm_reset(ArmCpu *cpu);
+/* Run until at least `cycles` have elapsed or the CPU stops. */
+ArmStop arm_run(ArmCpu *cpu, u64 cycles);
+void arm_set_irq(ArmCpu *cpu, int level);
+void arm_set_fiq(ArmCpu *cpu, int level);
+void arm_dump(const ArmCpu *cpu);
+
+/* ---- internal interface shared by the core's source files ---- */
+void arm_set_cpsr(ArmCpu *cpu, u32 value);
+void arm_switch_mode(ArmCpu *cpu, u32 mode);
+int  arm_mode_has_spsr(u32 cpsr);
+u32  arm_get_user_reg(ArmCpu *cpu, int n);
+void arm_set_user_reg(ArmCpu *cpu, int n, u32 v);
+void arm_write_pc(ArmCpu *cpu, u32 addr);
+void arm_exc_undefined(ArmCpu *cpu);
+void arm_exc_swi(ArmCpu *cpu);
+void arm_exc_data_abort(ArmCpu *cpu);
+
+/* Data accesses through the MMU. user != 0 forces user-mode permission
+ * checks (LDRT/STRT). On an abort these set cpu->abort, fill FSR/FAR and
+ * return 0; the instruction must then leave its registers unchanged
+ * (ARM920T base-restored abort model) and call arm_exc_data_abort. */
+u32  arm_read(ArmCpu *cpu, u32 va, int size, int user);
+void arm_write(ArmCpu *cpu, u32 va, u32 value, int size, int user);
+
+/* Interlock helpers (timing.h) */
+void arm_use_reg(ArmCpu *cpu, int reg);
+void arm_loaded_reg(ArmCpu *cpu, int reg, int latency);
+
+void arm_exec_arm(ArmCpu *cpu, u32 insn);
+void arm_exec_thumb(ArmCpu *cpu, u32 insn);
+
+/* cp15.c */
+void cp15_reset(ArmCpu *cpu);
+int  cp15_mrc(ArmCpu *cpu, int opc1, int crn, int crm, int opc2, u32 *out);
+int  cp15_mcr(ArmCpu *cpu, int opc1, int crn, int crm, int opc2, u32 value);
+/* access: 0 read, 1 write, 2 instruction fetch. Returns 0 on success or
+ * the fault status (domain << 4 | status). */
+u32  cp15_translate(ArmCpu *cpu, u32 va, int access, int user, u32 *pa, u8 *cb);
+u32  cp15_mva(const ArmCpu *cpu, u32 va);
+
+#endif

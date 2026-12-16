@@ -1,0 +1,156 @@
+/* ngage-emu: the N-Gage's Nokia ASIC (memory controller and peripherals).
+ *
+ * Only registers whose address and role are established are modelled.
+ * Every other access inside a device window is reported through
+ * ng_bus_unhandled(), so strict mode stops on it with the PC.
+ *
+ * Provenance tags, as in machine.c:
+ *   [ROM]  read from the ROM's own code (bootstrap or kernel variant)
+ *   [HYP]  working hypothesis
+ *   [CAL]  value to be measured on hardware */
+#ifndef NG_ASIC_H
+#define NG_ASIC_H
+
+#include "arm920t.h"
+#include "bus.h"
+#include "simcard.h"
+#include "mmc.h"
+
+/* [ROM] Physical windows, from the bootstrap's memory-map table. The
+ * kernel maps the peripheral window at virtual 0x58000000 (its register
+ * accessors add their offset to 0x58000000). */
+#define NG_MEMCTL_PA     0x08000000u
+#define NG_MEMCTL_SIZE   0x00001000u
+#define NG_PERIPH_PA     0x0C000000u
+#define NG_PERIPH_SIZE   0x00200000u
+
+/* The first 64 KB of the peripheral window, PA 0x0C000000. [ROM] The
+ * bootstrap copies code to 0x0C004748 and runs it there with the
+ * instruction cache off (while it retunes the memory interface), and the
+ * abort handlers keep state at 0x0C0047DC. [DEV] A phone's data reads
+ * show 2 KB of RAM at +4000, repeated through +4000-+7FFF and again at
+ * +C000-+FFFF, and all ones at +0000-+3FFF and +8000-+BFFF. [ROM] The
+ * kernel calls Thumb code at +0CF4-+0F38 there (a table at flash
+ * 0x2CD9B0, chosen by the chip revision): [HYP] an on-chip ROM that data
+ * reads cannot see. Its contents are unknown, so the emulator stops on
+ * any access to it. */
+#define NG_ISRAM_PA      0x0C000000u
+#define NG_ISRAM_SIZE    0x00010000u   /* the whole window */
+#define NG_SRAM_SIZE     0x00000800u   /* the RAM in it */
+
+/* Kernel debug-text port (see asic.c). */
+/* Trace port [HYP]: 64 KB per channel, kernel virtual 0x58200000 +
+ * (channel << 16); the debug text port is its top channels. */
+#define NG_TRACE_PA      0x0D000000u
+#define NG_TRACE_SIZE    (NG_DBGPORT_PA - NG_TRACE_PA)
+#define NG_DBGPORT_PA    0x0DE00000u
+#define NG_DBGPORT_SIZE  0x00200000u
+#define NG_DBGPORT_LINE  256
+
+/* DSP memory as the ARM sees it (see asic.c). */
+#define NG_DSPMEM_PA     0x0C010000u
+#define NG_DSPMEM_SIZE   0x000F0000u
+/* MCU-DSP shared memory (see asic.c). */
+#define NG_MDI_PA        0x0C100000u
+#define NG_MDI_SIZE      0x00020000u
+#define NG_REGS_PA       0x0C120000u   /* the register part of the window */
+
+#define NG_INTC_BANKS    3          /* 3 x 32 sources */
+#define NG_TIMERS        6
+#define NG_IRQ_GROUPS    7
+#define NG_FBUS_REGS     0x40       /* 0x150500..0x15057F, 16-bit registers */
+#define NG_PLAIN_REGS    128        /* room for asic.c's plain_regs table */
+#define NG_DPLLS         3
+#define NG_SIM_REGS      16         /* 0x150800..0x15081F, 16-bit */
+
+typedef struct NgTimer {
+    u32 mode, served, prescaler, counter, reload;
+    u64 frac;            /* clock-tick remainder, in tick*cpu_hz units */
+} NgTimer;
+
+typedef struct NgAsic {
+    NgBus *bus;
+    ArmCpu *cpu;
+    u32 memctl[NG_MEMCTL_SIZE / 4];
+    u8 sram[NG_SRAM_SIZE];          /* on-chip RAM, see above */
+    u8 dspmem[NG_DSPMEM_SIZE];
+    u8 mdi[NG_MDI_SIZE];
+    /* Interrupt controller: per bank, the IRQ and FIQ enable masks and
+     * the level of each source. */
+    u32 irq_enable[NG_INTC_BANKS];
+    u32 fiq_enable[NG_INTC_BANKS];
+    u32 source[NG_INTC_BANKS];
+    u32 level[NG_INTC_BANKS];       /* sources held by interrupt groups, see asic.c */
+    NgTimer timer[NG_TIMERS];
+    u32 clock[2];                   /* 0x120014 / 0x120018 */
+    u32 clk_ctrl;                   /* 0x120004 */
+    u32 clk_ack;                    /* 0x120020, see asic.c */
+    char dbg_line[NG_DBGPORT_LINE]; /* debug-port message being built */
+    int dbg_len;
+    u32 trace_writes;               /* writes to the trace port */
+    u32 clk_08;                     /* 0x120008 */
+    u32 clk_34, clk_38;             /* 0x120034 / 0x120038 */
+    u32 dpll[NG_DPLLS];             /* 0x148000, 0x149000, 0x14A000 */
+    u32 cpu_hz;                     /* CPU clock the DPLL gives */
+    u32 plain[NG_PLAIN_REGS];       /* storage registers, see asic.c */
+    /* Display interface at 0x121200, see asic.c. */
+    u32 lcd_cfg, lcd_ctrl, lcd_data;
+    u64 lcd_words;                  /* data words sent, for the log */
+    /* Serial bus to the companion chips at 0x150420, see asic.c. */
+    u16 sbus_len, sbus_cmd, sbus_data, sbus_data_hi;
+    u32 sbus_regs[0x200];           /* by register address */
+    u16 reg_150004;
+    u64 now;                        /* CPU cycle the timers are advanced to */
+    /* 32 kHz frame counter at 0x150112-0x150116, see asic.c. */
+    u16 frame_count, frame_reload, frames, frame_cmp;
+    /* GENIO ports A and B at 0x150200, see asic.c. */
+    u16 genio_latch[2], genio_dir[2], genio_cfg[2], genio_in[2];
+    u16 genio_ctl, genio_drive, genio_line;   /* 0x150200, MBUS 0x15021C, 0x15021E */
+    u16 mbus[3];                    /* MBUS 0x150220, 0x150222, 0x150238 */
+    u16 grp_pend[NG_IRQ_GROUPS], grp_en[NG_IRQ_GROUPS];  /* second-level interrupt groups, see asic.c */
+    u16 setclr;                     /* 0x150030 / 0x150032 */
+    u16 clkmode;                    /* 0x150002, see asic.c */
+    u16 fbus[NG_FBUS_REGS];         /* FBUS serial port, see asic.c */
+    u64 frame_frac;
+    u64 clock32k;                   /* 32768 Hz ticks since reset */
+    u16 adc_sel;                    /* UEM ADC control (channel), see asic.c */
+    /* General-purpose pins at 0x120C00, see asic.c. */
+    u32 gpio_out, gpio_dir, gpio_in, gpio_cfg;
+    /* Stand-in for the DSP's side of the MDI mailboxes, see asic.c. */
+    u64 dsp_hello_at;               /* cycle of the DSP's first message; 0: none due */
+    u32 dsp_m2d_msgs;               /* MCU-to-DSP messages taken */
+    NgMmc mmc;                      /* MMC host controller 0x120600, see mmc.h */
+    /* SIM interface and card, see asic.c */
+    NgSimCard sim;
+    int sim_on;                     /* card powered and out of reset */
+    u16 sim_reg[NG_SIM_REGS];
+    u16 sim_status;
+    int sim_rx_want;                /* receive count (+08 plus one) */
+    u8 sim_rx[288];                 /* received, not yet read */
+    int sim_rx_pos, sim_rx_n;
+    u8 sim_tx[32];                  /* written, not yet sent */
+    int sim_tx_n;
+    u8 sim_out[NG_SIM_MAX_OUT * 2]; /* the card's answer, not yet sent */
+    int sim_out_pos, sim_out_n;
+    u64 sim_next_at;                /* end of the character on the line; 0: idle */
+    u64 sim_txdone_at;              /* when the last sent byte has left */
+} NgAsic;
+
+void ng_asic_init(NgAsic *a, NgBus *bus, ArmCpu *cpu);
+void ng_asic_reset(NgAsic *a);
+
+/* A device raises or lowers interrupt source `id` (0..95). */
+void ng_asic_set_source(NgAsic *a, int id, int level);
+
+/* Brings the timers up to CPU cycle `now` (raising their interrupts), and
+ * says at which cycle the next timer interrupt falls (~0 for none). */
+void ng_asic_advance(NgAsic *a, u64 now);
+u64 ng_asic_next_event(const NgAsic *a);
+
+/* [HYP] What the UEM's ADC result register reads (see asic.c). */
+#define NG_UEM_ADC_RESULT 0x3A
+#define NG_UEM_ADC_BATTERY 0x1E0       /* a Nokia battery's BSI, see asic.c */
+#define NG_SBUS_ID_REG     0x80
+#define NG_SBUS_ID         0x0400
+
+#endif

@@ -1,0 +1,68 @@
+/* ngage-emu: the MMC host controller at 0x0C120600 and the card in the
+ * slot (MultiMediaCard system specification 3.x).
+ *
+ * Registers, from the Symbian driver in epbus.dll (flash 0x3F3E44-
+ * 0x3FD7DC) [ROM]:
+ *   +04  control. Bit 0 starts the command in +1C with the argument in
+ *        +20 and reads as 0 once the controller has taken it (the driver
+ *        polls it). Bits 2-4 give the response format: 0 none, 1 48-bit
+ *        with CRC (R1), 4 48-bit with busy (R1b), 3 136-bit (R2), 2 48-bit
+ *        (R3); bit 6 is set with format 2 (no CRC to check). A write with
+ *        bit 0 clear (0, 2, 0x40) resets the command state.
+ *   +08  data control, written before each command (0 for no data)
+ *   +0C, +10  written 0x1DC130 together, +14 written 0x280: [HYP] clock
+ *        and timeout set-up, stored only
+ *   +18  status: bit 3 command busy, bit 2 data busy, bit 8 response
+ *        ready, bit 6 response time-out, bit 1 response CRC error, bit 9
+ *        command error; bits 0, 5, 7, 10 are data errors
+ *   +1C  command index
+ *   +20  write: argument; read: the next 32-bit response word, the most
+ *        significant first (an R2 is four words, CID or CSD bits 127-0)
+ *   +24  read by the driver when it resets the controller [HYP] data port
+ * Interrupts, bank 0 [ROM] (the kernel's interrupt names in order, and the
+ * driver's bound ids 0x72/0x74/0x75 = 93 + source): 21 MMCDataIdle,
+ * 22 MMCDataRdy, 23 MMCCmdIdle, 24 MMCCmdRdy. [HYP] They are levels:
+ * command idle = not busy, command ready = response ready, data idle = no
+ * data transfer. The driver enables each one only while it waits. */
+#ifndef NG_MMC_H
+#define NG_MMC_H
+
+#include "ng_types.h"
+
+#define NG_MMC_REGS 16              /* 0x120600..0x12063F, 32-bit */
+
+#define NG_MMC_SRC_DATA_IDLE 21
+#define NG_MMC_SRC_DATA_RDY  22
+#define NG_MMC_SRC_CMD_IDLE  23
+#define NG_MMC_SRC_CMD_RDY   24
+
+typedef struct NgMmc {
+    u32 reg[NG_MMC_REGS];   /* what was written, by offset / 4 */
+    u32 status;             /* +18 */
+    u32 resp[4];            /* response words, most significant first */
+    int resp_n, resp_i;     /* words in resp, words read */
+    u64 done_at;            /* when the command in progress ends, 0 if none */
+    /* the card */
+    int present;            /* a card is in the slot */
+    int state;              /* card state (MMC spec: 0 idle, 1 ready, ...) */
+    u16 rca;                /* relative card address */
+    u8 cid[16];
+    u8 csd[16];
+} NgMmc;
+
+/* Empties the slot and resets the controller. */
+void ng_mmc_reset(NgMmc *m);
+
+u32 ng_mmc_read(NgMmc *m, u32 off);
+void ng_mmc_write(NgMmc *m, u32 off, u32 v, u64 now);
+
+/* Finishes a command whose time has come. */
+void ng_mmc_advance(NgMmc *m, u64 now);
+
+/* When the next thing happens, or ~0 if nothing is pending. */
+u64 ng_mmc_next_event(const NgMmc *m);
+
+/* Whether interrupt source id (NG_MMC_SRC_*) is asserted. */
+int ng_mmc_line(const NgMmc *m, int id);
+
+#endif

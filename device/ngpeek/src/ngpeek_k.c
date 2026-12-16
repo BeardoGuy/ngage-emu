@@ -1,0 +1,143 @@
+/* ngpeekk.dll: kernel side of ngpeek.
+ *
+ * ngpeek.ldd is a stub driver (written by cmake/make_ldd.py) that imports
+ * this DLL. When the program loads the driver, the EKA1 kernel calls the
+ * stub's factory function in supervisor mode, in the file server's (the
+ * loader's) context, with the kernel's own copy of this DLL. Nothing the
+ * code writes there is visible to the program, so the answer travels back
+ * as time: each load reads one 32-bit word of the result stream and spins
+ * for a time that encodes 4 of its bits, which the program measures.
+ *
+ * Result stream (32-bit words):
+ *   0 cpsr  1 id  2 cache type  3 control  4 ttb  5 dacr  6 dfsr  7 ifsr
+ *   8 far  9 dlock  10 ilock  11 dtlb lock  12 itlb lock  13 pid
+ *   14 onwards: the requested ranges, in order, one word per 4 bytes,
+ *   each read with the range's access width; or, for a sum range, one
+ *   word per chunk: the sum of its 32-bit words. The sum takes time of
+ *   its own before the spin, so keep chunks small enough (1 MB of ROM
+ *   takes a few milliseconds, a tenth of a step).
+ *
+ * Dumps take a faster way: with word NGPEEK_WORD_COPY, range[0] is copied
+ * to the address in range[0].offset, a global chunk the program made. The
+ * file server cannot reach that chunk through its domain, so the copy runs
+ * with interrupts off and every domain at manager, and puts both back.
+ *
+ * Nothing is ever written to hardware or to the kernel, apart from that
+ * chunk and the domain register for the length of the copy. */
+#include "ngpeek_shared.h"
+
+typedef unsigned int u32;
+
+#define MRC(crn, crm, op2) \
+    ({ u32 _v; __asm__ volatile("mrc p15, 0, %0, " #crn ", " #crm ", " #op2 : "=r"(_v)); _v; })
+
+static u32 read_cpsr(void)
+{
+    u32 v;
+    __asm__ volatile("mrs %0, cpsr" : "=r"(v));
+    return v;
+}
+
+static void spin(u32 n)
+{
+    volatile u32 i;
+    for (i = 0; i < n; i++) { }
+}
+
+/* Result words of a range, without a division (no runtime library here). */
+static u32 range_words(const volatile NgPeekRange *r)
+{
+    u32 n = 0, left = r->length;
+    if (r->width < NGPEEK_SUM_MIN) return (r->length + 3) >> 2;
+    while (left >= r->width) { left -= r->width; n++; }
+    return n;
+}
+
+static u32 read_word(const volatile NgPeekRequest *req, u32 index)
+{
+    u32 i, j;
+    switch (index) {
+    case 0: return read_cpsr();
+    case 1: return MRC(c0, c0, 0);
+    case 2: return MRC(c0, c0, 1);
+    case 3: return MRC(c1, c0, 0);
+    case 4: return MRC(c2, c0, 0);
+    case 5: return MRC(c3, c0, 0);
+    case 6: return MRC(c5, c0, 0);
+    case 7: return MRC(c5, c0, 1);
+    case 8: return MRC(c6, c0, 0);
+    case 9: return MRC(c9, c0, 0);
+    case 10: return MRC(c9, c0, 1);
+    case 11: return MRC(c10, c0, 0);
+    case 12: return MRC(c10, c0, 1);
+    case 13: return MRC(c13, c0, 0);
+    }
+    index -= NGPEEK_CPU_WORDS;
+    for (i = 0; i < req->nranges && i < NGPEEK_MAX_RANGES; i++) {
+        u32 words = range_words(&req->range[i]);
+        u32 a, v = 0;
+        if (index >= words) {
+            index -= words;
+            continue;
+        }
+        if (req->range[i].width >= NGPEEK_SUM_MIN) {
+            const volatile u32 *p = (const volatile u32 *)(req->range[i].addr + index * req->range[i].width);
+            for (j = 0; j < req->range[i].width >> 2; j++) v += p[j];
+            return v;
+        }
+        a = req->range[i].addr + index * 4;
+        switch (req->range[i].width) {
+        case 1:
+            for (j = 0; j < 4; j++) v |= (u32)*(volatile const unsigned char *)(a + j) << (8 * j);
+            return v;
+        case 2:
+            for (j = 0; j < 4; j += 2) v |= (u32)*(volatile const unsigned short *)(a + j) << (8 * j);
+            return v;
+        default:
+            return *(volatile const u32 *)a;
+        }
+    }
+    return 0;
+}
+
+static void copy_out(const volatile NgPeekRange *r)
+{
+    u32 i, n = r->length, w = r->width, cpsr = read_cpsr(), dacr = MRC(c3, c0, 0);
+    __asm__ volatile("msr cpsr_c, %0" : : "r"(cpsr | 0xC0));
+    __asm__ volatile("mcr p15, 0, %0, c3, c0, 0" : : "r"(0xFFFFFFFFu));
+    if (w == 1) {
+        const volatile unsigned char *src = (const volatile unsigned char *)r->addr;
+        volatile unsigned char *dst = (volatile unsigned char *)r->offset;
+        for (i = 0; i < n; i++) dst[i] = src[i];
+    } else if (w == 2) {
+        const volatile unsigned short *src = (const volatile unsigned short *)r->addr;
+        volatile unsigned short *dst = (volatile unsigned short *)r->offset;
+        for (i = 0; i < n / 2; i++) dst[i] = src[i];
+    } else {
+        const volatile u32 *src = (const volatile u32 *)r->addr;
+        volatile u32 *dst = (volatile u32 *)r->offset;
+        for (i = 0; i < n / 4; i++) dst[i] = src[i];
+    }
+    __asm__ volatile("mcr p15, 0, %0, c3, c0, 0" : : "r"(dacr));
+    __asm__ volatile("msr cpsr_c, %0" : : "r"(cpsr));
+}
+
+/* Export 1, called by ngpeek.ldd's factory function in supervisor mode.
+ * Returns NULL, so the driver load ends with KErrNoMemory. */
+void *ngpeek_kernel(const volatile NgPeekRequest *req)
+{
+    u32 level;
+    if (req->magic != NGPEEK_SLOT_MAGIC) return 0;
+    if (req->word == NGPEEK_WORD_COPY) {
+        copy_out(&req->range[0]);
+        return 0;
+    }
+    if (req->word == NGPEEK_WORD_LOW)
+        level = 0;
+    else if (req->word == NGPEEK_WORD_HIGH)
+        level = 15;
+    else
+        level = (read_word(req, req->word) >> req->shift) & 15;
+    spin(NGPEEK_SPIN_BASE + level * NGPEEK_SPIN_STEP);
+    return 0;
+}

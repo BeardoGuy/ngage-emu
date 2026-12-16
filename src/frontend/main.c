@@ -1,0 +1,532 @@
+/* ngage-emu: command-line entry point.
+ *
+ *   ngage-emu install <files|dir>   install the firmware (MCU file and
+ *                                   language pack) or a SYM.ROM dump
+ *   ngage-emu info                  show the installed firmware
+ *   ngage-emu run [options] <dir>   boot and run the application in <dir>
+ *   ngage-emu keys                  show the keyboard and gamepad layout
+ *   ngage-emu imei [IMEI]           show or set the virtual phone's IMEI
+ *   ngage-emu cid [CID]             show or set the memory card's CID
+ */
+#include "host.h"
+#include "input.h"
+#include "log.h"
+#include "machine.h"
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define ROM_FILE "SYM.ROM"
+#define FLASH_FILE "FLASH.BIN"
+#define IMEI_FILE "IMEI.txt"
+#define CID_FILE "CID.txt"
+
+static void usage(void)
+{
+    fprintf(stderr,
+        "ngage-emu %s - Nokia N-Gage emulator\n\n"
+        "usage:\n"
+        "  ngage-emu install <files|dir>   install the phone's firmware (once): the two\n"
+        "                                  service files (e.g. nem440.3c1 and nem440.326),\n"
+        "                                  or the folder holding them\n"
+        "  ngage-emu info                  show the installed firmware\n"
+        "  ngage-emu run [options] <dir>   boot and run the application in <dir>\n"
+        "  ngage-emu keys                  show the keyboard and gamepad layout\n"
+        "  ngage-emu imei [IMEI]           show or set the virtual phone's IMEI (kept)\n"
+        "  ngage-emu cid [CID]             show or set the memory card's CID, 32 hex digits (kept)\n\n"
+        "run options:\n"
+        "  --headless       no window, run as fast as possible\n"
+        "  --cycles N       stop after N CPU cycles\n"
+        "  --scale N        window scale of the 640x480 frame (default 1)\n"
+        "  --fullscreen     start fullscreen (F11 toggles while running)\n"
+        "  --imei IMEI      use this IMEI for this run only\n"
+        "  --cid CID        use this memory card CID for this run only\n"
+        "  --trace          log every instruction\n"
+        "  --trace-from N   log every instruction from CPU cycle N on\n"
+        "  --lenient        raise external aborts on unmapped accesses instead of stopping\n",
+        "0.1.0");
+}
+
+static void log_sink(NgLogLevel level, const char *msg)
+{
+    static const char *tag[] = { "error", "warn", "info", "trace" };
+    fprintf(level <= NG_LOG_WARN ? stderr : stdout, "[%s] %s\n", tag[level], msg);
+}
+
+/* Directory the installed ROM lives in, with a trailing separator. */
+static char *data_dir(void)
+{
+    char *p = SDL_GetPrefPath("", "ngage-emu");
+    if (!p) fprintf(stderr, "cannot determine the data directory: %s\n", SDL_GetError());
+    return p;
+}
+
+static char *data_path(const char *file)
+{
+    char *dir = data_dir(), *path = NULL;
+    if (dir) {
+        SDL_asprintf(&path, "%s%s", dir, file);
+        SDL_free(dir);
+    }
+    return path;
+}
+
+static char *setting_path(const char *file)
+{
+    char *dir = data_dir(), *path = NULL;
+    if (dir) {
+        SDL_asprintf(&path, "%s%s", dir, file);
+        SDL_free(dir);
+    }
+    return path;
+}
+
+/* Reads a kept setting's first line into text; 0 if there is none. */
+static int load_setting(const char *file, char *text, size_t cap)
+{
+    char *path = setting_path(file);
+    size_t size = 0;
+    char *data = path ? (char *)SDL_LoadFile(path, &size) : NULL;
+    SDL_free(path);
+    if (!data) return 0;
+    SDL_strlcpy(text, data, size + 1 < cap ? size + 1 : cap);
+    SDL_free(data);
+    text[strcspn(text, "\r\n")] = 0;
+    return 1;
+}
+
+static int save_setting(const char *file, const char *value)
+{
+    char *path = setting_path(file), *line = NULL;
+    int ok;
+    SDL_asprintf(&line, "%s\n", value);
+    ok = path && line && SDL_SaveFile(path, line, strlen(line));
+    if (!ok) fprintf(stderr, "cannot write %s: %s\n", path ? path : "(data directory)", SDL_GetError());
+    SDL_free(path);
+    SDL_free(line);
+    return ok;
+}
+
+static char *imei_path(void)
+{
+    return setting_path(IMEI_FILE);
+}
+
+/* The kept CID, or the default when none was set. Returns 0 if damaged. */
+static int load_cid(u8 out[NG_CID_BYTES])
+{
+    char text[128], err[96];
+    if (!load_setting(CID_FILE, text, sizeof text)) {
+        memcpy(out, ng_cid_default, NG_CID_BYTES);
+        return 1;
+    }
+    if (!ng_cid_parse(text, out, err, (int)sizeof err)) {
+        fprintf(stderr, "the kept CID is damaged (%s): set it again with ngage-emu cid <CID>\n", err);
+        return 0;
+    }
+    return 1;
+}
+
+static int cmd_cid(const char *value)
+{
+    u8 cid[NG_CID_BYTES];
+    char hex[2 * NG_CID_BYTES + 1], desc[160], err[96];
+    if (!value) {
+        if (!load_cid(cid)) return 1;
+    } else {
+        if (!ng_cid_parse(value, cid, err, (int)sizeof err)) {
+            fprintf(stderr, "%s is not a CID: %s\n", value, err);
+            return 1;
+        }
+    }
+    ng_cid_format(cid, hex, desc, (int)sizeof desc);
+    if (value && !save_setting(CID_FILE, hex)) return 1;
+    printf("CID %s\n    %s\n", hex, desc);
+    return 0;
+}
+
+/* The kept IMEI, or the default when none was set. Returns 0 if the kept
+ * file is damaged. */
+static int load_imei(char out[NG_IMEI_DIGITS + 1])
+{
+    char *path = imei_path(), err[96], text[64];
+    size_t size = 0;
+    char *data = path ? (char *)SDL_LoadFile(path, &size) : NULL;
+    SDL_free(path);
+    if (!data) {
+        memcpy(out, NG_IMEI_DEFAULT, NG_IMEI_DIGITS + 1);
+        return 1;
+    }
+    SDL_strlcpy(text, data, size + 1 < sizeof text ? size + 1 : sizeof text);
+    SDL_free(data);
+    text[strcspn(text, "\r\n")] = 0;
+    if (!ng_imei_parse(text, out, err, (int)sizeof err)) {
+        fprintf(stderr, "the kept IMEI is damaged (%s): set it again with ngage-emu imei <IMEI>\n", err);
+        return 0;
+    }
+    return 1;
+}
+
+static int cmd_imei(const char *value)
+{
+    char imei[NG_IMEI_DIGITS + 1], err[96], *path, line[NG_IMEI_DIGITS + 2];
+    if (!value) {
+        if (!load_imei(imei)) return 1;
+        printf("%s\n", imei);
+        return 0;
+    }
+    if (!ng_imei_parse(value, imei, err, (int)sizeof err)) {
+        fprintf(stderr, "%s is not an IMEI: %s\n", value, err);
+        return 1;
+    }
+    path = imei_path();
+    SDL_snprintf(line, sizeof line, "%s\n", imei);
+    if (!path || !SDL_SaveFile(path, line, strlen(line))) {
+        fprintf(stderr, "cannot write %s: %s\n", path ? path : "(data directory)", SDL_GetError());
+        SDL_free(path);
+        return 1;
+    }
+    SDL_free(path);
+    printf("IMEI %s\n", imei);
+    return 0;
+}
+
+static void print_info(const NgRomInfo *ri)
+{
+    char when[32];
+    ng_rom_time_string(ri->time, when, sizeof when);
+    printf("  built          %s\n", when);
+    printf("  size           %lu bytes\n", (unsigned long)ri->rom_size);
+    printf("  linked at      %08X\n", ri->rom_base);
+    printf("  reset entry    %08X\n", ri->reset_target);
+    printf("  kernel data    %08X - %08X\n", ri->kern_data, ri->kern_limit);
+    printf("  root directory %08X\n", ri->root_dir);
+    printf("  primary file   %08X\n", ri->primary);
+    printf("  checksum       %08X\n", ri->checksum);
+}
+
+/* A loaded input file. */
+typedef struct {
+    const char *path;
+    u8 *data;
+    size_t size;
+    NgFwInfo fw;
+} Input;
+
+#define MAX_INPUTS 8
+
+static int add_input(Input *in, int *n, const char *path, int quiet)
+{
+    if (*n == MAX_INPUTS) {
+        fprintf(stderr, "too many files: give the MCU file and the language pack\n");
+        return 0;
+    }
+    in[*n].path = path;
+    in[*n].data = (u8 *)SDL_LoadFile(path, &in[*n].size);
+    if (!in[*n].data) {
+        if (!quiet) fprintf(stderr, "cannot read %s: %s\n", path, SDL_GetError());
+        return quiet;
+    }
+    (*n)++;
+    return 1;
+}
+
+static void free_inputs(Input *in, int n)
+{
+    while (n--) SDL_free(in[n].data);
+}
+
+/* Removes an installed file the emulator made itself, if there is one. */
+static void remove_installed(const char *file)
+{
+    char *path = data_path(file);
+    if (path) SDL_RemovePath(path);
+    SDL_free(path);
+}
+
+static int save_installed(const char *file, const void *data, size_t size, char **where)
+{
+    char *path = data_path(file);
+    if (!path || !SDL_SaveFile(path, data, size)) {
+        fprintf(stderr, "cannot write %s: %s\n", path ? path : "(data directory)", SDL_GetError());
+        SDL_free(path);
+        return 0;
+    }
+    *where = path;
+    return 1;
+}
+
+static int install_sym_rom(Input *in)
+{
+    char err[160], *dst;
+    NgRomInfo ri;
+    if (!ng_rom_parse(in->data, in->size, &ri, err, sizeof err)) {
+        fprintf(stderr, "%s is neither a Nokia firmware file nor a system ROM: %s\n", in->path, err);
+        return 1;
+    }
+    if (!save_installed(ROM_FILE, in->data, in->size, &dst)) return 1;
+    remove_installed(FLASH_FILE);
+    printf("installed %s\n  -> %s\n", in->path, dst);
+    printf("  a SYM.ROM dump fills only the first flash chip; install the firmware\n"
+           "  files instead for a complete phone\n");
+    print_info(&ri);
+    SDL_free(dst);
+    return 0;
+}
+
+static int install_firmware(Input *in, int n)
+{
+    char err[160], *dst;
+    int i, mcu = -1, packs = 0;
+    u8 *image;
+    NgRomInfo ri;
+    for (i = 0; i < n; i++) {
+        if (!in[i].fw.has_loader) { packs++; continue; }
+        if (mcu >= 0) {
+            fprintf(stderr, "%s and %s are both MCU files: give one, with its language pack\n",
+                    in[mcu].path, in[i].path);
+            return 1;
+        }
+        mcu = i;
+    }
+    if (mcu < 0) {
+        fprintf(stderr, "the MCU file is missing (for V4.03: nem440.3c1)\n");
+        return 1;
+    }
+    if (!packs) {
+        fprintf(stderr, "the language pack is missing (for V4.03: nem440.326); the phone needs both\n");
+        return 1;
+    }
+    image = (u8 *)malloc(NG_FLASH_IMAGE_SIZE);
+    if (!image) { fprintf(stderr, "out of memory\n"); return 1; }
+    memset(image, 0xFF, NG_FLASH_IMAGE_SIZE);
+    /* The phone is flashed with the MCU file first; the language pack
+     * then replaces some of its blocks. */
+    ng_fw_apply(in[mcu].data, in[mcu].size, image);
+    for (i = 0; i < n; i++)
+        if (i != mcu) ng_fw_apply(in[i].data, in[i].size, image);
+    if (ng_fw_decode(image, err, (int)sizeof err) < 0) {
+        fprintf(stderr, "%s\n", err);
+        free(image);
+        return 1;
+    }
+    if (!ng_rom_parse_header(image, NG_FLASH_CHIP_SIZE, &ri, err, sizeof err)) {
+        fprintf(stderr, "these files do not make an N-Gage system ROM: %s\n", err);
+        free(image);
+        return 1;
+    }
+    if (!save_installed(FLASH_FILE, image, NG_FLASH_IMAGE_SIZE, &dst)) { free(image); return 1; }
+    free(image);
+    remove_installed(ROM_FILE);
+    for (i = 0; i < n; i++)
+        printf("%s %s (%s, %lu blocks)\n", i == mcu ? "MCU file     " : "language pack",
+               in[i].path, in[i].fw.name, (unsigned long)in[i].fw.blocks);
+    printf("installed the flash of all three chips\n  -> %s\n", dst);
+    print_info(&ri);
+    SDL_free(dst);
+    return 0;
+}
+
+static int cmd_install(int argc, char **argv)
+{
+    Input in[MAX_INPUTS];
+    char err[160], **names = NULL;
+    int i, n = 0, code = 1, fw = 0;
+    SDL_PathInfo pi;
+
+    if (argc == 1 && SDL_GetPathInfo(argv[0], &pi) && pi.type == SDL_PATHTYPE_DIRECTORY) {
+        /* A folder: take the firmware files in it. */
+        int count = 0;
+        names = SDL_GlobDirectory(argv[0], NULL, 0, &count);
+        for (i = 0; names && i < count; i++) {
+            char *path = NULL;
+            SDL_asprintf(&path, "%s/%s", argv[0], names[i]);
+            if (!path || !SDL_GetPathInfo(path, &pi) || pi.type != SDL_PATHTYPE_FILE ||
+                pi.size < 9 || !add_input(in, &n, path, 1)) {
+                SDL_free(path);
+                continue;
+            }
+            if (in[n - 1].data[0] != 0xA2 ||
+                !ng_fw_check(in[n - 1].data, in[n - 1].size, &in[n - 1].fw, err, (int)sizeof err)) {
+                n--;
+                SDL_free(in[n].data);
+                SDL_free(path);
+            }
+        }
+        if (!n) {
+            fprintf(stderr, "%s holds no Nokia firmware files\n", argv[0]);
+            goto done;
+        }
+        fw = 1;
+    } else {
+        for (i = 0; i < argc; i++)
+            if (!add_input(in, &n, argv[i], 0)) goto done;
+        for (i = 0; i < n; i++)
+            if (in[i].size && in[i].data[0] == 0xA2) fw++;
+        if (n == 1 && !fw) {
+            code = install_sym_rom(&in[0]);
+            goto done;
+        }
+        for (i = 0; i < n; i++) {
+            if (!ng_fw_check(in[i].data, in[i].size, &in[i].fw, err, (int)sizeof err)) {
+                fprintf(stderr, "%s: %s\n", in[i].path, err);
+                goto done;
+            }
+        }
+    }
+    code = install_firmware(in, n);
+done:
+    if (names) {
+        for (i = 0; i < n; i++) SDL_free((void *)in[i].path);
+        SDL_free(names);
+    }
+    free_inputs(in, n);
+    return code;
+}
+
+/* The installed flash contents, NG_FLASH_IMAGE_SIZE bytes; *from_rom is
+ * set when it was made from a SYM.ROM dump. NULL if nothing is installed. */
+static u8 *load_installed_flash(int *from_rom)
+{
+    char *path = data_path(FLASH_FILE);
+    size_t size = 0;
+    u8 *data = path ? (u8 *)SDL_LoadFile(path, &size) : NULL, *image;
+    SDL_free(path);
+    *from_rom = 0;
+    if (data) {
+        if (size == NG_FLASH_IMAGE_SIZE) return data;
+        fprintf(stderr, "the installed firmware is damaged: install it again\n");
+        SDL_free(data);
+        return NULL;
+    }
+    path = data_path(ROM_FILE);
+    data = path ? (u8 *)SDL_LoadFile(path, &size) : NULL;
+    SDL_free(path);
+    if (!data) {
+        fprintf(stderr, "no firmware installed. Run: ngage-emu install <folder with nem440.3c1 and nem440.326>\n");
+        return NULL;
+    }
+    /* A SYM.ROM dump: its first 8 MB go into the first chip. */
+    image = (u8 *)SDL_malloc(NG_FLASH_IMAGE_SIZE);
+    if (image) {
+        memset(image, 0xFF, NG_FLASH_IMAGE_SIZE);
+        memcpy(image, data, size < NG_FLASH_CHIP_SIZE ? size : NG_FLASH_CHIP_SIZE);
+        *from_rom = 1;
+    }
+    SDL_free(data);
+    return image;
+}
+
+static int cmd_info(void)
+{
+    int from_rom;
+    u8 *image = load_installed_flash(&from_rom);
+    char err[160], *path;
+    NgRomInfo ri;
+    if (!image) return 1;
+    if (!ng_rom_parse_header(image, NG_FLASH_CHIP_SIZE, &ri, err, sizeof err)) {
+        fprintf(stderr, "the installed firmware is damaged: %s\n", err);
+        SDL_free(image);
+        return 1;
+    }
+    path = data_path(from_rom ? ROM_FILE : FLASH_FILE);
+    printf("%s %s\n", from_rom ? "system ROM dump (first flash chip only)" : "firmware", path);
+    print_info(&ri);
+    SDL_free(path);
+    SDL_free(image);
+    return 0;
+}
+
+static int cmd_run(int argc, char **argv)
+{
+    NgHostOptions opt;
+    const char *app_dir = NULL, *imei_arg = NULL, *cid_arg = NULL;
+    char imei[NG_IMEI_DIGITS + 1], err[96], cid_hex[2 * NG_CID_BYTES + 1], cid_desc[160];
+    u8 cid[NG_CID_BYTES];
+    int i, trace = 0, lenient = 0, code, from_rom;
+    u64 trace_from = 0;
+    u8 *flash;
+    SDL_PathInfo pi;
+    NgMachine *m;
+
+    memset(&opt, 0, sizeof opt);
+    for (i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--headless")) opt.headless = 1;
+        else if (!strcmp(argv[i], "--trace")) trace = 1;
+        else if (!strcmp(argv[i], "--trace-from") && i + 1 < argc) { trace = 1; trace_from = strtoull(argv[++i], NULL, 0); }
+        else if (!strcmp(argv[i], "--lenient")) lenient = 1;
+        else if (!strcmp(argv[i], "--fullscreen")) opt.fullscreen = 1;
+        else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) opt.max_cycles = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--scale") && i + 1 < argc) opt.scale = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--imei") && i + 1 < argc) imei_arg = argv[++i];
+        else if (!strcmp(argv[i], "--cid") && i + 1 < argc) cid_arg = argv[++i];
+        else if (argv[i][0] == '-' && argv[i][1] == '-') { usage(); return 1; }
+        else app_dir = argv[i];
+    }
+    if (!app_dir) { usage(); return 1; }
+    if (!SDL_GetPathInfo(app_dir, &pi) || pi.type != SDL_PATHTYPE_DIRECTORY) {
+        fprintf(stderr, "%s is not a directory\n", app_dir);
+        return 1;
+    }
+    if (imei_arg) {
+        if (!ng_imei_parse(imei_arg, imei, err, (int)sizeof err)) {
+            fprintf(stderr, "%s is not an IMEI: %s\n", imei_arg, err);
+            return 1;
+        }
+    } else if (!load_imei(imei)) {
+        return 1;
+    }
+    if (cid_arg) {
+        if (!ng_cid_parse(cid_arg, cid, err, (int)sizeof err)) {
+            fprintf(stderr, "%s is not a CID: %s\n", cid_arg, err);
+            return 1;
+        }
+    } else if (!load_cid(cid)) {
+        return 1;
+    }
+    flash = load_installed_flash(&from_rom);
+    if (!flash) return 1;
+
+    m = (NgMachine *)malloc(sizeof *m);
+    if (!m || !ng_machine_init(m, flash)) {
+        SDL_free(flash); free(m);
+        return 1;
+    }
+    SDL_free(flash);
+    if (from_rom)
+        ng_log(NG_LOG_WARN, "running a SYM.ROM dump: only the first flash chip is filled; "
+                            "install the firmware files for a complete phone");
+    memcpy(m->imei, imei, sizeof m->imei);
+    memcpy(m->mmc_cid, cid, sizeof m->mmc_cid);
+    m->cpu.trace = trace;
+    m->cpu.trace_from = trace_from;
+    m->cpu.strict = !lenient;
+    if (trace) ng_log_set_level(NG_LOG_TRACE);
+    ng_log(NG_LOG_INFO, "application directory %s (MMC emulation not implemented yet)", app_dir);
+    ng_log(NG_LOG_INFO, "IMEI %s", m->imei);
+    ng_cid_format(m->mmc_cid, cid_hex, cid_desc, (int)sizeof cid_desc);
+    ng_log(NG_LOG_INFO, "memory card CID %s (%s)", cid_hex, cid_desc);
+
+    code = ng_host_run(m, &opt);
+    ng_machine_free(m);
+    free(m);
+    return code;
+}
+
+int main(int argc, char **argv)
+{
+    ng_log_set_sink(log_sink);
+    if (argc < 2) { usage(); return 1; }
+    if (!strcmp(argv[1], "install") && argc >= 3) return cmd_install(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "info") && argc == 2) return cmd_info();
+    if (!strcmp(argv[1], "run")) return cmd_run(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "keys") && argc == 2) { ng_input_print_layout(); return 0; }
+    if (!strcmp(argv[1], "imei") && argc <= 3) return cmd_imei(argc == 3 ? argv[2] : NULL);
+    if (!strcmp(argv[1], "cid") && argc <= 3) return cmd_cid(argc == 3 ? argv[2] : NULL);
+    usage();
+    return 1;
+}

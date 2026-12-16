@@ -1,0 +1,75 @@
+# ngage-emu
+
+A dedicated Nokia N-Gage emulator (NEM-4 and RH-29, Symbian OS 6.1 /
+Series 60 v1) written in portable C99 with SDL3. Accuracy first: it boots
+the genuine system ROM on an emulated ARM9 (the N-Gage's TI ARM915T) and emulates the hardware
+underneath, instead of reimplementing the operating system.
+
+Status: early. The CPU and MMU are complete and tested; the Nokia ASIC is
+being mapped from the ROM. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Build
+
+Needs CMake 3.16+, a C99 compiler and git. SDL3 is fetched and linked
+statically by CMake.
+
+```
+cmake -S . -B build -G Ninja
+cmake --build build
+ctest --test-dir build
+```
+
+## Use
+
+```
+ngage-emu install <folder>         # once: the folder with nem440.3c1 and nem440.326
+ngage-emu info                     # shows the installed firmware
+ngage-emu run <app-directory>      # boots and runs the application
+ngage-emu imei 490154203237518     # sets the virtual phone's IMEI (kept)
+ngage-emu cid 02544D4E47414745311012345678378D  # sets the memory card's CID (kept)
+```
+
+Run options: `--headless`, `--cycles N`, `--scale N`, `--fullscreen`, `--imei IMEI`, `--cid CID`, `--trace`, `--lenient`.
+
+The IMEI is 15 digits; given 14, the check digit is added. Without one the
+phone has 000000000000000. `ngage-emu imei` shows the current one, and
+`--imei` overrides it for one run. The emulator does not model the phone's
+permanent memory yet, where the guest reads the IMEI from, so for now the
+setting is kept and logged but not yet visible to programs (\*#06#).
+
+The memory card's CID (the 16-byte card identification register that
+copy-protected game cards are tied to) works the same way: 32 hex digits,
+or 30 and the CRC byte is added; a wrong CRC is reported with the right
+one. `ngage-emu cid` shows it decoded (manufacturer, name, serial, date).
+It waits for the MMC controller model in the same way.
+
+F11 toggles fullscreen. The window can be resized; the picture always uses
+the largest whole-number scale that fits, centred, with sharp pixels.
+
+## Controls
+
+`ngage-emu keys` prints the full list. Gamepads can be plugged in at any time.
+
+| N-Gage | Keyboard | Gamepad |
+|---|---|---|
+| Navigation | W A S D, arrow keys | D-pad, left stick |
+| Rocker press | Space, Enter | X / Square, left stick click |
+| 1–9, 0 | Numpad in phone order (7 8 9 → 1 2 3, 1 2 3 → 7 8 9), number row | 5: A / Cross, 7: B / Circle, 0: Y / Triangle, 2 4 6 8: right stick |
+| \* and # | Numpad / and * | Left / right trigger |
+| Left / right softkey | Q / E, F1 / F2 | Left / right shoulder (Start is left softkey too) |
+| Green / red | F3 / F4, Escape | |
+| Menu, C, pencil | Tab, Backspace, Shift | Guide, Back, – |
+| Power | F12 | |
+
+Keys reach the emulated keypad as a set of held keys; the guest's own
+keypad scanning decides what it sees, as on the device.
+
+`install` takes the two files of the phone's official firmware package,
+the MCU file and the language pack (for NEM-4 V4.03 `nem440.3c1` and
+`nem440.326`), or the folder that holds them. It checks every block and
+writes the contents of the phone's three flash chips to the user data
+directory (on Windows `%APPDATA%\ngage-emu\FLASH.BIN`). A `SYM.ROM` dump
+is still accepted, but it fills only the first chip, so the boot stops
+early with it.
+
+Hardware facts from the NEM-4 service manual and the ROM: `docs/HARDWARE.md`.

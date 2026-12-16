@@ -1,0 +1,87 @@
+# ngage-emu architecture
+
+A dedicated emulator for the original Nokia N-Gage (NEM-4) and N-Gage QD
+(RH-29), running Symbian OS 6.1 / Series 60 v1. Accuracy comes first, then
+software compatibility, then speed.
+
+## Approach: low-level emulation of the real ROM
+
+The N-Gage `SYM.ROM` is not just a file system: it starts with ARM exception
+vectors and a real bootstrap (reset entry at `0x320` on NEM-4, `0x32C` on
+RH-29). The emulator therefore does **not** reimplement Symbian. It powers on
+an emulated ARM920T at the reset vector and lets the genuine Nokia bootstrap,
+EKA1 kernel, variant, drivers and servers run unmodified. Every system API is
+then the real one, with its real bugs, limits and timing.
+
+What has to be emulated is the hardware the ROM talks to:
+
+| Part | Status |
+| --- | --- |
+| ARM920T core (ARMv4T, ARM + Thumb) | done, unit-tested |
+| CP15: MMU, 64-entry I/D TLBs, lockdown, FCSE, wait-for-interrupt | done, unit-tested |
+| Instruction timing (ARM9TDMI pipeline, load-use interlocks) | first pass, see ACCURACY.md |
+| I/D caches (16 KB, 64-way) and 16-entry write buffer | next |
+| Nokia ASIC: interrupt controller, timers, clock/DPLL, memory controller | discovered from the ROM, one register at a time |
+| LCD controller, 176x208, 12-bit | after the ASIC basics |
+| Keypad, MMC (E:), audio, battery/charger, DSP/modem side (PhoNet/ISI) | later |
+
+The ASIC is undocumented. Its map is found by running the ROM in *strict
+mode*: the first access to an unmapped physical address stops the machine
+with the address, value and PC. Each register is then identified from the
+code that uses it, implemented, and recorded in `src/core/machine.c` with its
+provenance. Nothing unknown is ever silently answered with zero.
+
+## Source layout
+
+```
+src/core/        emulation core: portable C99, no SDL, no OS headers
+  arm920t.*      CPU state, modes, exceptions, memory path, run loop
+  arm_exec.c     ARM instruction set
+  thumb_exec.c   Thumb instruction set
+  alu.h          barrel shifter, flags, condition codes
+  cp15.c         system control coprocessor, MMU, TLBs
+  timing.h       cycle costs, each tagged [TRM] or [CAL]
+  bus.*          physical address space, wait states, fault capture
+  machine.*      the N-Gage: memory map and device wiring
+  romimage.*     Symbian ROM header parsing and validation
+  nokiafw.*      Nokia firmware files (MCU file, language pack) to a flash image,
+                 decoding the coded area
+src/frontend/    command line and SDL3 host (window, input, pacing)
+tests/           CPU/MMU conformance programs (tests/asm, assembled into
+                 tests/test_programs.h by tools/asm2c.sh)
+assets/frame.png 640x480 device bezel; the magenta area is the LCD
+```
+
+## Time
+
+The machine is cycle-driven. The CPU charges every instruction in core
+clock cycles (pipeline cost, interlocks, plus memory cycles from the bus).
+Devices will be stepped in lock-step at their next event, each in its own
+clock domain (the 13 MHz system clock, the 32 kHz sleep clock). The host
+only paces emulated time to wall-clock time; it never changes what the
+guest sees, so a run is deterministic for the same inputs.
+
+The CPU clock is **not** a constant. On the N-Gage it is produced by a DPLL
+from the 13 MHz reference that software can reprogram (this is what Pulse
+does, see PULSE.md), and memory wait states are set by memory-controller
+registers. Both will be modelled from the guest-written registers, so an
+overclocked CPU runs faster relative to timers and memory exactly as on the
+device.
+
+## Milestones
+
+1. **Skeleton** (this): build, CPU core, MMU, ROM install, CLI, strict-mode
+   discovery. The NEM-4 ROM runs 82 cycles of bootstrap and stops at its
+   first ASIC register write (`[08000000] = 7037F800`).
+2. **Bootstrap**: memory controller, SDRAM, clock/DPLL, interrupt controller
+   and timers until the kernel's first instruction runs from ROM at
+   `0x50000000` with the MMU on.
+3. **Kernel up**: caches and write buffer, idle/WFI, tick timer; the kernel
+   reaches the file server and the first user process.
+4. **Screen and keys**: LCD controller and keypad; the S60 UI boots in the
+   bezel window.
+5. **Applications**: MMC controller serving the application directory as
+   drive E:, so `ngage-emu run <dir>` launches an app; audio.
+6. **Calibration**: a test-ROM/app suite run on a real N-Gage (built with
+   your ngage-toolchain) that measures instruction, memory and timer timings,
+   used to replace every [CAL] value with a measured one.

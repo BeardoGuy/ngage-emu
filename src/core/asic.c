@@ -1,0 +1,1464 @@
+/* ngage-emu: the N-Gage's Nokia ASIC.
+ *
+ * Register map, as established from the NEM-4 ROM (kernel variant code
+ * around 0x50313000 and the bootstrap at 0x798):
+ *
+ *   Memory controller, PA 0x08000000
+ *     +00 +04 +08 +10..+1C   written once by the bootstrap      [ROM]
+ *
+ *   Peripheral window, PA 0x0C000000 (virtual 0x58000000)
+ *     +000000..+00FFFF       2 KB on-chip RAM and an unknown on-chip
+ *                            ROM (see asic.h)                  [DEV]
+ *     +010000..+0FFFFF       DSP memory [ROM]: a kernel driver (flash
+ *                            0xC1C30) sets up +142000 and +14B000, then
+ *                            copies the DSP code from flash 0xA000 (the
+ *                            area the MCU file codes) to +06FF00 and
+ *                            +030100, swapping the halfwords of each
+ *                            word, and writes 500 to +14B004.
+ *                            [HYP] the DSP's memory, open to the ARM
+ *                            while the DSP is held; plain RAM here, as
+ *                            the DSP is not emulated yet.
+ *     +100000..+11FFFF       MCU-DSP shared memory (MDI) [ROM]: ENOS
+ *                            Hw_mdi.c's descriptor (flash 0x2E76FC) has
+ *                            base +100000, mailbox words at +1001F4 and
+ *                            +1003E8-+1003F4, +100418, +10042A, +10043E,
+ *                            +100650/2 and +110000, and interrupts 0x405,
+ *                            0x406, 0x426, 0x427 of the interrupt groups.
+ *                            The firmware's references reach +11F000.
+ *                            [HYP] RAM both sides see; a stand-in plays
+ *                            the DSP's side of the mailboxes (see "DSP
+ *                            stand-in" below).
+ *     (PA 0x0DE00000 is described at dbgport_write below.)
+ *     +120004                clock control: the bootstrap     [ROM]
+ *                            writes 0C, then (after the DPLL
+ *                            locks) 03, each time waiting for a
+ *                            bit of +120020
+ *     +120008                written 1, then 2, at the memory [ROM]
+ *                            interface set-up
+ *     +120020                status: bit 26 is awaited after  [ROM]
+ *                            0C, bit 27 after 03; the kernel
+ *                            (flash 0xA5B60) writes 40, then 20,
+ *                            and waits for bit 25, then writes 10.
+ *                            A running phone reads 0x3E103FF4
+ *                            (bits 25-29 set)                  [DEV]
+ *                            [HYP] each bit acknowledges its
+ *                            request at once and stays set:
+ *                            bit 27 = bits 0-1 written together,
+ *                            bit 26 = bits 2-3, bit 25 = bit 5
+ *     +120034, +120038       written 8 then 3, and 0C         [ROM]
+ *     +120014, +120018       written as a pair by one kernel    [ROM]
+ *                            routine; the registers Pulse
+ *                            changes to overclock (see PULSE.md)
+ *     +120100 + 0x40*b       IRQ bank b (0..2), 32 sources each [ROM]
+ *         +04  read: the enabled sources (a running phone reads
+ *              02000001, 00114000, 00000800: what the kernel enabled)
+ *                                                               [DEV]
+ *         +08  write 1s: enable those sources
+ *         +0C  write 1s: disable those sources
+ *         +14  read: number of the pending enabled source plus 1, or 0
+ *              if none [ROM]: the kernel's IRQ dispatcher (0x50322880)
+ *              reads +14 of each bank, runs handler 92 + 32*b + value,
+ *              and reads again until all three give 0. Its handlers do
+ *              not touch the controller, so [HYP] the read acknowledges
+ *              the source it returns, and the lowest number wins.
+ *              Timer n is source n (bootstrap: timer0 is bit 0; kernel:
+ *              value 5 is its timer4 handler).
+ *     +1201C0 + 0x40*b       FIQ bank b, same layout            [ROM]
+ *     +121200                display interface (the bootstrap    [ROM]
+ *                            clears the 176 x 208 screen through it,
+ *                            code at 0x6448):
+ *         +00  write: configuration words (0x64F4: 49200000, 4F300000)
+ *         +04  write: 2, then 1 (0x6538); read: bit 2 is polled before
+ *              every data word (0x6724) [HYP] transmitter idle
+ *         +08  write: one word to the display; the bootstrap sends
+ *              command bytes through 0x6D44 and parameters/pixels as
+ *              words. The command values (15, 75, 5C, BC, C6 ...) are
+ *              those of an Epson S1D15G-class controller [HYP]
+ *              Words are counted and dropped: the display itself is not
+ *              modelled yet, and transfers finish at once [CAL].
+ *     +150112 (16 bit)       frame counter [DEV] (a phone, four dumps
+ *                            within 0.5 s): +112 counts down from +114
+ *                            to 0 and starts again; +116 counts up by one
+ *                            each time. +114 read 0x9F and +116 rose
+ *                            about 202 times a second, so the counter
+ *                            runs at about 32 kHz: [HYP] the 32768 Hz
+ *                            sleep clock. The kernel (flash 0xC19FC)
+ *                            reads +114 and +112 to calibrate its delay
+ *                            loop. +114 is not written by the ARM before
+ *                            that read, so it starts at the phone's 0x9F
+ *                            [HYP] (the DSP side may set it).
+ *         +118 written by the kernel (flash 0xAE168) with the previous
+ *              value plus a period; the phone read 0x9076 while +116 rose
+ *              from 0x8EFE to 0x8F50, so it is a compare value for +116,
+ *              the time of the next sleep-clock event [DEV][HYP]. ENOS's
+ *              Os_upp.c binds interrupt 17, then acknowledges and enables
+ *              bit 8 of interrupt group 2 (flash 0xADD30); its handler
+ *              (0xAE270) reads +118 - +116 and acknowledges bit 8. So
+ *              [HYP] +116 reaching +118 sets group 2 bit 8, and group 2
+ *              is wired to INTC source 17. Group 2 bit 7 is enabled at
+ *              the same time; its handler (0xAE1F4) runs ENOS's timers and
+ *              reprograms +118, so [HYP] it is raised each time +116
+ *              counts: the per-frame tick (about 205 Hz).
+ *     +150002 (16 bit)       clock mode [ROM]: bits 3-6 hold ENOS's
+ *                            "system type" (flash 0xC1698 sets bit 6 for
+ *                            types 1 and 5, 5 for 2, 4 for 3 and 6, 3 for
+ *                            4 with a read-modify-write that clears the
+ *                            others; 0xC1604 reads them back and
+ *                            hw_mbus_bitrate_set() asserts when none is
+ *                            set). Symbian sets type 1 at 283M cycles; the
+ *                            ENOS hardware init (0xC138C) later writes a
+ *                            plain 2 after switching the clock. With a
+ *                            plain register that write loses the type and
+ *                            the MBUS start-up asserts, which a phone does
+ *                            not do. Modelled [HYP]: a write that sets none
+ *                            of bits 3-6 leaves them as they are. A phone
+ *                            reads 0x000A [DEV], which a later set to type
+ *                            4 over 0x0042 would also give.
+ *     +150030/+150032 (16 bit) set / clear of one latch [ROM]: ENOS
+ *                            (flash 0x2178EC) writes bit 7 to one or the
+ *                            other by its argument and always bit 9 to
+ *                            +32; the 0x150800 block's start-up (flash
+ *                            0x21777C) writes bit 9 to +30 first. Read
+ *                            back as the latch from both [HYP]. Looks like
+ *                            enables or resets for the 0x150800 block.
+ *     +150500..+15057F       FBUS, the serial service port on the
+ *                            system connector [ROM: ENOS Hw_fbus.c,
+ *                            flash 0x1BB5E4 and 0x1BDC00-0x1BE200, sets it
+ *                            to 115200 bit/s]. Nothing is attached, so it
+ *                            is modelled as storage, except:
+ *         +04  read: line status. The driver's sleep path waits for
+ *              bits 7-8 (and checks bits 6-8) to be set, its error path
+ *              reads bits 4, 5, 7 and 8. Reads 0x1C0 [HYP: transmitter
+ *              empty and the line idle]; writes are kept apart.
+ *     second-level interrupt groups (16 bit) [ROM]: ENOS's two interrupt
+ *     tables (flash 0x312AD4 and 0x2CDDF8, 20-byte entries: pending,
+ *     disable, enable, bit, width) give seven groups, each laid out like
+ *     an INTC bank:
+ *         group 0: pending +1500B8, disable +150008, enable +15000A
+ *         group 1: pending +1500BA, disable +15000C, enable +15000E
+ *         group 2: pending +150100, disable +150010, enable +150012
+ *         group 3: pending +150102, disable +150014, enable +150016
+ *         group 4: pending +150104, disable +150018, enable +15001A
+ *         group 5: pending +150106, disable +15001C, enable +15001E
+ *         group 6: pending +150108, disable +150020, enable +150022
+ *     (ENOS numbers groups 2-6 as interrupts 0x400-0x442; the second
+ *     table goes on with IRQ bank 0 as +120110, +12010C, +120108, which
+ *     matches how that bank is modelled.) ENOS acknowledges by writing the
+ *     bit to pending (flash 0xC08BC), enables through "enable" (0xC0924),
+ *     disables through "disable" (0xC098C). Pending is write-1-to-clear;
+ *     disable and enable read the enable mask [HYP]. A phone reads
+ *     pending as 0x0220, 0x0001, 0x0002, 0x2011, 0x0400 for groups 2-6
+ *     [DEV]. Which INTC source each group drives is not known; no device
+ *     raises a group source yet.
+ *     +150200 (16 bit)       GENIO ports A (pins 0-15) and B (16-31) [ROM]
+ *                            from ENOS's pin table (Hw_io.c, flash
+ *                            0x2E6610: set, clear, input, direction,
+ *                            config and mask for every pin):
+ *         +02/+06  A/B set: writing ORs into the output latch; reads
+ *                  the latch [DEV] (phone: 0x1018 / 0x0007)
+ *         +04/+08  A/B clear: writing clears latch bits; reads the
+ *                  latch inverted [DEV] (phone: 0xEFE7 / 0xFFF8)
+ *         +0A/+0C  A/B input levels. Read on a phone at run time
+ *                  [DEV]: 0x3C56 / 0x119F; the rocker lines (GENIO 1, 2,
+ *                  10, 11, 13) and the music key (GENIO 28) read 1, so
+ *                  the keys are active low. The emulator returns these
+ *                  idle levels [CAL]; which pins follow the latch is
+ *                  not known yet.
+ *         +0E/+10  A/B direction, +12/+14 A/B configuration: storage
+ *                  (phone: 0xD371 / 0xEE37, 0xD3F1 / 0xEFFF)
+ *         +00      written by the MBUS and self-test code below: storage
+ *     +15021C..+150239       MBUS, Nokia's one-wire accessory bus [ROM:
+ *                            ENOS Hw_mbus.c, flash 0x1B9C80-0x1BA020; its
+ *                            interrupt is bit 5 of interrupt group 2]
+ *         +1C      control: bit 9 drives the line. Bit 15 starts a
+ *                  reset or bit-rate load: hw_mbus_bitrate_set() writes it
+ *                  after +46 and waits for it to read 0 (flash 0x1B9FEA).
+ *                  It completes at once here [HYP: its duration is not
+ *                  known]; a phone reads it as 0.
+ *         +1E      line: bit 7 is the level driven, bit 6 the level
+ *                  sensed. ENOS self-tests the loop (flash 0x2A6624): it
+ *                  drives bit 7 high, then low, and expects bit 6 to
+ *                  follow, else it reports 2. A phone reads +1C 0x100F,
+ *                  +1E 0x0050 [DEV]: not driven, bit 6 = 1. Modelled as a
+ *                  pulled-up wire with nothing attached [HYP]: bit 6 reads
+ *                  bit 7 while +1C bit 9 is set, else 1.
+ *         +20, +22, +38  configuration and data (+20 gets bits 1-2 set,
+ *                  +22 and +38 are read-modify-written): storage
+ *     +150420 (16 bit)       serial bus to the companion chips   [ROM]
+ *                            (bootstrap 0x360C, 0x3694; kernel 0x50382D08):
+ *         +20  frame length in bits - 1 (15 for 16-bit registers, 7 for
+ *              8-bit ones; the bootstrap sets bit 7 for one write)
+ *         +22  register address: bits 0-7 and 9; bit 8 set for a read.
+ *              A read starts when this is written; bit 10 reads 1 when
+ *              the transfer has finished
+ *         +24  data bits 16-31, for frames longer than 16 bits
+ *         +26  data bits 0-15; for a write, writing it starts the
+ *              transfer (both the bootstrap and the kernel write the
+ *              address first and the data after)
+ *              [HYP] Nokia's CBUS to the UEM power and audio chip. The
+ *              chips are not modelled: each register keeps what was last
+ *              written (the kernel checks that with 0xAAAA in register
+ *              0x36), others read 0, and transfers finish at once [CAL].
+ *     +120A00 + 0x20*n       timer n (0..5)                     [ROM]
+ *         +04  mode (the kernel writes it 6 times, reading it
+ *              back in between, before relying on it)
+ *         +08  served: software's own flag (the bootstrap's interrupt
+ *              handler sets it, its wait loop at 0x3268 polls it)
+ *         +0C  prescaler (0 in all six on a running phone)
+ *         +10  counter, counting down
+ *         +18  reload
+ *              [DEV] on a running phone (ngpeek, three dumps 0.2-0.4 s
+ *              apart): timer 0 in mode 2 counts down at about 0.8 MHz
+ *              and reloads 0x632EA (406250: 0.5 s at 812.5 kHz, 13 MHz
+ *              / 16); timer 5 in mode 1 counts down through 0xFFFDxxxx
+ *              at about 32 kHz. So [HYP] mode 1: free-running at
+ *              32768 Hz, wrapping; mode 2: 812.5 kHz,
+ *              on reaching 0 raises interrupt source n (bank 0 bit n:
+ *              the bootstrap enables bit 0 for timer 0) and reloads.
+ *              Writing a counter of 0 leaves it idle.
+ *              [ROM] Symbian's tick timer is timer 1 in mode 1 (kernel
+ *              flash 0x322A64-0x322B70): it writes the ticks to the next
+ *              event to the counter (at least 256; 0x7FFFFFFF when
+ *              idle), reads the counter to see how far it got, and its
+ *              interrupt handler acknowledges through +08 and runs the
+ *              timer queue. So [HYP] mode 1 raises interrupt source n
+ *              when the counter passes below 0, and keeps counting.
+ *     +120C00                general-purpose pins [ROM] (kernel driver at
+ *                            0x503F3200 bit-bangs a serial link on them):
+ *         +04  read: pin levels (it samples bit 0 for the answer)
+ *         +0C  write: set output bits (1 = set)
+ *         +10  write: clear output bits (1 = clear)
+ *         +14  read-modify-write: bit 18 set before use [HYP] output
+ *              enable (direction)
+ *         +18  read-modify-write by the kernel (flash 0xA5704, mask
+ *              077472F4) [HYP] pin function or pull set-up; stored
+ *              [HYP] an output pin reads back its own level; inputs read
+ *              gpio_in, 0 until the chip on the other end is modelled.
+ *     +14B000 (16 bit)       read: 0082 on a phone [DEV]; the kernel
+ *                            (flash 0xBF3E4) compares it with 107F to
+ *                            pick a hardware variant: [HYP] a chip
+ *                            revision, read-only. (+14B002/+14B004 are
+ *                            written by the DSP loader, stored.)
+ *     +148000, +14A000       two more DPLLs [ROM]: one kernel driver
+ *                            (flash 0x1B7E90) accepts exactly these
+ *                            three bases and writes 2000 (bit 13
+ *                            only: [HYP] TI "IOB", PLL off) to +148000.
+ *                            Same model; they do not set the CPU clock
+ *                            (what they clock is unknown, [HYP] DSP and
+ *                            peripherals).
+ *     +149000                DPLL control. [ROM] the bootstrap
+ *                            writes 2210 and waits for bit 0.
+ *                            [HYP] the TI DPLL layout this value
+ *                            fits: bit 0 lock, bit 4 enable,
+ *                            bits 5-6 divider - 1, bits 7-11
+ *                            multiplier; 2210 = 26 MHz x 4 =
+ *                            104 MHz, the CPU's top speed (service
+ *                            manual). Locks at once [CAL].
+ *     +150004 (16 bit)       bootstrap writes 0x80; role unknown [ROM]
+ *
+ * Chip id (serial bus register 0x80, read as command 0x180) [ROM]: the
+ * kernel (0x50383038) needs bits 8-15 to read 0x04, else it faults.
+ * [HYP] 0x0400 until a phone's value is read.
+ *
+ * UEM ADC (serial bus) [ROM]: the bootstrap (0x3138) writes 0x6800 to
+ * register 0x239, waits, and reads a 10-bit result from 0x3A: the
+ * battery's BSI resistor. Above 0x3DD (no battery) it stops; 5-93 is a
+ * factory test jig, which skips the start-up timer wait (0x3268). The
+ * Symbian kernel makes the same measurement (0x503831E0) and turns it
+ * into the start-up reason ENOS reads: 5-49 LOCAL mode (factory), 50-93
+ * TEST mode, 380-590 a Nokia battery, anything else "other". A phone in
+ * LOCAL mode never starts its user interface. [HYP] 0x1E0, inside the
+ * battery band, for every channel until the ADC channels are modelled. */
+#include "asic.h"
+
+#include <string.h>
+
+#include "log.h"
+
+/* [CAL] Wait states of the ASIC register bus, in CPU cycles. */
+#define ASIC_COST_N 4
+#define ASIC_COST_S 4
+
+/* [CAL] On-chip RAM access cost. */
+#define ISRAM_COST 1
+
+#define INTC_IRQ   0x120100u
+#define INTC_FIQ   0x1201C0u
+#define INTC_STEP  0x40u
+#define TIMER_BASE 0x120A00u
+#define TIMER_STEP 0x20u
+#define DPLL_BASE  0x148000u   /* three DPLLs, 0x1000 apart */
+#define DPLL_CPU   1           /* the one at 0x149000 */
+#define GPIO       0x120C00u
+#define LCD_IF     0x121200u
+/* MMC host controller and card, see mmc.h. */
+#define MMC        0x120600u
+#define LCD_IDLE   0x4u
+#define CHIP_REV   0x14B000u
+#define CHIP_REV_VALUE 0x0082u
+#define FRAME      0x150112u
+#define GENIO      0x150200u
+static const u32 grp_pending[NG_IRQ_GROUPS] = {
+    0x1500B8u, 0x1500BAu, 0x150100u, 0x150102u, 0x150104u, 0x150106u, 0x150108u };
+static const u32 grp_disable[NG_IRQ_GROUPS] = {
+    0x150008u, 0x15000Cu, 0x150010u, 0x150014u, 0x150018u, 0x15001Cu, 0x150020u };
+static const u32 grp_enable[NG_IRQ_GROUPS]  = {
+    0x15000Au, 0x15000Eu, 0x150012u, 0x150016u, 0x15001Au, 0x15001Eu, 0x150022u };
+#define SETCLR     0x150030u
+#define CLKMODE    0x150002u
+#define CLKMODE_TYPE 0x0078u         /* bits 3-6, the system type */
+#define FBUS       0x150500u
+#define FRAME_CMP_BIT 0x0100u        /* group 2, see the frame counter */
+#define FRAME_TICK_BIT 0x0080u
+#define FBUS_STATUS_IDLE 0x01C0u     /* [HYP] see the FBUS notes above */
+#define FRAME_RELOAD_RESET 0x9Fu
+#define SBUS       0x150420u
+#define SBUS_READ  0x0100u
+#define SBUS_DONE  0x0400u
+
+/* [ROM] UEM register 0x3F: when the bootstrap's power-on timer expires
+ * (flash 0x3090) it goes on only if bit 1 is set; otherwise, unless a
+ * charger or alarm started the phone (UEM 0x35 bits 3-4, 0x2ECC), it
+ * switches the phone off (0x2F60). [HYP] bit 1 is the power key, held
+ * down for the first 1.5 s after power-on: the press that switched the
+ * phone on. */
+#define UEM_STATUS     0x3Fu
+#define UEM_POWER_KEY  0x0002u
+#define POWER_KEY_HOLD (3u * 32768u / 2u)
+
+/* UEM ADC [ROM]: software writes the channel to bits 11-15 of register
+ * 0x39 (or 0x139: the bootstrap and the Symbian kernel use that one) and
+ * reads the 10-bit result from 0x3A. Channels seen: 13 the battery's BSI
+ * resistor (bootstrap 0x3138, kernel 0x503831E0), 25 read eight times in
+ * a row by ENOS's battery check, 3, 5, 12 and 23 by the kernel at start-up.
+ * [HYP] values of a phone on a charged Nokia battery, no charger: */
+#define UEM_ADC_CTRL   0x39u
+#define ADC_CH_BSI     13u
+#define ADC_CH_VBAT    25u
+
+static u32 uem_adc(const NgAsic *a)
+{
+    switch ((unsigned)(a->adc_sel >> 11)) {
+    case ADC_CH_BSI:  return NG_UEM_ADC_BATTERY;
+    case ADC_CH_VBAT: return 0x28A;    /* 3.9 V: ENOS reads 6.0 mV a step [ROM] */
+    default:          return 0;
+    }
+}
+
+/* UEM loop-backs for ENOS's power-on self-tests [ROM: St_func.c, flash
+ * 0x2A6380-0x2A6900; the pins come from the Hw_io.c pin table]. With a
+ * loop bit set in a UEM register, a GENIO output comes back on a GENIO
+ * input; the tests drive 1 and 0 and fail on any other reading. UEM
+ * addresses as the CBUS driver sends them (its field 0x24 goes to 0x1B):
+ *   AUX_DA   A0 -> A1  UEM 0x0A bit 3
+ *   EAR_DATA A2 -> A3  UEM 0x1B bit 10
+ *   TX_IQ_DP and SIM_CLK  B0 -> B1  UEM 0x0C bit 5, only while
+ *            B2 is high: the SIM clock test also checks that the loop
+ *            opens with B2 low.
+ * What the lines read with a loop open is the idle level [DEV]. */
+#define UEM_REG(n) (0x20u + (n))
+
+static u16 loop_bit(u16 in, unsigned to, unsigned from, u16 latch)
+{
+    return (u16)((in & ~(1u << to)) | (((latch >> from) & 1u) << to));
+}
+
+static u16 genio_input(const NgAsic *a, int port)
+{
+    u16 in = a->genio_in[port], latch = a->genio_latch[port];
+    if (port == 0) {
+        if (a->sbus_regs[UEM_REG(0x0A)] & 0x0008u) in = loop_bit(in, 1, 0, latch);
+        if (a->sbus_regs[UEM_REG(0x1B)] & 0x0400u) in = loop_bit(in, 3, 2, latch);
+    } else if ((a->sbus_regs[UEM_REG(0x0C)] & 0x0020u) && (latch & 0x4u)) {
+        in = loop_bit(in, 1, 0, latch);
+    }
+    return in;
+}
+
+static u32 sbus_index(u16 cmd)
+{
+    return (cmd & 0xFFu) | ((cmd >> 1) & 0x100u);
+}
+
+static u32 sbus_mask(const NgAsic *a)
+{
+    u32 bits = (a->sbus_len & 31u) + 1;
+    return bits >= 32 ? ~0u : (1u << bits) - 1;
+}
+
+static void sbus_command(NgAsic *a, u16 cmd)
+{
+    if (cmd & SBUS_READ) {
+        u32 v = a->sbus_regs[sbus_index(cmd)];
+        if (sbus_index(cmd) == UEM_STATUS && a->clock32k < POWER_KEY_HOLD) v |= UEM_POWER_KEY;
+        if (sbus_index(cmd) == NG_UEM_ADC_RESULT) v = uem_adc(a);
+        v &= sbus_mask(a);
+        a->sbus_data = (u16)v;
+        a->sbus_data_hi = (u16)(v >> 16);
+        a->sbus_cmd = (u16)(cmd | SBUS_DONE);
+    } else {
+        a->sbus_cmd = (u16)(cmd & ~SBUS_DONE);    /* waits for its data */
+    }
+}
+
+static void sim_uem(NgAsic *a, u32 v);
+
+static void sbus_write_data(NgAsic *a, u16 lo)
+{
+    a->sbus_data = lo;
+    if (a->sbus_cmd & (SBUS_READ | SBUS_DONE)) return;
+    a->sbus_regs[sbus_index(a->sbus_cmd)] = (((u32)a->sbus_data_hi << 16) | lo) & sbus_mask(a);
+    if ((sbus_index(a->sbus_cmd) & 0xFFu) == UEM_ADC_CTRL) a->adc_sel = (u16)a->sbus_regs[sbus_index(a->sbus_cmd)];
+    if (sbus_index(a->sbus_cmd) == 0x28u) sim_uem(a, a->sbus_regs[0x28]);
+    a->sbus_cmd |= SBUS_DONE;
+}
+#define SYSCLK_HZ  26000000u
+#define TIMER_SLOW_HZ 32768u      /* [HYP] mode 1 */
+#define TIMER_FAST_HZ SYSCLK_HZ   /* mode 2, see timer_hz() */
+
+/* Registers the ROM only writes or read-modify-writes, so far: modelled as
+ * storage that reads back what was written (reset value 0 [HYP]) until
+ * their role is known. Each entry says where the ROM uses it. */
+typedef struct {
+    u32 off;            /* from the start of the peripheral window */
+    int size;           /* access width in bytes */
+    const char *use;
+} PlainReg;
+
+static const PlainReg plain_regs[] = {
+    { 0x14F008, 2, "[ROM] bootstrap 0x617C sets bit 1 (read-modify-write, IRQs off)" },
+    { 0x14F010, 2, "[ROM] bootstrap 0x61F0 sets bits 4 and 6 (read-modify-write, IRQs off)" },
+    { 0x150034, 2, "[ROM] bootstrap 0x3A98 writes 0x20, then 4" },
+    { 0x150000, 2, "[ROM] bootstrap 0x2EA0 tests bits 1-3; when any is set it runs the SDRAM pattern test (0x60BC) [HYP] reset causes other than power-on, so 0 after power-on" },
+    { 0x15021A, 2, "[ROM] kernel 0x50382E64 read-modify-write (mask 0xFFF9, value 6)" },
+    { 0x150216, 2, "[ROM] kernel 0x50382E74 sets bits 4-5 (read-modify-write)" },
+    { 0x14F00A, 2, "[ROM] kernel 0x503F3278 and 0x503F3288 set bits 10-11 and 0-3 (read-modify-write)" },
+    { 0x14F000, 2, "[ROM] kernel, called from 50348C28: configuration (read-modify-write or write)" },
+    { 0x14F006, 2, "[ROM] kernel, called from 50348C64: configuration (read-modify-write or write)" },
+    { 0x14F004, 2, "[ROM] kernel, called from 50348C84: configuration (read-modify-write or write)" },
+    { 0x120074, 4, "[ROM] kernel, called from 5032272C: configuration (read-modify-write or write)" },
+    { 0x150024, 2, "[ROM] kernel, called from 50322738: configuration (read-modify-write or write)" },
+    { 0x150028, 2, "[ROM] kernel, called from 50322744: configuration (read-modify-write or write)" },
+    { 0x120044, 4, "[ROM] kernel, called from 503227AC: configuration (read-modify-write or write)" },
+    { 0x14D000, 2, "[ROM] kernel, called from 50324334: configuration (write, or read-modify-write)" },
+    { 0x14D002, 2, "[ROM] kernel, called from 50324340: configuration (write, or read-modify-write)" },
+    { 0x14D004, 2, "[ROM] kernel, called from 5032434C: configuration (write, or read-modify-write)" },
+    { 0x14D008, 2, "[ROM] kernel, called from 50324358: configuration (write, or read-modify-write)" },
+    { 0x14D00E, 2, "[ROM] kernel, called from 50324360: configuration (write, or read-modify-write)" },
+    { 0x14D010, 2, "[ROM] kernel, called from 50324368: configuration (write, or read-modify-write)" },
+    { 0x14F012, 2, "[ROM] kernel, called from 514A5718: configuration (write, or read-modify-write)" },
+    { 0x14F018, 2, "[ROM] kernel, called from 514A5728: configuration (write, or read-modify-write)" },
+    { 0x14F00E, 2, "[ROM] flash driver 0x5167FA8C clears bits 12-13 (read-modify-write, IRQs off); a phone reads 0 [DEV]" },
+    { 0x15004A, 2, "[ROM] FBUS code (flash 0x1BDEEA) reads it; 0x1BB6A0 writes 0x10" },
+    { 0x15004C, 2, "[ROM] FBUS code (flash 0x1BB5CC) writes 0x10" },
+    { 0x150046, 2, "[ROM] MBUS bit-rate divisor: hw_mbus_bitrate_set() (flash 0x1B9F20) writes a divisor chosen by the system type (0xA8 for type 1)" },
+    { 0x15011A, 2, "[ROM] MBUS code (flash 0x1BA028) writes 0x62, 0x2E or another value by its argument; a phone reads 0x0062 [DEV]" },
+    { 0x15002C, 2, "[ROM] SIM driver (flash 0x217A08) writes its argument (8), halved for some clock settings [HYP] the SIM clock divider" },
+    { 0x150006, 2, "[ROM] ENOS (flash 0xC1104) writes 0x28 when bit 0 of its argument is set; its power-down path (0xC10B4) writes 0xFF" },
+    { 0x150400, 2, "[ROM] port D data (pins 0x22-0x27 set, clear and input: bit n data, bit n+8 [HYP] write enable); from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
+    { 0x150402, 2, "[ROM] port D direction; from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
+    { 0x150404, 2, "[ROM] port D: ENOS pin table's sixth field; from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
+    { 0x15040A, 2, "[ROM] port D configuration (Symbian kernel writes 0x1F); from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
+    { 0x15040C, 2, "[ROM] port E data (pins 0x28-0x2D, as port D); from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
+    { 0x15040E, 2, "[ROM] port E direction; from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
+    { 0x150410, 2, "[ROM] port E: sixth field; from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
+    { 0x150416, 2, "[ROM] port E configuration; from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
+    { 0x150406, 2, "[ROM] between the port D/E registers of ENOS's pin table; storage [HYP]" },
+    { 0x150408, 2, "[ROM] between the port D/E registers of ENOS's pin table; storage [HYP]" },
+    { 0x150412, 2, "[ROM] between the port D/E registers of ENOS's pin table; storage [HYP]" },
+    { 0x150414, 2, "[ROM] between the port D/E registers of ENOS's pin table; storage [HYP]" },
+    { 0x150218, 2, "[ROM] Symbian driver at kernel flash 0x41A1F4 (with +216 and ports D/E: the keypad? [HYP]) read-modify-writes it; a phone reads 0x1360 [DEV]" },
+    { 0x150418, 2, "[ROM] the same Symbian driver writes 0 (kernel flash 0x41A2AC)" },
+    { 0x14F01A, 2, "[ROM] ENOS Hw_st.c (flash 0x2A6DC4): on/off switches 0-11 of its 15 \"ST connections\" (table at flash 0x30CD30); a phone reads 0 [DEV]" },
+    { 0x14F01C, 2, "[ROM] ENOS Hw_st.c: ST connections 12-14 in bits 0-2; a phone reads 0 [DEV]" },
+    { 0x150114, 2, "[ROM] kernel, called from 514C1A0D: configuration (write, or read-modify-write)" },
+    { 0x150112, 2, "[ROM] kernel, called from 514C1A0D: configuration (write, or read-modify-write)" },
+    { 0x142002, 2, "[ROM] kernel or driver (pc 514C1C36, lr 514A6AD0): configuration (write, or read-modify-write)" },
+    { 0x142006, 2, "[ROM] kernel or driver (pc 514C1C3E, lr 514A6AD0): configuration (write, or read-modify-write)" },
+    { 0x142008, 2, "[ROM] kernel or driver (pc 514C1C40, lr 514A6AD0): configuration (write, or read-modify-write)" },
+    { 0x14200A, 2, "[ROM] kernel or driver (pc 514C1C42, lr 514A6AD0): configuration (write, or read-modify-write)" },
+    { 0x14200C, 2, "[ROM] kernel or driver (pc 514C1C44, lr 514A6AD0): configuration (write, or read-modify-write)" },
+    { 0x14B002, 2, "[ROM] kernel or driver (pc 514C1C4A, lr 514A6AD0): configuration (write, or read-modify-write)" },
+    { 0x14B004, 2, "[ROM] kernel or driver (pc 514C1C4E, lr 514A6AD0): configuration (write, or read-modify-write)" },
+};
+#define PLAIN_COUNT ((int)(sizeof plain_regs / sizeof plain_regs[0]))
+/* C99 compile-time check: the table must fit NgAsic.plain. */
+typedef char plain_regs_fit[PLAIN_COUNT <= NG_PLAIN_REGS ? 1 : -1];
+
+static int plain_find(u32 off, int size)
+{
+    int i;
+    for (i = 0; i < PLAIN_COUNT; i++)
+        if (plain_regs[i].off == off && plain_regs[i].size == size) return i;
+    return -1;
+}
+
+static int dpll_index(u32 off)
+{
+    if (off < DPLL_BASE || off >= DPLL_BASE + NG_DPLLS * 0x1000u || (off & 0xFFFu)) return -1;
+    return (int)((off - DPLL_BASE) >> 12);
+}
+
+static void dpll_write(NgAsic *a, int n, u32 v)
+{
+    u32 mult = (v >> 7) & 0x1F, div = ((v >> 5) & 3) + 1, hz = SYSCLK_HZ;
+    v &= 0xFFFFu;
+    if ((v & 0x10) && mult >= 2) {
+        a->dpll[n] = v | 1;                             /* locked */
+        hz = (u32)((u64)SYSCLK_HZ * mult / div);
+    } else {
+        a->dpll[n] = v & ~1u;                           /* bypass */
+    }
+    if (n == DPLL_CPU) a->cpu_hz = hz;
+}
+
+static void clk_request(NgAsic *a, u32 v)
+{
+    a->clk_ctrl = v;
+    if ((v & 0x3) == 0x3) a->clk_ack |= 1u << 27;
+    if ((v & 0xC) == 0xC) a->clk_ack |= 1u << 26;
+    if (v & 0x20) a->clk_ack |= 1u << 25;
+}
+
+static void update_lines(NgAsic *a)
+{
+    int b, irq = 0, fiq = 0;
+    for (b = 0; b < NG_INTC_BANKS; b++) {
+        if ((a->source[b] | a->level[b]) & a->irq_enable[b]) irq = 1;
+        if ((a->source[b] | a->level[b]) & a->fiq_enable[b]) fiq = 1;
+    }
+    a->cpu->irq_line = irq;
+    a->cpu->fiq_line = fiq;
+}
+
+/* Reads of +14: the lowest pending source among `enable`, plus 1; 0 if
+ * none. A latched source (a timer) is acknowledged by the read; a source
+ * held by an interrupt group stays until the group's handler clears it,
+ * since ENOS's idle loop (flash 0xAF5C8) polls +14 of every bank with
+ * interrupts masked and then expects them to be taken [ROM]. */
+static u32 intc_take(NgAsic *a, int b, u32 enable)
+{
+    u32 p = (a->source[b] | a->level[b]) & enable;
+    int n = 0;
+    if (!p) return 0;
+    while (!(p & (1u << n))) n++;
+    a->source[b] &= ~(1u << n);
+    update_lines(a);
+    return (u32)n + 1;
+}
+
+/* Second-level interrupt groups (see the register map): a group with an
+ * enabled pending bit holds its INTC source. */
+/* [HYP] Groups 0 and 1 drive source 26, which the kernel enables as an FIQ:
+ * ENOS binds its group 0/1 interrupts (ids 0x07-0x16, dispatcher at flash
+ * 0xC0A6C) to one kernel interrupt object, and each such binding (308.2M
+ * cycles; the SIM's, id 8, at 337.4M) comes with an FIQ enable of source 26
+ * and nothing else. Groups 2-6 (dispatcher 0xC06D8) go to source 25. */
+static const int grp_source[NG_IRQ_GROUPS] = { 26, 26, 25, 25, 25, 25, 25 };
+
+/* [ROM] Group 2 bits 13 and 14 are ENOS's software interrupts (ids 12
+ * and 13, bound at flash 0xA5470): to run its deferred calls ENOS only
+ * sets the enable bit (0xA5594, 0xA56A0), and the handler clears the
+ * enable bit once its queue is empty (0xA5450); nothing writes their
+ * pending bits. [HYP] So they read as always pending. Bit 12 (id 0x403)
+ * works the same way [ROM]: 0x514A2724 queues a call and enables it, its
+ * handler 0x514A2608 runs the queue and disables it again. The Symbian
+ * helper driver's requests to ENOS (EStart's start-up query) go through
+ * that queue, so without it the boot stops in EStart. */
+static const u16 grp_soft[NG_IRQ_GROUPS] = { 0, 0, 0x7000u, 0, 0, 0, 0 };
+
+/* A group holds its source while it has an enabled pending bit [HYP]. */
+static void grp_update(NgAsic *a, int g)
+{
+    int id = grp_source[g], h, on = 0;
+    u32 bit;
+    if (id < 0) return;
+    for (h = 0; h < NG_IRQ_GROUPS; h++)
+        if (grp_source[h] == id && ((a->grp_pend[h] | grp_soft[h]) & a->grp_en[h])) on = 1;
+    bit = 1u << (id & 31);
+    if (on) a->level[id >> 5] |= bit;
+    else a->level[id >> 5] &= ~bit;
+    update_lines(a);
+}
+
+static void grp_raise(NgAsic *a, int g, u16 bits)
+{
+    a->grp_pend[g] |= bits;
+    grp_update(a, g);
+}
+
+/* The MMC controller's interrupt lines (bank 0 sources 21-24) are levels. */
+static void mmc_lines(NgAsic *a)
+{
+    int id;
+    for (id = NG_MMC_SRC_DATA_IDLE; id <= NG_MMC_SRC_CMD_RDY; id++) {
+        u32 bit = 1u << (id & 31);
+        if (ng_mmc_line(&a->mmc, id)) a->level[id >> 5] |= bit;
+        else a->level[id >> 5] &= ~bit;
+    }
+    update_lines(a);
+}
+
+void ng_asic_set_source(NgAsic *a, int id, int level)
+{
+    u32 bit;
+    if (id < 0 || id >= NG_INTC_BANKS * 32) return;
+    bit = 1u << (id & 31);
+    if (level) a->source[id >> 5] |= bit;
+    else a->source[id >> 5] &= ~bit;
+    update_lines(a);
+}
+
+/* --- DSP stand-in ------------------------------------------------------
+ *
+ * The DSP is not emulated yet. ENOS talks to it through two rings of
+ * 16-bit words in the MDI shared memory [ROM] (Hw_mdi.c, descriptor at
+ * flash 0x2E76FC; Mdi_t.c reads and writes them):
+ *
+ *   MCU to DSP  ring +000, 250 words; MCU write index +3E8, DSP read +3EA
+ *   DSP to MCU  ring +1F4, 250 words; DSP write index +3EC, MCU read +3EE
+ *
+ * Each message is a PhoNet frame as a byte stream (media, receiver
+ * device, sender device, resource, 16-bit big-endian length, then the
+ * length's bytes), padded to whole words, two bytes to a word with the
+ * first in the high half (Hw_mdi.c swaps each word's bytes). ENOS signals the DSP with
+ * group 2 bit 9 (interrupt 0x406) and takes the DSP's messages on
+ * group 2 bit 10 (interrupt 0x405) [ROM].
+ *
+ * ENOS's start-up (MTC server, Mtc_srv.c) waits for PhoNet device 0x7C
+ * to be known to the router (Pn_reg_host.c table at 0x800107B0) and
+ * resets the phone when it is not [ROM]. The router learns a device from
+ * any message it sends; device registration (resource 0xD0, message 4)
+ * is the one meant for it [ROM]. The ENOS DSP loader (flash 0xC1C30)
+ * releases the DSP with 500 written to +14B004, after copying its code.
+ *
+ * [HYP] Device 0x7C is the DSP, and its first message is a registration
+ * request, sent DSP_HELLO_DELAY_US after release but not before ENOS has
+ * set up the mailboxes (Hw_mdi.c clears the ring indices at 308M cycles,
+ * after the release at 284M) and enabled their interrupt. Messages ENOS
+ * sends to the DSP are taken and logged, and not answered yet.
+ */
+#define DSP_RELEASE      0x14B004u
+#define DSP_RELEASE_RUN  0x0500u
+#define DSP_HELLO_DELAY_US 5000u
+#define MDI_M2D_RING     0x000u
+#define MDI_D2M_RING     0x1F4u
+#define MDI_RING_WORDS   250u
+#define MDI_M2D_WRITE    0x3E8u
+#define MDI_M2D_READ     0x3EAu
+#define MDI_D2M_WRITE    0x3ECu
+#define MDI_D2M_READ     0x3EEu
+#define MDI_D2M_BIT      0x0400u     /* group 2 bit 10, interrupt 0x405 */
+#define PN_DEV_DSP       0x7Cu
+#define PN_RES_ROUTER    0xD0u
+#define PN_REGISTER_REQ  0x04u
+
+static u16 mdi_get(const NgAsic *a, u32 off)
+{
+    return (u16)(a->mdi[off] | (a->mdi[off + 1] << 8));
+}
+
+static void mdi_put(NgAsic *a, u32 off, u16 v)
+{
+    a->mdi[off] = (u8)v;
+    a->mdi[off + 1] = (u8)(v >> 8);
+}
+
+/* Puts a PhoNet frame (bytes, even count) in the DSP-to-MCU ring and
+ * raises the MCU's interrupt. */
+static void dsp_send(NgAsic *a, const u8 *msg, u32 len)
+{
+    u32 w = mdi_get(a, MDI_D2M_WRITE), i;
+    if (w >= MDI_RING_WORDS) w = 0;
+    for (i = 0; i + 1 < len; i += 2) {
+        mdi_put(a, MDI_D2M_RING + 2 * w, (u16)((msg[i] << 8) | msg[i + 1]));
+        if (++w == MDI_RING_WORDS) w = 0;
+    }
+    mdi_put(a, MDI_D2M_WRITE, (u16)w);
+    grp_raise(a, 2, MDI_D2M_BIT);
+}
+
+/* Takes what ENOS has put in the MCU-to-DSP ring, logging each frame. */
+static void dsp_take(NgAsic *a)
+{
+    u32 w = mdi_get(a, MDI_M2D_WRITE), r = mdi_get(a, MDI_M2D_READ);
+    if (w >= MDI_RING_WORDS || r >= MDI_RING_WORDS) return;
+    while (r != w) {
+        u8 b[64];
+        u32 n = 0, words, len, i;
+        u32 avail = (w + MDI_RING_WORDS - r) % MDI_RING_WORDS;
+        for (i = 0; i < 3 && i < avail; i++) {
+            u16 v = mdi_get(a, MDI_M2D_RING + 2 * ((r + i) % MDI_RING_WORDS));
+            b[n++] = (u8)(v >> 8);
+            b[n++] = (u8)v;
+        }
+        len = n == 6 ? (u32)((b[4] << 8) | b[5]) : 0;
+        words = 3 + (len + 1) / 2;
+        if (words > avail) words = avail;
+        for (i = 3; i < words && n < sizeof b; i++) {
+            u16 v = mdi_get(a, MDI_M2D_RING + 2 * ((r + i) % MDI_RING_WORDS));
+            b[n++] = (u8)(v >> 8);
+            b[n++] = (u8)v;
+        }
+        {
+            char hex[3 * sizeof b + 1];
+            for (i = 0; i < n; i++) {
+                static const char d[] = "0123456789ABCDEF";
+                hex[3 * i] = d[b[i] >> 4];
+                hex[3 * i + 1] = d[b[i] & 15];
+                hex[3 * i + 2] = ' ';
+            }
+            hex[n ? 3 * n - 1 : 0] = 0;
+            ng_log(NG_LOG_INFO, "dsp: from MCU (%u bytes): %s", (unsigned)(len + 6), hex);
+        }
+        a->dsp_m2d_msgs++;
+        r = (r + words) % MDI_RING_WORDS;
+    }
+    mdi_put(a, MDI_M2D_READ, (u16)r);
+}
+
+static void dsp_release(NgAsic *a)
+{
+    a->dsp_hello_at = a->cpu->cycles + (u64)a->cpu_hz / 1000000u * DSP_HELLO_DELAY_US;
+}
+
+static void dsp_advance(NgAsic *a, u64 now)
+{
+    if (a->dsp_hello_at && now >= a->dsp_hello_at && (a->grp_en[2] & MDI_D2M_BIT)) {
+        static const u8 hello[8] = {
+            0x00, 0x00, PN_DEV_DSP, PN_RES_ROUTER, 0x00, 0x02, PN_REGISTER_REQ, 0x00
+        };
+        a->dsp_hello_at = 0;
+        ng_log(NG_LOG_INFO, "dsp: registers as PhoNet device %02X (stand-in)", PN_DEV_DSP);
+        dsp_send(a, hello, sizeof hello);
+    }
+    if (mdi_get(a, MDI_M2D_WRITE) != mdi_get(a, MDI_M2D_READ)) dsp_take(a);
+}
+
+/* --- SIM interface -----------------------------------------------------
+ *
+ * The SIM card's UART at +150800 (16-bit registers) and the card behind it
+ * (simcard.c). ENOS's SIM driver (Hw_sim_intrs.c and Sim_l2.c; code at
+ * flash 0x124E00-0x125900, 0x217740-0x217C20, interrupt handler 0x235B88)
+ * uses it as follows [ROM]:
+ *     +00  status. The handler reads it and writes the value back, until
+ *          group 0 bit 2 drops (0x235BEC), so it is write-1-to-clear and
+ *          the group bit follows it. Bits: 0x23 errors, 0x04 transmit FIFO
+ *          wants more (0x235E14 refills up to 16 bytes), 0x08 transmission
+ *          finished (0x235D28 turns the line round to receive), 0x10 the
+ *          receive count was reached (0x1250A0 reads that many bytes).
+ *     +08  receive count minus one (0x217B48).
+ *     +0C  write: next byte to send (0x217BA0); read: next byte received
+ *          (0x217B90).
+ *     +06  control: written 0x7C, 0xFC, 0x7E, 0x79, 0x0E; the driver then
+ *          waits for bits 0x3A or 0x39 to read 0 (0x12520C, 0x235D76).
+ *     +02, +0A, +0E, +10, +12, +14: written at start-up or compared; kept.
+ *     The interrupt is ENOS interrupt 8: group 0 (+1500B8) bit 2.
+ * The card is powered through the UEM: ENOS writes UEM register 0x28 with
+ * 0x40, 0x42, 0x43 as it starts the card (at 348M cycles), so [HYP] bit 6
+ * is the card's supply, bit 1 its clock and bit 0 its reset line. With all
+ * three set the card answers with its ATR.
+ * [HYP] status bits are raised as above; +06 reads 0; +0E and +10 read 0
+ * (the driver compares them for equality); bytes written while the card
+ * is off are dropped. Timing: a 3.25 MHz card clock (26 MHz / 8, the
+ * divider the driver writes to +15002C) and 372 clocks per bit, 12 bits
+ * (ETUs) per character with the guard time [SPEC: ISO/IEC 7816-3 default
+ * Fi/Di]. */
+#define SIM            0x150800u
+#define SIM_ST_TX_MORE 0x0004u
+#define SIM_ST_TX_DONE 0x0008u
+#define SIM_ST_RX      0x0010u
+#define SIM_GROUP      0
+#define SIM_GROUP_BIT  0x0004u
+#define SIM_CLK_HZ     3250000u
+#define SIM_CHAR_CLKS  (12u * 372u)
+#define UEM_SIM_CTRL   0x28u
+#define UEM_SIM_CMD    0xC0u       /* [HYP] bits 7-6 pick what the rest means */
+#define UEM_SIM_PINS   0x40u       /* [HYP] the card pins: */
+#define UEM_SIM_ON     0x43u       /* [HYP] clock (bit 1), reset released (bit 0) */
+
+static u64 sim_char_cycles(const NgAsic *a)
+{
+    return (u64)a->cpu_hz * SIM_CHAR_CLKS / SIM_CLK_HZ;
+}
+
+static void sim_irq(NgAsic *a)
+{
+    if (a->sim_status) grp_raise(a, SIM_GROUP, SIM_GROUP_BIT);
+    else { a->grp_pend[SIM_GROUP] &= (u16)~SIM_GROUP_BIT; grp_update(a, SIM_GROUP); }
+}
+
+static void sim_schedule(NgAsic *a, u64 from)
+{
+    if (!a->sim_next_at && (a->sim_tx_n || a->sim_out_pos < a->sim_out_n))
+        a->sim_next_at = from + sim_char_cycles(a);
+}
+
+static void sim_rx_check(NgAsic *a)
+{
+    if (a->sim_rx_n && a->sim_rx_n >= a->sim_rx_want) {
+        a->sim_status |= SIM_ST_RX;
+        sim_irq(a);
+    }
+}
+
+static void sim_uem(NgAsic *a, u32 v)
+{
+    int on;
+    if ((v & UEM_SIM_CMD) != UEM_SIM_PINS) return;
+    on = (v & UEM_SIM_ON) == UEM_SIM_ON;
+    if (on == a->sim_on) return;
+    a->sim_on = on;
+    a->sim_tx_n = a->sim_rx_n = a->sim_rx_pos = 0;
+    a->sim_out_n = a->sim_out_pos = 0;
+    a->sim_next_at = a->sim_txdone_at = 0;
+    if (!on) return;
+    a->sim_out_n = ng_simcard_reset(&a->sim, a->sim_out);
+    ng_log(NG_LOG_INFO, "sim: card powered, sends its ATR");
+    sim_schedule(a, a->cpu->cycles);
+}
+
+static void sim_advance(NgAsic *a, u64 now)
+{
+    while (a->sim_next_at && now >= a->sim_next_at) {
+        u64 at = a->sim_next_at;
+        a->sim_next_at = 0;
+        if (a->sim_tx_n) {                          /* a byte to the card */
+            u8 b = a->sim_tx[0];
+            int n;
+            memmove(a->sim_tx, a->sim_tx + 1, (size_t)--a->sim_tx_n);
+            if (a->sim_out_pos == a->sim_out_n) a->sim_out_n = a->sim_out_pos = 0;
+            n = ng_simcard_byte(&a->sim, b, a->sim_out + a->sim_out_n);
+            a->sim_out_n += n;
+            if (!a->sim_tx_n) {
+                a->sim_status |= SIM_ST_TX_MORE;
+                a->sim_txdone_at = at + sim_char_cycles(a);
+                sim_irq(a);
+            }
+        } else if (a->sim_out_pos < a->sim_out_n) { /* a byte from the card */
+            if (a->sim_rx_pos + a->sim_rx_n < (int)sizeof a->sim_rx)
+                a->sim_rx[a->sim_rx_pos + a->sim_rx_n++] = a->sim_out[a->sim_out_pos];
+            a->sim_out_pos++;
+            sim_rx_check(a);
+        }
+        sim_schedule(a, at);
+    }
+    if (a->sim_txdone_at && now >= a->sim_txdone_at) {
+        a->sim_txdone_at = 0;
+        if (!a->sim_tx_n) {
+            a->sim_status |= SIM_ST_TX_DONE;
+            sim_irq(a);
+        }
+    }
+}
+
+static int sim_read(NgAsic *a, u32 r, u32 *v)
+{
+    switch (r) {
+    case 0x00: *v = a->sim_status; return 1;
+    case 0x06: case 0x0E: case 0x10: *v = 0; return 1;
+    case 0x0C:
+        if (a->sim_rx_n) {
+            *v = a->sim_rx[a->sim_rx_pos++];
+            if (!--a->sim_rx_n) a->sim_rx_pos = 0;
+        } else *v = 0;
+        return 1;
+    default:
+        if (r < 2u * NG_SIM_REGS) { *v = a->sim_reg[r >> 1]; return 1; }
+        return 0;
+    }
+}
+
+static int sim_write(NgAsic *a, u32 r, u16 v)
+{
+    if (r >= 2u * NG_SIM_REGS) return 0;
+    a->sim_reg[r >> 1] = v;
+    switch (r) {
+    case 0x00:
+        a->sim_status &= (u16)~v;
+        sim_irq(a);
+        break;
+    case 0x08:
+        a->sim_rx_want = v + 1;
+        sim_rx_check(a);
+        break;
+    case 0x0C:
+        if (!a->sim_on || a->sim_tx_n >= (int)sizeof a->sim_tx) break;
+        a->sim_tx[a->sim_tx_n++] = (u8)v;
+        a->sim_txdone_at = 0;
+        sim_schedule(a, a->cpu->cycles);
+        break;
+    default:
+        break;
+    }
+    return 1;
+}
+
+/* --- timers ----------------------------------------------------------- */
+
+/* Timer rates. [ROM] Symbian's tick is timer 0's interrupt: its handler
+ * (ekern 0x503225B0) acknowledges timer 0 and counts one tick, and the
+ * kernel counts time as ticks * 15625 us (0x50323CC4). A phone runs
+ * timer 0 in mode 2 with reload 406250 [DEV], which is 1/64 s at the
+ * 26 MHz system clock, so mode 2 counts at 26 MHz. Timer 1 (mode 1) is
+ * the kernel's millisecond timer: it is loaded with ms * 26000 (ekern
+ * 0x50322B74, the MMC driver's 60 is a 60 ms wait), so [HYP] it too
+ * counts at 26 MHz. Timer 5 in mode 1 counts at about 32 kHz on a phone
+ * [DEV]; [HYP] the other mode 1 timers do the same. */
+#define TIMER_MS_HZ SYSCLK_HZ
+
+static u32 timer_hz(const NgAsic *a, const NgTimer *t)
+{
+    if (t->mode == 1) return t == &a->timer[1] ? TIMER_MS_HZ : TIMER_SLOW_HZ;
+    if (t->mode == 2) return TIMER_FAST_HZ;
+    return 0;
+}
+
+void ng_asic_advance(NgAsic *a, u64 now)
+{
+    u64 d = now > a->now ? now - a->now : 0;
+    int n;
+    a->now = now;
+    dsp_advance(a, now);
+    sim_advance(a, now);
+    if (a->mmc.done_at && now >= a->mmc.done_at) { ng_mmc_advance(&a->mmc, now); mmc_lines(a); }
+    if (!d) return;
+    {
+        u64 ticks;
+        a->frame_frac += d * TIMER_SLOW_HZ;
+        ticks = a->frame_frac / a->cpu_hz;
+        a->frame_frac %= a->cpu_hz;
+        a->clock32k += ticks;
+        while (ticks) {
+            if (ticks <= a->frame_count) { a->frame_count -= (u16)ticks; break; }
+            ticks -= (u64)a->frame_count + 1;
+            a->frame_count = a->frame_reload;
+            a->frames++;
+            grp_raise(a, 2, (u16)(FRAME_TICK_BIT | (a->frames == a->frame_cmp ? FRAME_CMP_BIT : 0u)));
+        }
+    }
+    for (n = 0; n < NG_TIMERS; n++) {
+        NgTimer *t = &a->timer[n];
+        u32 hz = timer_hz(a, t);
+        u64 ticks;
+        if (!hz || (!t->counter && t->mode == 2)) continue;
+        t->frac += d * hz;
+        ticks = t->frac / a->cpu_hz;
+        t->frac %= a->cpu_hz;
+        if (t->mode == 1) {
+            u32 old = t->counter;
+            t->counter -= (u32)ticks;
+            if ((s32)old >= 0 && ticks > (u64)old) ng_asic_set_source(a, n, 1);
+            continue;
+        }
+        while (ticks && t->counter) {
+            if (ticks < t->counter) { t->counter -= (u32)ticks; break; }
+            ticks -= t->counter;
+            t->counter = t->reload;
+            ng_asic_set_source(a, n, 1);
+        }
+    }
+}
+
+u64 ng_asic_next_event(const NgAsic *a)
+{
+    u64 best = ~(u64)0;
+    int n;
+    for (n = 0; n < NG_TIMERS; n++) {
+        const NgTimer *t = &a->timer[n];
+        u64 need, at;
+        if (t->mode == 1 && (s32)t->counter >= 0) {
+            need = ((u64)t->counter + 1u) * a->cpu_hz;
+            need = need > t->frac ? need - t->frac : 0;
+            at = a->now + (need + timer_hz(a, t) - 1) / timer_hz(a, t);
+            if (at < best) best = at;
+            continue;
+        }
+        if (t->mode != 2 || !t->counter) continue;
+        need = (u64)t->counter * a->cpu_hz;          /* in tick*cpu_hz units */
+        need = need > t->frac ? need - t->frac : 0;
+        at = a->now + (need + timer_hz(a, t) - 1) / timer_hz(a, t);
+        if (at < best) best = at;
+    }
+    {
+        /* The frame counter's next count (the tick, group 2 bit 7) or,
+         * with the tick disabled, its reaching the compare value. */
+        u16 left = (a->grp_en[2] & FRAME_TICK_BIT) ? 1u : (u16)(a->frame_cmp - a->frames);
+        u64 ticks, need, at;
+        ticks = (u64)a->frame_count + 1u + (u64)(u16)(left - 1u) * ((u64)a->frame_reload + 1u);
+        need = ticks * a->cpu_hz;
+        need = need > a->frame_frac ? need - a->frame_frac : 0;
+        at = a->now + (need + TIMER_SLOW_HZ - 1) / TIMER_SLOW_HZ;
+        if (at < best) best = at;
+    }
+    if (a->dsp_hello_at && (a->grp_en[2] & MDI_D2M_BIT) && a->dsp_hello_at < best)
+        best = a->dsp_hello_at > a->now ? a->dsp_hello_at : a->now;
+    if (a->sim_next_at && a->sim_next_at < best) best = a->sim_next_at;
+    if (a->sim_txdone_at && a->sim_txdone_at < best) best = a->sim_txdone_at;
+    if (ng_mmc_next_event(&a->mmc) < best) best = ng_mmc_next_event(&a->mmc);
+    return best;
+}
+
+/* --- memory controller ------------------------------------------------ */
+
+/* [ROM] Besides the chip-select setup at 0x00-0x1C the kernel uses three
+ * more words: it reads 0x40 (0x50324E1C; ekern export 0x50321CE8 keeps
+ * bits 1 and 7-9 of it, a reset-cause style value EStart asks for), reads
+ * 0x44 and clears it with 0 (0x50324E24/0x50324E2C), and writes four
+ * 6-bit fields minus one to 0x50 (0x50324E38). [HYP] All read 0 after
+ * reset: no reset cause flagged, as after a plain power-on. */
+static int memctl_known(u32 off)
+{
+    return off == 0x00 || off == 0x04 || off == 0x08 || (off >= 0x10 && off <= 0x1C) ||
+           off == 0x40 || off == 0x44 || off == 0x50;
+}
+
+static u32 memctl_read(void *ctx, u32 off, int size)
+{
+    NgAsic *a = (NgAsic *)ctx;
+    if (size != 4 || (off & 3) || !memctl_known(off)) {
+        ng_bus_unhandled(a->bus, "memctl", NG_MEMCTL_PA + off, 0, size, 0);
+        return 0;
+    }
+    return a->memctl[off >> 2];
+}
+
+static void memctl_write(void *ctx, u32 off, u32 v, int size)
+{
+    NgAsic *a = (NgAsic *)ctx;
+    if (size != 4 || (off & 3) || !memctl_known(off)) {
+        ng_bus_unhandled(a->bus, "memctl", NG_MEMCTL_PA + off, 1, size, v);
+        return;
+    }
+    /* Wait states will be derived from these once their fields are known. */
+    a->memctl[off >> 2] = v;
+}
+
+/* --- peripheral window ------------------------------------------------ */
+
+/* The register part of the window starts after the on-chip RAM; offsets
+ * below are from the start of the whole window. */
+static u32 periph_read(void *ctx, u32 off, int size)
+{
+    NgAsic *a = (NgAsic *)ctx;
+    int i;
+    off += NG_REGS_PA - NG_PERIPH_PA;
+    if (size == 2 && off >= SIM && off < SIM + 2u * NG_SIM_REGS) {
+        u32 sv;
+        if (sim_read(a, off - SIM, &sv)) return sv;
+    }
+    if (size == 4 && !(off & 3)) {
+        if (off == 0x120014 || off == 0x120018) return a->clock[(off - 0x120014) >> 2];
+        if (off == 0x120004) return a->clk_ctrl;
+        /* [ROM] The kernel writes 2 at start-up (flash 0x3227A0) and its FIQ
+         * dispatcher (0x32299C) reads it first: bits 0-2 set mean an event
+         * of this block, written back to clear it, bit 1 counted as a tick.
+         * [HYP] Write-1-to-clear status with nothing modelled behind it:
+         * reads 0. */
+        if (off == 0x120050) return 0;
+        if (off == 0x120008) return a->clk_08;
+        if (off == 0x120020) return a->clk_ack;
+        if (off == 0x120034) return a->clk_34;
+        if (off == 0x120038) return a->clk_38;
+        if (off == GPIO + 0x04) return (a->gpio_out & a->gpio_dir) | (a->gpio_in & ~a->gpio_dir);
+        if (off == GPIO + 0x14) return a->gpio_dir;
+        if (off == GPIO + 0x18) return a->gpio_cfg;
+        if (off >= MMC && off < MMC + 4u * NG_MMC_REGS) { u32 v = ng_mmc_read(&a->mmc, off - MMC); mmc_lines(a); return v; }
+        if (off == LCD_IF) return a->lcd_cfg;
+        if (off == LCD_IF + 4) return (a->lcd_ctrl & ~LCD_IDLE) | LCD_IDLE;
+        /* [ROM] lcd.ldd reads the panel back after a command written with
+         * cfg 0x0784xxxx or 0x0780xxxx: its stored setting (command 0x66,
+         * 0x50400978, values above 127 mean "none, use 72") and a status byte
+         * (0x504006CC). [HYP] No panel model yet: the bus reads 0xFF, which
+         * gives the driver's own defaults. */
+        if (off == LCD_IF + 8) return 0xFFu;
+        if (off >= INTC_IRQ && off < INTC_IRQ + NG_INTC_BANKS * INTC_STEP && (off & 0x3F) == 0x04)
+            return a->irq_enable[(off - INTC_IRQ) / INTC_STEP];
+        if (off >= INTC_FIQ && off < INTC_FIQ + NG_INTC_BANKS * INTC_STEP && (off & 0x3F) == 0x04)
+            return a->fiq_enable[(off - INTC_FIQ) / INTC_STEP];
+        /* +08/+0C (enable / disable sources): ENOS sets one bit with a
+         * read-modify-write of either (flash 0x27FABC, 0x27FAE4), which
+         * only works if they read as 0 [ROM]; read as 0 [HYP]. */
+        if (off >= INTC_IRQ && off < INTC_IRQ + NG_INTC_BANKS * INTC_STEP &&
+            ((off & 0x3F) == 0x08 || (off & 0x3F) == 0x0C))
+            return 0;
+        if (off >= INTC_FIQ && off < INTC_FIQ + NG_INTC_BANKS * INTC_STEP &&
+            ((off & 0x3F) == 0x08 || (off & 0x3F) == 0x0C))
+            return 0;
+        /* +10: pending status of the bank (asserted and enabled), read
+         * without acknowledging. The kernel's flash driver polls it across
+         * the three banks to see whether any interrupt is waiting. [ROM] */
+        if (off >= INTC_IRQ && off < INTC_IRQ + NG_INTC_BANKS * INTC_STEP && (off & 0x3F) == 0x10) {
+            int b = (int)((off - INTC_IRQ) / INTC_STEP);
+            return (a->source[b] | a->level[b]) & a->irq_enable[b];
+        }
+        if (off >= INTC_FIQ && off < INTC_FIQ + NG_INTC_BANKS * INTC_STEP && (off & 0x3F) == 0x10) {
+            int b = (int)((off - INTC_FIQ) / INTC_STEP);
+            return (a->source[b] | a->level[b]) & a->fiq_enable[b];
+        }
+        if (off >= INTC_IRQ && off < INTC_IRQ + NG_INTC_BANKS * INTC_STEP && (off & 0x3F) == 0x14) {
+            int b = (int)((off - INTC_IRQ) / INTC_STEP);
+            return intc_take(a, b, a->irq_enable[b]);
+        }
+        if (off >= INTC_FIQ && off < INTC_FIQ + NG_INTC_BANKS * INTC_STEP && (off & 0x3F) == 0x14) {
+            int b = (int)((off - INTC_FIQ) / INTC_STEP);
+            return intc_take(a, b, a->fiq_enable[b]);
+        }
+        if (off >= TIMER_BASE && off < TIMER_BASE + NG_TIMERS * TIMER_STEP) {
+            NgTimer *t = &a->timer[(off - TIMER_BASE) / TIMER_STEP];
+            u32 r = (off - TIMER_BASE) % TIMER_STEP;
+            ng_asic_advance(a, a->cpu->cycles);
+            if (r == 0x04) return t->mode;
+            if (r == 0x08) return t->served;
+            if (r == 0x0C) return t->prescaler;
+            if (r == 0x10) return t->counter;
+            if (r == 0x18) return t->reload;
+        }
+    }
+    if (size == 2 && off == 0x150004) return a->reg_150004;
+    if ((size == 2 || size == 4) && (i = dpll_index(off)) >= 0) return a->dpll[i];
+    if (size == 2 && off == CHIP_REV) return CHIP_REV_VALUE;
+    if (size == 2 && off == CLKMODE) return a->clkmode;
+    if (size == 2 && (off == SETCLR || off == SETCLR + 2)) return a->setclr;
+    if (size == 2 && off >= FBUS && off < FBUS + 2u * NG_FBUS_REGS) {
+        if (off == FBUS + 4) return FBUS_STATUS_IDLE;
+        return a->fbus[(off - FBUS) >> 1];
+    }
+    if (size == 2) {
+        int g;
+        for (g = 0; g < NG_IRQ_GROUPS; g++) {
+            if (off == grp_pending[g]) return (u16)(a->grp_pend[g] | grp_soft[g]);
+            if (off == grp_disable[g] || off == grp_enable[g]) return a->grp_en[g];
+        }
+    }
+    if (size == 2 && off == GENIO + 0x00) return a->genio_ctl;
+    if (size == 2 && (off == GENIO + 0x20 || off == GENIO + 0x22 || off == GENIO + 0x38))
+        return a->mbus[off == GENIO + 0x20 ? 0 : off == GENIO + 0x22 ? 1 : 2];
+    if (size == 2 && off == GENIO + 0x1C) return a->genio_drive;
+    if (size == 2 && off == GENIO + 0x1E) {
+        u16 sense = (a->genio_drive & 0x200u) ? (u16)((a->genio_line >> 1) & 0x40u) : 0x40u;
+        return (u16)((a->genio_line & ~0x40u) | sense);
+    }
+    if (size == 2 && off >= GENIO + 0x02 && off <= GENIO + 0x14) {
+        switch (off - GENIO) {
+        case 0x02: return a->genio_latch[0];
+        case 0x06: return a->genio_latch[1];
+        case 0x04: return (u16)~a->genio_latch[0];
+        case 0x08: return (u16)~a->genio_latch[1];
+        case 0x0A: return genio_input(a, 0);
+        case 0x0C: return genio_input(a, 1);
+        case 0x0E: return a->genio_dir[0];
+        case 0x10: return a->genio_dir[1];
+        case 0x12: return a->genio_cfg[0];
+        case 0x14: return a->genio_cfg[1];
+        default: break;
+        }
+    }
+    if (size == 2 && off >= FRAME && off <= FRAME + 6) {
+        ng_asic_advance(a, a->cpu->cycles);
+        if (off == FRAME) return a->frame_count;
+        if (off == FRAME + 2) return a->frame_reload;
+        if (off == FRAME + 4) return a->frames;
+        if (off == FRAME + 6) return a->frame_cmp;
+    }
+    if (size == 2 && off == SBUS + 0x00) return a->sbus_len;
+    if (size == 2 && off == SBUS + 0x02) return a->sbus_cmd;
+    if (size == 2 && off == SBUS + 0x04) return a->sbus_data_hi;
+    if (size == 2 && off == SBUS + 0x06) return a->sbus_data;
+    if (!(off & (u32)(size - 1)) && (i = plain_find(off, size)) >= 0) return a->plain[i];
+    ng_bus_unhandled(a->bus, "asic", NG_PERIPH_PA + off, 0, size, 0);
+    return 0;
+}
+
+/* --- on-chip RAM and ROM (see asic.h) -------------------------------- */
+
+static int sram_offset(u32 off)
+{
+    return (off & 0x4000u) ? (int)(off & (NG_SRAM_SIZE - 1)) : -1;
+}
+
+static u32 onchip_read(void *ctx, u32 off, int size)
+{
+    NgAsic *a = (NgAsic *)ctx;
+    int o = sram_offset(off), i;
+    u32 v = 0;
+    if (o < 0) {
+        ng_bus_unhandled(a->bus, "on-chip ROM (contents unknown)", NG_ISRAM_PA + off, 0, size, 0);
+        return 0xFFFFFFFFu;
+    }
+    for (i = size - 1; i >= 0; i--) v = (v << 8) | a->sram[(o + i) & (NG_SRAM_SIZE - 1)];
+    return v;
+}
+
+static void onchip_write(void *ctx, u32 off, u32 v, int size)
+{
+    NgAsic *a = (NgAsic *)ctx;
+    int o = sram_offset(off), i;
+    if (o < 0) {
+        ng_bus_unhandled(a->bus, "on-chip ROM (contents unknown)", NG_ISRAM_PA + off, 1, size, v);
+        return;
+    }
+    for (i = 0; i < size; i++) a->sram[(o + i) & (NG_SRAM_SIZE - 1)] = (u8)(v >> (8 * i));
+}
+
+/* --- on-chip ROM routines (high-level emulation) -------------------- */
+
+/* The UPP has a 16 KB mask ROM at PA 0x0C000000 that the kernel calls into
+ * at virtual 0x58000CF4-0x58000F38 (a table of 2-byte-spaced Thumb entry
+ * vectors at flash 0x2CD980, indexed by the chip variant byte). Its data
+ * port returns all ones to the CPU, to JTAG and to a service flasher
+ * (every path reads through the ARM core), so the contents cannot be read
+ * off the chip short of decapping the die. See docs/HARDWARE.md.
+ *
+ * Instead the emulator emulates each routine's effect and returns to the
+ * caller. The routines are thin leaf helpers; the kernel's own checks tell
+ * us when an emulation is right (if it is wrong the boot stalls or faults).
+ *
+ * +CF4: the first routine the boot hits. The kernel copies a 0x28-byte
+ * record from flash into a buffer, calls this with (buffer, count, ...),
+ * takes the low byte of the result as a validity flag, then runs its own
+ * additive checksum (0x514BF7F8) over the record's first 0x26 bytes and
+ * compares it with the 16-bit value stored at offset 0x26. The record in
+ * the emulator is the genuine firmware record, so returning 1 (valid) lets
+ * the kernel accept it. [HYP] */
+static int rom_hle(ArmCpu *c, void *ctx, u32 off)
+{
+    NgAsic *a = (NgAsic *)ctx;
+    u32 lr = c->r[14];
+    (void)a;
+    switch (off) {
+    case 0xCF4u:
+        c->r[0] = 1u;            /* record is valid */
+        break;
+    default:
+        ng_log(NG_LOG_INFO,
+               "on-chip ROM: entry +%03X called (lr %08X) - returning 1 [HYP]",
+               off, lr);
+        c->r[0] = 1u;
+        break;
+    }
+    /* Return as a Thumb "bx lr": the vectors are all Thumb (lr bit 0 set). */
+    c->next_pc = lr & ~1u;
+    if (lr & 1u) arm_set_cpsr(c, c->cpsr | PSR_T);
+    else         arm_set_cpsr(c, c->cpsr & ~PSR_T);
+    c->branched = 1;
+    c->insn_cycles = 1;
+    return 1;
+}
+
+/* --- kernel debug-text port ----------------------------------------- */
+
+/* PA 0x0DE00000, kernel virtual 0x59000000 [ROM]: when bit 30 of the
+ * kernel's trace mask is set (the V4.03 ROM header at 0xD8 holds
+ * C020A003, so it is), the kernel's debug print (0x50324438) writes each
+ * message here as bytes: C0, the text, E0, moving through 0x59000000-
+ * 0x591CFFFF and starting again at the beginning. It is set up by
+ * 0x5032430C (0x0C15053C/3A, 0x0C14D000-10), which looks like a chip
+ * select for an external debug device [HYP]. What a retail phone has
+ * there is unknown: the emulator accepts the writes, reads 0 [CAL], and
+ * shows each message in its log. */
+/* --- trace port ----------------------------------------------------- */
+
+/* PA 0x0D000000-0x0DFFFFFF, kernel virtual 0x58200000 [ROM]: one 64 KB
+ * window per channel, the kernel forming the address as 0x58200000 +
+ * (channel << 16) (flash 0xC0B84, 0xC0BB6). A message starts with a byte
+ * C0-C3 written to the channel's base, then its data, then E0. ENOS's OS
+ * core (flash 0xA6000-0xAC000, 157 literal references) writes channels 0
+ * and 1; the kernel's debug text goes to the top channels at 0x0DE00000
+ * (see below). The UPP has an STI (serial trace interface) abort
+ * interrupt, so this is taken to be Nokia's trace output [HYP]. A retail
+ * phone has no trace receiver attached: the emulator accepts the writes,
+ * reads 0 [CAL] and only counts them; channels 0xE0 and up keep their
+ * own handler, which shows the debug text. */
+static u32 trace_read(void *ctx, u32 off, int size)
+{
+    (void)ctx; (void)off; (void)size;
+    return 0;
+}
+
+static void trace_write(void *ctx, u32 off, u32 v, int size)
+{
+    NgAsic *a = (NgAsic *)ctx;
+    (void)off; (void)v; (void)size;
+    a->trace_writes++;
+}
+
+static u32 dbgport_read(void *ctx, u32 off, int size)
+{
+    (void)ctx; (void)off; (void)size;
+    return 0;
+}
+
+static void dbgport_write(void *ctx, u32 off, u32 v, int size)
+{
+    NgAsic *a = (NgAsic *)ctx;
+    int i;
+    (void)off;
+    for (i = 0; i < size; i++) {
+        u8 b = (u8)(v >> (8 * i));
+        if (b == 0xC0) { a->dbg_len = 0; continue; }
+        if (b == 0xE0 || b == '\n') {
+            if (a->dbg_len) {
+                a->dbg_line[a->dbg_len] = 0;
+                ng_log(NG_LOG_INFO, "[guest] %s", a->dbg_line);
+            }
+            a->dbg_len = 0;
+            continue;
+        }
+        if (b == '\r') continue;
+        if (a->dbg_len < NG_DBGPORT_LINE - 1)
+            a->dbg_line[a->dbg_len++] = (b >= 0x20 && b < 0x7F) ? (char)b : '.';
+    }
+}
+
+static void periph_write(void *ctx, u32 off, u32 v, int size)
+{
+    NgAsic *a = (NgAsic *)ctx;
+    int i;
+    off += NG_REGS_PA - NG_PERIPH_PA;
+    if (size == 2 && off >= SIM && off < SIM + 2u * NG_SIM_REGS && sim_write(a, off - SIM, (u16)v)) return;
+    if (size == 4 && !(off & 3)) {
+        if (off == 0x120014 || off == 0x120018) { a->clock[(off - 0x120014) >> 2] = v; return; }
+        if (off == 0x120004) { clk_request(a, v); return; }
+        if (off == 0x120050) return;           /* see periph_read */
+        if (off == 0x120008) { a->clk_08 = v; return; }
+        if (off == 0x120034) { a->clk_34 = v; return; }
+        if (off == 0x120038) { a->clk_38 = v; return; }
+        if (off == GPIO + 0x0C) { a->gpio_out |= v; return; }
+        if (off == GPIO + 0x10) { a->gpio_out &= ~v; return; }
+        if (off == GPIO + 0x14) { a->gpio_dir = v; return; }
+        if (off == GPIO + 0x18) { a->gpio_cfg = v; return; }
+        if (off >= MMC && off < MMC + 4u * NG_MMC_REGS) { ng_mmc_write(&a->mmc, off - MMC, v, a->cpu->cycles); mmc_lines(a); return; }
+        if (off == LCD_IF) { a->lcd_cfg = v; return; }
+        if (off == LCD_IF + 4) { a->lcd_ctrl = v; return; }
+        if (off == LCD_IF + 8) { a->lcd_data = v; a->lcd_words++; return; }
+        if (off >= INTC_IRQ && off < INTC_IRQ + NG_INTC_BANKS * INTC_STEP) {
+            int b = (int)((off - INTC_IRQ) / INTC_STEP);
+            u32 r = off & 0x3F;
+            /* +04: the enable mask itself; ENOS read-modify-writes it
+             * (flash 0x27FB0C) [ROM]. */
+            if (r == 0x04) { a->irq_enable[b] = v; update_lines(a); return; }
+            if (r == 0x08) { a->irq_enable[b] |= v; update_lines(a); return; }
+            if (r == 0x0C) { a->irq_enable[b] &= ~v; update_lines(a); return; }
+        }
+        if (off >= INTC_FIQ && off < INTC_FIQ + NG_INTC_BANKS * INTC_STEP) {
+            int b = (int)((off - INTC_FIQ) / INTC_STEP);
+            u32 r = off & 0x3F;
+            if (r == 0x04) { a->fiq_enable[b] = v; update_lines(a); return; }
+            if (r == 0x08) { a->fiq_enable[b] |= v; update_lines(a); return; }
+            if (r == 0x0C) { a->fiq_enable[b] &= ~v; update_lines(a); return; }
+        }
+        if (off >= TIMER_BASE && off < TIMER_BASE + NG_TIMERS * TIMER_STEP) {
+            NgTimer *t = &a->timer[(off - TIMER_BASE) / TIMER_STEP];
+            ng_asic_advance(a, a->cpu->cycles);
+            switch ((off - TIMER_BASE) % TIMER_STEP) {
+            case 0x04: t->mode = v; t->frac = 0; return;
+            case 0x08: t->served = v; return;
+            case 0x0C: t->prescaler = v; return;
+            case 0x10: t->counter = v; t->frac = 0; return;
+            case 0x18: t->reload = v; return;
+            default: break;
+            }
+        }
+    }
+    if (size == 2 && off == 0x150004) { a->reg_150004 = (u16)v; return; }
+    if ((size == 2 || size == 4) && (i = dpll_index(off)) >= 0) { dpll_write(a, i, v); return; }
+    if (size == 2 && off == CHIP_REV) return;                /* read-only [HYP] */
+    if (size == 2 && off == CLKMODE) {
+        u16 keep = (v & CLKMODE_TYPE) ? 0u : (u16)(a->clkmode & CLKMODE_TYPE);
+        a->clkmode = (u16)(v | keep);
+        return;
+    }
+    if (size == 2 && off == SETCLR) { a->setclr |= (u16)v; return; }
+    if (size == 2 && off >= FBUS && off < FBUS + 2u * NG_FBUS_REGS) {
+        a->fbus[(off - FBUS) >> 1] = (u16)v;
+        return;
+    }
+    if (size == 2 && off == SETCLR + 2) { a->setclr &= (u16)~v; return; }
+    if (size == 2) {
+        int g;
+        for (g = 0; g < NG_IRQ_GROUPS; g++) {
+            if (off == grp_pending[g]) { a->grp_pend[g] &= (u16)~v; grp_update(a, g); return; }
+            if (off == grp_disable[g]) { a->grp_en[g] &= (u16)~v; grp_update(a, g); return; }
+            if (off == grp_enable[g])  { a->grp_en[g] |= (u16)v; grp_update(a, g); return; }
+        }
+    }
+    if (size == 2 && off == GENIO + 0x00) { a->genio_ctl = (u16)v; return; }
+    if (size == 2 && (off == GENIO + 0x20 || off == GENIO + 0x22 || off == GENIO + 0x38)) {
+        a->mbus[off == GENIO + 0x20 ? 0 : off == GENIO + 0x22 ? 1 : 2] = (u16)v;
+        return;
+    }
+    if (size == 2 && off == GENIO + 0x1C) { a->genio_drive = (u16)(v & 0x7FFFu); return; }
+    if (size == 2 && off == GENIO + 0x1E) { a->genio_line = (u16)v; return; }
+    if (size == 2 && off >= GENIO + 0x02 && off <= GENIO + 0x14) {
+        switch (off - GENIO) {
+        case 0x02: a->genio_latch[0] |= (u16)v; return;
+        case 0x06: a->genio_latch[1] |= (u16)v; return;
+        case 0x04: a->genio_latch[0] &= (u16)~v; return;
+        case 0x08: a->genio_latch[1] &= (u16)~v; return;
+        case 0x0E: a->genio_dir[0] = (u16)v; return;
+        case 0x10: a->genio_dir[1] = (u16)v; return;
+        case 0x12: a->genio_cfg[0] = (u16)v; return;
+        case 0x14: a->genio_cfg[1] = (u16)v; return;
+        default: break;               /* the input registers are read-only */
+        }
+    }
+    if (size == 2 && off >= FRAME && off <= FRAME + 6) {
+        ng_asic_advance(a, a->cpu->cycles);
+        if (off == FRAME) { a->frame_count = (u16)v; return; }
+        if (off == FRAME + 2) { a->frame_reload = (u16)v; return; }
+        if (off == FRAME + 4) { a->frames = (u16)v; return; }
+        if (off == FRAME + 6) { a->frame_cmp = (u16)v; return; }
+    }
+    if (size == 2 && off == SBUS + 0x00) { a->sbus_len = (u16)v; return; }
+    if (size == 2 && off == SBUS + 0x02) { sbus_command(a, (u16)v); return; }
+    if (size == 2 && off == SBUS + 0x04) { a->sbus_data_hi = (u16)v; return; }
+    if (size == 2 && off == SBUS + 0x06) { sbus_write_data(a, (u16)v); return; }
+    if (!(off & (u32)(size - 1)) && (i = plain_find(off, size)) >= 0) {
+        a->plain[i] = size == 4 ? v : size == 2 ? (v & 0xFFFF) : (v & 0xFF);
+        if (off == DSP_RELEASE && (v & DSP_RELEASE_RUN) == DSP_RELEASE_RUN) dsp_release(a);
+        return;
+    }
+    ng_bus_unhandled(a->bus, "asic", NG_PERIPH_PA + off, 1, size, v);
+}
+
+void ng_asic_reset(NgAsic *a)
+{
+    NgBus *bus = a->bus;
+    ArmCpu *cpu = a->cpu;
+    /* [HYP] Everything reads as zero after reset until measured. */
+    memset(a, 0, sizeof *a);
+    a->bus = bus;
+    a->cpu = cpu;
+    a->cpu_hz = SYSCLK_HZ;
+    a->now = cpu->cycles;
+    a->sbus_regs[NG_SBUS_ID_REG] = NG_SBUS_ID;
+    a->sbus_cmd = SBUS_DONE;
+    a->frame_reload = a->frame_count = FRAME_RELOAD_RESET;
+    a->genio_in[0] = 0x3C56u;        /* idle levels read on a phone [DEV] */
+    a->genio_in[1] = 0x119Fu;
+    ng_simcard_init(&a->sim, NULL, NULL);
+    ng_mmc_reset(&a->mmc);
+    mmc_lines(a);
+}
+
+void ng_asic_init(NgAsic *a, NgBus *bus, ArmCpu *cpu)
+{
+    a->bus = bus;
+    a->cpu = cpu;
+    cpu->rom_hle = rom_hle;
+    cpu->rom_hle_ctx = a;
+    ng_bus_map_io(bus, "onchip", NG_ISRAM_PA, NG_ISRAM_SIZE, onchip_read, onchip_write, a,
+                  ISRAM_COST, ISRAM_COST);
+    ng_bus_map_io(bus, "memctl", NG_MEMCTL_PA, NG_MEMCTL_SIZE, memctl_read, memctl_write, a,
+                  ASIC_COST_N, ASIC_COST_S);
+    ng_bus_map_io(bus, "trace", NG_TRACE_PA, NG_TRACE_SIZE, trace_read, trace_write, a,
+                  ASIC_COST_N, ASIC_COST_S);
+    ng_bus_map_io(bus, "dbgport", NG_DBGPORT_PA, NG_DBGPORT_SIZE, dbgport_read, dbgport_write, a,
+                  ASIC_COST_N, ASIC_COST_S);
+    ng_bus_map(bus, "dspmem", NG_DSPMEM_PA, NG_DSPMEM_SIZE, a->dspmem, 1, ASIC_COST_N, ASIC_COST_S);
+    ng_bus_map(bus, "mdi", NG_MDI_PA, NG_MDI_SIZE, a->mdi, 1, ASIC_COST_N, ASIC_COST_S);
+    ng_bus_map_io(bus, "asic", NG_REGS_PA, NG_PERIPH_PA + NG_PERIPH_SIZE - NG_REGS_PA, periph_read, periph_write, a,
+                  ASIC_COST_N, ASIC_COST_S);
+    ng_asic_reset(a);
+}
