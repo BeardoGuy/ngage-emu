@@ -121,6 +121,18 @@
  *                            0x21777C) writes bit 9 to +30 first. Read
  *                            back as the latch from both [HYP]. Looks like
  *                            enables or resets for the 0x150800 block.
+ *     +150034/+150036 (16 bit) a second set / clear pair [ROM], only ever
+ *                            written: the bootstrap (0x3A98) writes 0x20,
+ *                            then 4 to +34; ENOS writes bit 4 or bit 10
+ *                            to one or the other by its argument (flash
+ *                            0x1BDF7C, 0x1BDFA8); its audio driver
+ *                            (Hw_audio.c) writes bit 4 to +36 before it
+ *                            sets up +15043A (0x254B30) and to +34 (0x254B24),
+ *                            and bit 7 to both around its use of the block
+ *                            at +150B00 (0x29CC36-0x29CD56). [HYP] one latch
+ *                            like +30/+32: +34 sets, +36 clears, both read
+ *                            it back. Looks like clock or reset controls of
+ *                            those blocks.
  *     +150500..+15057F       FBUS, the serial service port on the
  *                            system connector [ROM: ENOS Hw_fbus.c,
  *                            flash 0x1BB5E4 and 0x1BDC00-0x1BE200, sets it
@@ -328,6 +340,7 @@ static const u32 grp_enable[NG_IRQ_GROUPS] = {
     0x15000Au, 0x15000Eu, 0x150012u, 0x150016u, 0x15001Au, 0x15001Eu, 0x150022u
 };
 #define SETCLR             0x150030u
+#define SETCLR2            0x150034u
 #define CLKMODE            0x150002u
 #define CLKMODE_TYPE       0x0078u /* bits 3-6, the system type */
 #define FBUS               0x150500u
@@ -515,7 +528,6 @@ typedef struct
 static const PlainReg plain_regs[] = {
     { 0x14F008, 2, "[ROM] bootstrap 0x617C sets bit 1 (read-modify-write, IRQs off)" },
     { 0x14F010, 2, "[ROM] bootstrap 0x61F0 sets bits 4 and 6 (read-modify-write, IRQs off)" },
-    { 0x150034, 2, "[ROM] bootstrap 0x3A98 writes 0x20, then 4" },
     { 0x150000, 2, "[ROM] bootstrap 0x2EA0 tests bits 1-3; when any is set it runs the SDRAM pattern test (0x60BC) [HYP] reset causes other than power-on, so 0 after power-on. ENOS's reset routine (0x514C1138) and the Symbian kernel's restart (0x50324240) store a reason byte at 0x0C00428E, write 4 here (ENOS: 8 for its reason 12) and loop: [HYP] a reset request, see RESET_REQ" },
     { 0x15021A, 2, "[ROM] kernel 0x50382E64 read-modify-write (mask 0xFFF9, value 6)" },
     { 0x150216, 2, "[ROM] kernel 0x50382E74 sets bits 4-5 (read-modify-write)" },
@@ -556,6 +568,7 @@ static const PlainReg plain_regs[] = {
     { 0x150414, 2, "[ROM] between the port D/E registers of ENOS's pin table; storage [HYP]" },
     { 0x150218, 2, "[ROM] Symbian driver at kernel flash 0x41A1F4 (with +216 and ports D/E: the keypad? [HYP]) read-modify-writes it; a phone reads 0x1360 [DEV]" },
     { 0x150418, 2, "[ROM] the same Symbian driver writes 0 (kernel flash 0x41A2AC)" },
+    { 0x15043A, 2, "[ROM] ENOS Hw_audio.c (flash 0x254B30) writes 0x3C00 after writing bit 4 to +150036 and waiting; its only access [HYP] audio interface set-up" },
     { 0x14F01A, 2, "[ROM] ENOS Hw_st.c (flash 0x2A6DC4): on/off switches 0-11 of its 15 \"ST connections\" (table at flash 0x30CD30); a phone reads 0 [DEV]" },
     { 0x14F01C, 2, "[ROM] ENOS Hw_st.c: ST connections 12-14 in bits 0-2; a phone reads 0 [DEV]" },
     { 0x150114, 2, "[ROM] kernel, called from 514C1A0D: configuration (write, or read-modify-write)" },
@@ -2069,6 +2082,9 @@ static u32 periph_read(void *ctx, u32 off, int size)
     if (size == 2 && (off == SETCLR || off == SETCLR + 2)) {
         return a->setclr;
     }
+    if (size == 2 && (off == SETCLR2 || off == SETCLR2 + 2)) {
+        return a->setclr2;
+    }
     if (size == 2 && off >= FBUS && off < FBUS + 2u * NG_FBUS_REGS) {
         if (off == FBUS + 4) {
             return FBUS_STATUS_IDLE;
@@ -2494,6 +2510,14 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
     }
     if (size == 2 && off == SETCLR) {
         a->setclr |= (u16)v;
+        return;
+    }
+    if (size == 2 && off == SETCLR2) {
+        a->setclr2 |= (u16)v;
+        return;
+    }
+    if (size == 2 && off == SETCLR2 + 2) {
+        a->setclr2 &= (u16)~v;
         return;
     }
     if (size == 2 && off >= FBUS && off < FBUS + 2u * NG_FBUS_REGS) {

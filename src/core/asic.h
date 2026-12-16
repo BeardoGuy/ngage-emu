@@ -123,6 +123,7 @@ typedef struct NgAsic
     u16 mbus[3];                                        /* MBUS 0x150220, 0x150222, 0x150238 */
     u16 grp_pend[NG_IRQ_GROUPS], grp_en[NG_IRQ_GROUPS]; /* second-level interrupt groups, see asic.c */
     u16 setclr;                                         /* 0x150030 / 0x150032 */
+    u16 setclr2;                                        /* 0x150034 / 0x150036 */
     u16 clkmode;                                        /* 0x150002, see asic.c */
     u16 fbus[NG_FBUS_REGS];                             /* FBUS serial port, see asic.c */
     u64 frame_frac;
