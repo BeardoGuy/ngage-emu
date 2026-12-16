@@ -1,8 +1,8 @@
 /* ngage-emu: the N-Gage's physical keys.
  *
- * The host reports which keys are held as a bit mask; the keypad matrix
- * controller (not modelled yet) will present them to the guest exactly as
- * the scanning hardware does, including its scan timing and ghosting. */
+ * The host reports which keys are held as a bit mask; asic.c wires them
+ * into the keypad matrix and the rocker lines the way the phone's keys
+ * are wired, so the guest's own scan reads them (ghosting included). */
 #ifndef NG_KEYS_H
 #define NG_KEYS_H
 

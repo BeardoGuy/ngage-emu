@@ -181,8 +181,8 @@ void ng_machine_set_keys(NgMachine *m, u32 keys)
                    (keys & NG_KEY_BIT(k)) ? "down" : "up");
         }
     }
-    /* The keypad controller will sample this when the guest scans. */
     m->keys = keys;
+    ng_asic_set_keys(&m->asic, keys);
 }
 
 const char *ng_key_name(NgKey k)

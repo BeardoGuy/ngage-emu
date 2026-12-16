@@ -295,6 +295,7 @@
 
 #include <string.h>
 
+#include "keys.h"
 #include "log.h"
 
 /* [CAL] Wait states of the ASIC register bus, in CPU cycles. */
@@ -407,9 +408,228 @@ static u16 loop_bit(u16 in, unsigned to, unsigned from, u16 latch)
     return (u16)((in & ~(1u << to)) | (((latch >> from) & 1u) << to));
 }
 
+/* --- keypad ----------------------------------------------------------
+ *
+ * [ROM: ekeyb.dll at 0x50418DD0] The keys are switches between pins. The
+ * number keys and most others form a matrix between pin port D (0x150400)
+ * and pin port E (0x15040C); the rocker pulls GENIO pins to ground; the
+ * power key is UEM register 0x1F bit 1 (see UEM_POWER_KEY).
+ *
+ * Ports D and E: +0 data (read: the pin levels, bit n = pin n), then four
+ * set/clear registers at +2, +4, +8 and +A: writing sets the bits of the
+ * low byte and clears those of the high byte (ekeyb.dll's pin modes 2-9,
+ * 0x5041A3CC; it changes one pin at a time). +2 drives the pins (mode 2;
+ * with data 0 a pin pulls low), +4 enables the keypad interrupt for them
+ * (mode 4). [HYP] They read back their state in the low byte.
+ *
+ * ekeyb.dll reads the lines in 0x5041AA0C (low = active) and decodes them
+ * in 0x50419D14 with its key tables (0x5041B10C, 0x5041B11C):
+ *          D0     D1     D2     D3     D4     GPIO 19
+ *   E0     LSK    Menu
+ *   E1     C      [0xB6, not one of our keys]
+ *   E2                   RSK    *      #      Edit
+ *   E3                   1      2      3      0
+ *   E4                   4      5      6      Send
+ *   E5                   7      8      9      End
+ * When idle it drives D0-D4 and GPIO 19 low and waits with interrupts
+ * enabled on rows E0-E5 and the rocker (0x504195xx); its handler for
+ * IrqCTSI_IRQ (interrupt 25, 0x5041927C) looks at bit 2 of interrupt
+ * group 2 (the matrix) and bits 0xEE of group 3 (the rocker and GENIO 28),
+ * then finds the keys by driving one line at a time (0x5041A140) and
+ * polling until all are released. A pressed key joins its two lines, so a
+ * line reads low when it is driven low or joined to a low line through
+ * pressed keys: several keys together ghost as on the phone.
+ * Rocker [ROM: 0x50419770 and the group 3 enables at 0x5041A760]: up
+ * GENIO 1, right 2, down 10, select 11, left 13 (all port A), active low,
+ * and their group 3 bits 5, 7, 1, 2 and 3. [HYP] Interrupts are raised
+ * when a line goes low: the matrix one when an enabled row does. */
+#define KP_D(n)      (1u << (n))        /* port D pin n */
+#define KP_E(n)      (1u << (5u + (n))) /* port E pin n */
+#define KP_G19       (1u << 11)
+#define KP_ROWS      0x07E0u
+#define KP_PORT_D    0x150400u
+#define KP_PORT_E    0x15040Cu
+#define KP_PIN_COL   0x00080000u /* GPIO 19 */
+#define KP_GROUP     2
+#define KP_GROUP_BIT 0x0004u
+#define ROCKER_GROUP 3
+
+static const struct
+{
+    u8 key;
+    u16 row, col;
+} kp_matrix[] = {
+    { NG_KEY_LSOFT, KP_E(0), KP_D(0) },
+    { NG_KEY_MENU, KP_E(0), KP_D(1) },
+    { NG_KEY_CLEAR, KP_E(1), KP_D(0) },
+    { NG_KEY_RSOFT, KP_E(2), KP_D(2) },
+    { NG_KEY_STAR, KP_E(2), KP_D(3) },
+    { NG_KEY_HASH, KP_E(2), KP_D(4) },
+    { NG_KEY_EDIT, KP_E(2), KP_G19 },
+    { NG_KEY_1, KP_E(3), KP_D(2) },
+    { NG_KEY_2, KP_E(3), KP_D(3) },
+    { NG_KEY_3, KP_E(3), KP_D(4) },
+    { NG_KEY_0, KP_E(3), KP_G19 },
+    { NG_KEY_4, KP_E(4), KP_D(2) },
+    { NG_KEY_5, KP_E(4), KP_D(3) },
+    { NG_KEY_6, KP_E(4), KP_D(4) },
+    { NG_KEY_SEND, KP_E(4), KP_G19 },
+    { NG_KEY_7, KP_E(5), KP_D(2) },
+    { NG_KEY_8, KP_E(5), KP_D(3) },
+    { NG_KEY_9, KP_E(5), KP_D(4) },
+    { NG_KEY_END, KP_E(5), KP_G19 },
+};
+
+static const struct
+{
+    u8 key;
+    u16 genio; /* port A pin */
+    u16 bit;   /* in interrupt group 3 */
+} kp_rocker[] = {
+    { NG_KEY_UP, 1u << 1, 0x20u },
+    { NG_KEY_RIGHT, 1u << 2, 0x80u },
+    { NG_KEY_DOWN, 1u << 10, 0x02u },
+    { NG_KEY_SELECT, 1u << 11, 0x04u },
+    { NG_KEY_LEFT, 1u << 13, 0x08u },
+};
+
+static void grp_raise(NgAsic *a, int g, u16 bits);
+
+/* Key lines driven low by the phone (KP_ bits). */
+static u32 kp_driven_low(const NgAsic *a)
+{
+    u32 low = 0;
+    int p, n;
+    for (p = 0; p < 2; p++) {
+        for (n = 0; n < (p ? 6 : 5); n++) {
+            if ((a->port_mode[p][0] >> n) & 1u && !((a->port_data[p] >> n) & 1u)) {
+                low |= p ? KP_E(n) : KP_D(n);
+            }
+        }
+    }
+    if (!(a->gpio_input & KP_PIN_COL) && !(a->gpio_out & KP_PIN_COL)) {
+        low |= KP_G19;
+    }
+    return low;
+}
+
+/* Key lines that read low: driven low, or joined to a low one by keys. */
+static u32 kp_lines_low(const NgAsic *a)
+{
+    u32 low = kp_driven_low(a), before;
+    size_t i;
+    do {
+        before = low;
+        for (i = 0; i < sizeof kp_matrix / sizeof kp_matrix[0]; i++) {
+            if ((a->keys & NG_KEY_BIT(kp_matrix[i].key)) && (low & (kp_matrix[i].row | kp_matrix[i].col))) {
+                low |= kp_matrix[i].row | kp_matrix[i].col;
+            }
+        }
+    } while (low != before);
+    return low;
+}
+
+/* Port D or E pin levels: driven pins read their data, the others are
+ * pulled up [HYP] unless a key pulls them low. */
+static u16 kp_port_levels(const NgAsic *a, int p)
+{
+    u32 low = kp_lines_low(a);
+    u16 drive = a->port_mode[p][0];
+    u16 lv = (u16)((a->port_data[p] & drive) | (0xFFu & ~drive));
+    int n;
+    for (n = 0; n < (p ? 6 : 5); n++) {
+        if (low & (p ? KP_E(n) : KP_D(n))) {
+            lv &= (u16) ~(1u << n);
+        }
+    }
+    return (u16)((a->port_data[p] & 0xFF00u) | lv);
+}
+
+/* After the keys or the pins changed: raise the matrix interrupt when an
+ * enabled row has gone low. */
+static void kp_update(NgAsic *a)
+{
+    u32 low = kp_lines_low(a), fell = low & ~(u32)a->kp_low, enabled = 0;
+    int n;
+    for (n = 0; n < 6; n++) {
+        if ((a->port_mode[1][1] >> n) & 1u) {
+            enabled |= KP_E(n);
+        }
+    }
+    a->kp_low = (u16)low;
+    if (fell & KP_ROWS & enabled) {
+        grp_raise(a, KP_GROUP, KP_GROUP_BIT);
+    }
+}
+
+void ng_asic_set_keys(NgAsic *a, u32 keys)
+{
+    u32 pressed = keys & ~a->keys;
+    u16 bits = 0;
+    size_t i;
+    a->keys = keys;
+    for (i = 0; i < sizeof kp_rocker / sizeof kp_rocker[0]; i++) {
+        if (pressed & NG_KEY_BIT(kp_rocker[i].key)) {
+            bits |= kp_rocker[i].bit;
+        }
+    }
+    if (bits) {
+        grp_raise(a, ROCKER_GROUP, bits);
+    }
+    kp_update(a);
+}
+
+static u32 kp_read(const NgAsic *a, u32 off)
+{
+    int p = off >= KP_PORT_E;
+    u32 r = off - (p ? KP_PORT_E : KP_PORT_D);
+    if (r == 0) {
+        return kp_port_levels(a, p);
+    }
+    return a->port_mode[p][r == 2 ? 0 : r == 4 ? 1
+                                    : r == 8   ? 2
+                                               : 3];
+}
+
+static void kp_write(NgAsic *a, u32 off, u16 v)
+{
+    int p = off >= KP_PORT_E;
+    u32 r = off - (p ? KP_PORT_E : KP_PORT_D);
+    if (r == 0) {
+        a->port_data[p] = v;
+    } else {
+        u8 *m = &a->port_mode[p][r == 2 ? 0 : r == 4 ? 1
+                                          : r == 8   ? 2
+                                                     : 3];
+        *m = (u8)((*m | (v & 0xFFu)) & ~(v >> 8));
+    }
+    kp_update(a);
+}
+
+static int kp_reg(u32 off)
+{
+    u32 r;
+    if (off >= KP_PORT_D && off < KP_PORT_D + 0xC) {
+        r = off - KP_PORT_D;
+    } else if (off >= KP_PORT_E && off < KP_PORT_E + 0xC) {
+        r = off - KP_PORT_E;
+    } else {
+        return 0;
+    }
+    return r == 0 || r == 2 || r == 4 || r == 8 || r == 0xA;
+}
+
 static u16 genio_input(const NgAsic *a, int port)
 {
     u16 in = a->genio_in[port], latch = a->genio_latch[port];
+    size_t i;
+    if (port == 0) {
+        for (i = 0; i < sizeof kp_rocker / sizeof kp_rocker[0]; i++) {
+            if (a->keys & NG_KEY_BIT(kp_rocker[i].key)) {
+                in &= (u16)~kp_rocker[i].genio;
+            }
+        }
+    }
     if (port == 0) {
         if (a->sbus_regs[UEM_REG(0x0A)] & 0x0008u) {
             in = loop_bit(in, 1, 0, latch);
@@ -489,7 +709,7 @@ static void sbus_command(NgAsic *a, u16 cmd)
 {
     if (cmd & SBUS_READ) {
         u32 v = a->sbus_regs[sbus_index(cmd)];
-        if (sbus_index(cmd) == UEM_STATUS && a->clock32k < POWER_KEY_HOLD) {
+        if (sbus_index(cmd) == UEM_STATUS && (a->clock32k < POWER_KEY_HOLD || (a->keys & NG_KEY_BIT(NG_KEY_POWER)))) {
             v |= UEM_POWER_KEY;
         }
         if (sbus_index(cmd) == NG_UEM_ADC_RESULT) {
@@ -599,18 +819,8 @@ static const PlainReg plain_regs[] = {
     { 0x15011A, 2, "[ROM] MBUS code (flash 0x1BA028) writes 0x62, 0x2E or another value by its argument; a phone reads 0x0062 [DEV]" },
     { 0x15002C, 2, "[ROM] SIM driver (flash 0x217A08) writes its argument (8), halved for some clock settings [HYP] the SIM clock divider" },
     { 0x150006, 2, "[ROM] ENOS (flash 0xC1104) writes 0x28 when bit 0 of its argument is set; its power-down path (0xC10B4) writes 0xFF" },
-    { 0x150400, 2, "[ROM] port D data (pins 0x22-0x27 set, clear and input: bit n data, bit n+8 [HYP] write enable); from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
-    { 0x150402, 2, "[ROM] port D direction; from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
-    { 0x150404, 2, "[ROM] port D: ENOS pin table's sixth field; from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
-    { 0x15040A, 2, "[ROM] port D configuration (Symbian kernel writes 0x1F); from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
-    { 0x15040C, 2, "[ROM] port E data (pins 0x28-0x2D, as port D); from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
-    { 0x15040E, 2, "[ROM] port E direction; from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
-    { 0x150410, 2, "[ROM] port E: sixth field; from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
-    { 0x150416, 2, "[ROM] port E configuration; from ENOS's pin table (flash 0x2E6610). Storage [HYP]" },
     { 0x150406, 2, "[ROM] between the port D/E registers of ENOS's pin table; storage [HYP]" },
-    { 0x150408, 2, "[ROM] between the port D/E registers of ENOS's pin table; storage [HYP]" },
     { 0x150412, 2, "[ROM] between the port D/E registers of ENOS's pin table; storage [HYP]" },
-    { 0x150414, 2, "[ROM] between the port D/E registers of ENOS's pin table; storage [HYP]" },
     { 0x150218, 2, "[ROM] Symbian driver at kernel flash 0x41A1F4 (with +216 and ports D/E: the keypad? [HYP]) read-modify-writes it; a phone reads 0x1360 [DEV]" },
     { 0x150418, 2, "[ROM] the same Symbian driver writes 0 (kernel flash 0x41A2AC)" },
     { 0x15043A, 2, "[ROM] ENOS Hw_audio.c (flash 0x254B30) writes 0x3C00 after writing bit 4 to +150036 and waiting; its only access [HYP] audio interface set-up" },
@@ -1812,9 +2022,12 @@ u64 ng_asic_next_event(const NgAsic *a)
 
 static u32 gpio_levels(const NgAsic *a)
 {
-    u32 in = a->gpio_in;
+    u32 in = a->gpio_in | KP_PIN_COL; /* pulled up, see the keypad */
     if (!(a->gpio_input & GPIO_ADSP_REQ) && (a->gpio_out & GPIO_ADSP_REQ)) {
         in |= GPIO_ADSP_ACK;
+    }
+    if (kp_lines_low(a) & KP_G19) {
+        in &= ~KP_PIN_COL;
     }
     return (a->gpio_out & ~a->gpio_input) | (in & a->gpio_input);
 }
@@ -2223,6 +2436,9 @@ static u32 periph_read(void *ctx, u32 off, int size)
     if (size == 2 && off == SBUS + 0x06) {
         return a->sbus_data;
     }
+    if (size == 2 && kp_reg(off)) {
+        return kp_read(a, off);
+    }
     if (!(off & (u32)(size - 1)) && (i = plain_find(off, size)) >= 0) {
         return a->plain[i];
     }
@@ -2424,14 +2640,17 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
         }
         if (off == GPIO + 0x0C) {
             a->gpio_out |= v;
+            kp_update(a);
             return;
         }
         if (off == GPIO + 0x10) {
             a->gpio_out &= ~v;
+            kp_update(a);
             return;
         }
         if (off == GPIO + 0x14) {
             a->gpio_input = v;
+            kp_update(a);
             return;
         }
         if (off == GPIO + 0x18) {
@@ -2685,6 +2904,10 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
         sbus_write_data(a, (u16)v);
         return;
     }
+    if (size == 2 && kp_reg(off)) {
+        kp_write(a, off, (u16)v);
+        return;
+    }
     if (!(off & (u32)(size - 1)) && (i = plain_find(off, size)) >= 0) {
         a->plain[i] = size == 4 ? v : size == 2 ? (v & 0xFFFF)
                                                 : (v & 0xFF);
@@ -2708,12 +2931,13 @@ void ng_asic_reset(NgAsic *a)
     ArmCpu *cpu = a->cpu;
     u16 *fb = a->lcd_fb;
     u32 pixels = a->lcd_pixels;
-    u64 rtc = rtc_seconds(a); /* the UEM clock runs on */
-    u32 battery[3];
+    u64 rtc = rtc_seconds(a);       /* the UEM clock runs on */
+    u32 battery[3], keys = a->keys; /* the keys stay held */
     /* [HYP] Everything reads as zero after reset until measured. */
     memcpy(battery, &a->sbus_regs[UEM_REG(2)], sizeof battery);
     memset(a, 0, sizeof *a);
     a->rtc_start = rtc;
+    a->keys = keys;
     memcpy(&a->sbus_regs[UEM_REG(2)], battery, sizeof battery);
     a->bus = bus;
     a->cpu = cpu;

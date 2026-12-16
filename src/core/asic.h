@@ -130,6 +130,11 @@ typedef struct NgAsic
     u64 clock32k;  /* 32768 Hz ticks since reset */
     u64 rtc_start; /* UEM real-time clock at reset, in seconds; see asic.c */
     u16 adc_sel;   /* UEM ADC control (channel), see asic.c */
+    /* Keypad and the pin ports D and E it is wired to, see asic.c. */
+    u32 keys;           /* NG_KEY_BIT mask of the keys held */
+    u16 port_data[2];   /* 0x150400, 0x15040C: output data */
+    u8 port_mode[2][4]; /* the set/clear registers +2, +4, +8, +A */
+    u16 kp_low;         /* key lines that read low at the last update */
     /* General-purpose pins at 0x120C00, see asic.c. */
     u32 gpio_out, gpio_input, gpio_in, gpio_cfg; /* gpio_input: 1 = input */
     /* Stand-in for the audio DSP on the serial port at 0x150500, see asic.c. */
@@ -170,6 +175,8 @@ typedef struct NgAsic
 
 void ng_asic_init(NgAsic *a, NgBus *bus, ArmCpu *cpu);
 void ng_asic_reset(NgAsic *a);
+/* The keys held (NG_KEY_BIT mask), as the host reports them. */
+void ng_asic_set_keys(NgAsic *a, u32 keys);
 
 /* A device raises or lowers interrupt source `id` (0..95). */
 void ng_asic_set_source(NgAsic *a, int id, int level);
