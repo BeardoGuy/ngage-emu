@@ -1,8 +1,8 @@
 /* ngage-emu: ARMv4 (32-bit ARM state) instruction execution.
  * Source: ARM Architecture Reference Manual (ARM DDI 0100E), ARMv4T. */
 #include "alu.h"
-#include "timing.h"
 #include "log.h"
+#include "timing.h"
 
 static u32 R(ArmCpu *c, int n)
 {
@@ -12,8 +12,9 @@ static u32 R(ArmCpu *c, int n)
 
 static void undefined(ArmCpu *c, u32 i, const char *why)
 {
-    if (ng_log_enabled(NG_LOG_TRACE))
+    if (ng_log_enabled(NG_LOG_TRACE)) {
         ng_log(NG_LOG_TRACE, "cpu: undefined %08X at %08X (%s)", i, c->pc, why);
+    }
     arm_exc_undefined(c);
 }
 
@@ -29,7 +30,9 @@ static void data_processing(ArmCpu *c, u32 i)
     if (i & (1u << 25)) {
         u32 rot = ((i >> 8) & 15u) * 2u;
         b = ng_ror32(i & 0xFFu, rot);
-        if (rot) sc = (int)(b >> 31);
+        if (rot) {
+            sc = (int)(b >> 31);
+        }
     } else {
         int rm = (int)(i & 15u), type = (int)((i >> 5) & 3u);
         if (i & 0x10u) {
@@ -46,22 +49,66 @@ static void data_processing(ArmCpu *c, u32 i)
     a = (rn == 15) ? c->pc + (regshift ? 12u : 8u) : R(c, rn);
 
     switch (op) {
-    case 0x0: res = a & b; logical = 1; break;                    /* AND */
-    case 0x1: res = a ^ b; logical = 1; break;                    /* EOR */
-    case 0x2: res = alu_sub(&f, a, b, 1); break;                  /* SUB */
-    case 0x3: res = alu_sub(&f, b, a, 1); break;                  /* RSB */
-    case 0x4: res = alu_add(&f, a, b, 0); break;                  /* ADD */
-    case 0x5: res = alu_add(&f, a, b, (u32)cin); break;           /* ADC */
-    case 0x6: res = alu_sub(&f, a, b, (u32)cin); break;           /* SBC */
-    case 0x7: res = alu_sub(&f, b, a, (u32)cin); break;           /* RSC */
-    case 0x8: res = a & b; logical = 1; write = 0; break;         /* TST */
-    case 0x9: res = a ^ b; logical = 1; write = 0; break;         /* TEQ */
-    case 0xA: res = alu_sub(&f, a, b, 1); write = 0; break;       /* CMP */
-    case 0xB: res = alu_add(&f, a, b, 0); write = 0; break;       /* CMN */
-    case 0xC: res = a | b; logical = 1; break;                    /* ORR */
-    case 0xD: res = b; logical = 1; break;                        /* MOV */
-    case 0xE: res = a & ~b; logical = 1; break;                   /* BIC */
-    default:  res = ~b; logical = 1; break;                       /* MVN */
+    case 0x0:
+        res = a & b;
+        logical = 1;
+        break; /* AND */
+    case 0x1:
+        res = a ^ b;
+        logical = 1;
+        break; /* EOR */
+    case 0x2:
+        res = alu_sub(&f, a, b, 1);
+        break; /* SUB */
+    case 0x3:
+        res = alu_sub(&f, b, a, 1);
+        break; /* RSB */
+    case 0x4:
+        res = alu_add(&f, a, b, 0);
+        break; /* ADD */
+    case 0x5:
+        res = alu_add(&f, a, b, (u32)cin);
+        break; /* ADC */
+    case 0x6:
+        res = alu_sub(&f, a, b, (u32)cin);
+        break; /* SBC */
+    case 0x7:
+        res = alu_sub(&f, b, a, (u32)cin);
+        break; /* RSC */
+    case 0x8:
+        res = a & b;
+        logical = 1;
+        write = 0;
+        break; /* TST */
+    case 0x9:
+        res = a ^ b;
+        logical = 1;
+        write = 0;
+        break; /* TEQ */
+    case 0xA:
+        res = alu_sub(&f, a, b, 1);
+        write = 0;
+        break; /* CMP */
+    case 0xB:
+        res = alu_add(&f, a, b, 0);
+        write = 0;
+        break; /* CMN */
+    case 0xC:
+        res = a | b;
+        logical = 1;
+        break; /* ORR */
+    case 0xD:
+        res = b;
+        logical = 1;
+        break; /* MOV */
+    case 0xE:
+        res = a & ~b;
+        logical = 1;
+        break; /* BIC */
+    default:
+        res = ~b;
+        logical = 1;
+        break; /* MVN */
     }
     if (logical) {
         f = alu_nz(f, res);
@@ -71,15 +118,22 @@ static void data_processing(ArmCpu *c, u32 i)
 
     if (write && rd == 15) {
         if (s) {
-            if (arm_mode_has_spsr(c->cpsr)) arm_set_cpsr(c, c->spsr);
-            else ng_log(NG_LOG_WARN, "cpu: S-bit PC write in user/system mode at %08X", c->pc);
+            if (arm_mode_has_spsr(c->cpsr)) {
+                arm_set_cpsr(c, c->spsr);
+            } else {
+                ng_log(NG_LOG_WARN, "cpu: S-bit PC write in user/system mode at %08X", c->pc);
+            }
         }
         arm_write_pc(c, res & ((c->cpsr & PSR_T) ? ~1u : ~3u));
         c->insn_cycles += T_PC_WRITE;
         return;
     }
-    if (write) c->r[rd] = res;
-    if (s) c->cpsr = f;
+    if (write) {
+        c->r[rd] = res;
+    }
+    if (s) {
+        c->cpsr = f;
+    }
 }
 
 /* ---- multiply ---- */
@@ -90,13 +144,18 @@ static void multiply(ArmCpu *c, u32 i)
     int rd = (int)((i >> 16) & 15u), rn = (int)((i >> 12) & 15u);
     int rs = (int)((i >> 8) & 15u), rm = (int)(i & 15u);
     u32 vs = R(c, rs), res = R(c, rm) * vs;
-    if (acc) res += R(c, rn);
-    if (rd == 15 || rd == rm)
+    if (acc) {
+        res += R(c, rn);
+    }
+    if (rd == 15 || rd == rm) {
         ng_log(NG_LOG_WARN, "cpu: UNPREDICTABLE MUL operands at %08X", c->pc);
+    }
     c->insn_cycles += T_MUL_BASE + alu_mul_steps(vs, 1) - 1 + acc;
     c->r[rd] = res;
     /* ARMv4 leaves C UNPREDICTABLE after MULS; kept unchanged here. */
-    if (s) c->cpsr = alu_nz(c->cpsr, res);
+    if (s) {
+        c->cpsr = alu_nz(c->cpsr, res);
+    }
 }
 
 static void multiply_long(ArmCpu *c, u32 i)
@@ -106,17 +165,26 @@ static void multiply_long(ArmCpu *c, u32 i)
     int rs = (int)((i >> 8) & 15u), rm = (int)(i & 15u);
     u32 vs = R(c, rs), vm = R(c, rm);
     u64 res;
-    if (sgn) res = (u64)((s64)(s32)vm * (s64)(s32)vs);
-    else     res = (u64)vm * (u64)vs;
-    if (acc) res += ((u64)R(c, rdhi) << 32) | R(c, rdlo);
+    if (sgn) {
+        res = (u64)((s64)(s32)vm * (s64)(s32)vs);
+    } else {
+        res = (u64)vm * (u64)vs;
+    }
+    if (acc) {
+        res += ((u64)R(c, rdhi) << 32) | R(c, rdlo);
+    }
     c->insn_cycles += T_MULL_BASE + alu_mul_steps(vs, sgn) - 1 + acc;
     c->r[rdlo] = (u32)res;
     c->r[rdhi] = (u32)(res >> 32);
     if (s) {
         u32 f = c->cpsr & ~(PSR_N | PSR_Z);
-        if (res >> 63) f |= PSR_N;
-        if (res == 0) f |= PSR_Z;
-        c->cpsr = f;   /* C and V UNPREDICTABLE on ARMv4; kept */
+        if (res >> 63) {
+            f |= PSR_N;
+        }
+        if (res == 0) {
+            f |= PSR_Z;
+        }
+        c->cpsr = f; /* C and V UNPREDICTABLE on ARMv4; kept */
     }
 }
 
@@ -132,7 +200,7 @@ static void single_transfer(ArmCpu *c, u32 i)
     int p = (i >> 24) & 1u, u = (i >> 23) & 1u, byte = (i >> 22) & 1u;
     int w = (i >> 21) & 1u, load = (i >> 20) & 1u;
     int rn = (int)((i >> 16) & 15u), rd = (int)((i >> 12) & 15u);
-    int user = !p && w;    /* LDRT/STRT */
+    int user = !p && w; /* LDRT/STRT */
     u32 off, base, addr, ea;
 
     if (i & (1u << 25)) {
@@ -142,19 +210,27 @@ static void single_transfer(ArmCpu *c, u32 i)
     } else {
         off = i & 0xFFFu;
     }
-    base = R(c, rn);              /* r15 reads as pc + 8 */
+    base = R(c, rn); /* r15 reads as pc + 8 */
     addr = u ? base + off : base - off;
     ea = p ? addr : base;
 
     if (load) {
         u32 v;
         c->insn_cycles += T_LDR;
-        if (byte) v = arm_read(c, ea, 1, user);
-        else v = rotate_unaligned(arm_read(c, ea, 4, user), ea);
-        if (c->abort) { arm_exc_data_abort(c); return; }
-        if ((!p || w) && rn != 15) c->r[rn] = addr;
+        if (byte) {
+            v = arm_read(c, ea, 1, user);
+        } else {
+            v = rotate_unaligned(arm_read(c, ea, 4, user), ea);
+        }
+        if (c->abort) {
+            arm_exc_data_abort(c);
+            return;
+        }
+        if ((!p || w) && rn != 15) {
+            c->r[rn] = addr;
+        }
         if (rd == 15) {
-            arm_write_pc(c, v & ~3u);    /* no interworking on ARMv4T */
+            arm_write_pc(c, v & ~3u); /* no interworking on ARMv4T */
             c->insn_cycles += T_LDR_PC - T_LDR;
         } else {
             c->r[rd] = v;
@@ -163,10 +239,18 @@ static void single_transfer(ArmCpu *c, u32 i)
     } else {
         u32 v = (rd == 15) ? c->pc + 12u : R(c, rd);
         c->insn_cycles += T_STR;
-        if (byte) arm_write(c, ea, v & 0xFFu, 1, user);
-        else arm_write(c, ea, v, 4, user);
-        if (c->abort) { arm_exc_data_abort(c); return; }
-        if ((!p || w) && rn != 15) c->r[rn] = addr;
+        if (byte) {
+            arm_write(c, ea, v & 0xFFu, 1, user);
+        } else {
+            arm_write(c, ea, v, 4, user);
+        }
+        if (c->abort) {
+            arm_exc_data_abort(c);
+            return;
+        }
+        if ((!p || w) && rn != 15) {
+            c->r[rn] = addr;
+        }
     }
 }
 
@@ -177,8 +261,14 @@ static void halfword_transfer(ArmCpu *c, u32 i)
     int rn = (int)((i >> 16) & 15u), rd = (int)((i >> 12) & 15u);
     u32 off, base, addr, ea, v;
 
-    if (!load && sh != 1) { undefined(c, i, "LDRD/STRD (ARMv5E)"); return; }
-    if (!p && w) { undefined(c, i, "halfword with P=0 W=1"); return; }
+    if (!load && sh != 1) {
+        undefined(c, i, "LDRD/STRD (ARMv5E)");
+        return;
+    }
+    if (!p && w) {
+        undefined(c, i, "halfword with P=0 W=1");
+        return;
+    }
     off = imm ? (((i >> 4) & 0xF0u) | (i & 0xFu)) : R(c, (int)(i & 15u));
     base = R(c, rn);
     addr = u ? base + off : base - off;
@@ -186,23 +276,47 @@ static void halfword_transfer(ArmCpu *c, u32 i)
 
     if (load) {
         c->insn_cycles += T_LDR;
-        if (sh != 2 && (ea & 1u))
+        if (sh != 2 && (ea & 1u)) {
             ng_log(NG_LOG_WARN, "cpu: UNPREDICTABLE unaligned halfword load [%08X] at %08X", ea, c->pc);
-        switch (sh) {
-        case 1: v = arm_read(c, ea, 2, 0); break;                              /* LDRH */
-        case 2: v = arm_read(c, ea, 1, 0); v = (u32)(s32)(int8_t)(u8)v; break;  /* LDRSB */
-        default: v = arm_read(c, ea, 2, 0); v = (u32)(s32)(int16_t)(u16)v; break; /* LDRSH */
         }
-        if (c->abort) { arm_exc_data_abort(c); return; }
-        if ((!p || w) && rn != 15) c->r[rn] = addr;
-        if (rd == 15) { arm_write_pc(c, v & ~3u); c->insn_cycles += T_LDR_PC - T_LDR; }
-        else { c->r[rd] = v; arm_loaded_reg(c, rd, T_LOAD_LAT_SUB); }
+        switch (sh) {
+        case 1:
+            v = arm_read(c, ea, 2, 0);
+            break; /* LDRH */
+        case 2:
+            v = arm_read(c, ea, 1, 0);
+            v = (u32)(s32)(int8_t)(u8)v;
+            break; /* LDRSB */
+        default:
+            v = arm_read(c, ea, 2, 0);
+            v = (u32)(s32)(int16_t)(u16)v;
+            break; /* LDRSH */
+        }
+        if (c->abort) {
+            arm_exc_data_abort(c);
+            return;
+        }
+        if ((!p || w) && rn != 15) {
+            c->r[rn] = addr;
+        }
+        if (rd == 15) {
+            arm_write_pc(c, v & ~3u);
+            c->insn_cycles += T_LDR_PC - T_LDR;
+        } else {
+            c->r[rd] = v;
+            arm_loaded_reg(c, rd, T_LOAD_LAT_SUB);
+        }
     } else {
         v = (rd == 15) ? c->pc + 12u : R(c, rd);
         c->insn_cycles += T_STR;
         arm_write(c, ea, v & 0xFFFFu, 2, 0);
-        if (c->abort) { arm_exc_data_abort(c); return; }
-        if ((!p || w) && rn != 15) c->r[rn] = addr;
+        if (c->abort) {
+            arm_exc_data_abort(c);
+            return;
+        }
+        if ((!p || w) && rn != 15) {
+            c->r[rn] = addr;
+        }
     }
 }
 
@@ -214,12 +328,19 @@ static void swap(ArmCpu *c, u32 i)
     c->insn_cycles += T_SWP;
     if (byte) {
         t = arm_read(c, addr, 1, 0);
-        if (!c->abort) arm_write(c, addr, src & 0xFFu, 1, 0);
+        if (!c->abort) {
+            arm_write(c, addr, src & 0xFFu, 1, 0);
+        }
     } else {
         t = rotate_unaligned(arm_read(c, addr, 4, 0), addr);
-        if (!c->abort) arm_write(c, addr, src, 4, 0);
+        if (!c->abort) {
+            arm_write(c, addr, src, 4, 0);
+        }
     }
-    if (c->abort) { arm_exc_data_abort(c); return; }
+    if (c->abort) {
+        arm_exc_data_abort(c);
+        return;
+    }
     c->r[rd] = t;
     arm_loaded_reg(c, rd, byte ? T_LOAD_LAT_SUB : T_LOAD_LAT);
 }
@@ -237,44 +358,67 @@ static void block_transfer(ArmCpu *c, u32 i)
         c->insn_cycles += T_LDM_MIN;
         return;
     }
-    if (user_bank && w)
+    if (user_bank && w) {
         ng_log(NG_LOG_WARN, "cpu: UNPREDICTABLE user-bank LDM/STM with writeback at %08X", c->pc);
+    }
 
     new_base = u ? base + 4u * (u32)n : base - 4u * (u32)n;
-    if (u) addr = p ? base + 4u : base;
-    else   addr = p ? new_base : new_base + 4u;
+    if (u) {
+        addr = p ? base + 4u : base;
+    } else {
+        addr = p ? new_base : new_base + 4u;
+    }
     c->insn_cycles += n < T_LDM_MIN ? T_LDM_MIN : n;
 
     if (load) {
         u32 vals[16];
         int abort_at = -1;
         for (r = 0; r < 16; r++) {
-            if (!(list & (1u << r))) continue;
+            if (!(list & (1u << r))) {
+                continue;
+            }
             vals[r] = arm_read(c, addr, 4, 0);
-            if (c->abort && abort_at < 0) abort_at = r;
+            if (c->abort && abort_at < 0) {
+                abort_at = r;
+            }
             addr += 4u;
         }
         if (abort_at >= 0) {
             /* Base-restored model: registers before the abort are loaded,
              * the base and PC are not. */
-            for (r = 0; r < abort_at; r++)
+            for (r = 0; r < abort_at; r++) {
                 if ((list & (1u << r)) && r != rn && r != 15) {
-                    if (user_bank) arm_set_user_reg(c, r, vals[r]); else c->r[r] = vals[r];
+                    if (user_bank) {
+                        arm_set_user_reg(c, r, vals[r]);
+                    } else {
+                        c->r[r] = vals[r];
+                    }
                 }
+            }
             arm_exc_data_abort(c);
             return;
         }
-        if (w) c->r[rn] = new_base;           /* a loaded base overrides this */
+        if (w) {
+            c->r[rn] = new_base; /* a loaded base overrides this */
+        }
         for (r = 0; r < 15; r++) {
-            if (!(list & (1u << r))) continue;
-            if (user_bank) arm_set_user_reg(c, r, vals[r]);
-            else c->r[r] = vals[r];
+            if (!(list & (1u << r))) {
+                continue;
+            }
+            if (user_bank) {
+                arm_set_user_reg(c, r, vals[r]);
+            } else {
+                c->r[r] = vals[r];
+            }
             arm_loaded_reg(c, r, T_LOAD_LAT);
         }
         if (list & 0x8000u) {
             if (s) {
-                if (arm_mode_has_spsr(c->cpsr)) arm_set_cpsr(c, c->spsr);
-                else ng_log(NG_LOG_WARN, "cpu: LDM ^ in user/system mode at %08X", c->pc);
+                if (arm_mode_has_spsr(c->cpsr)) {
+                    arm_set_cpsr(c, c->spsr);
+                } else {
+                    ng_log(NG_LOG_WARN, "cpu: LDM ^ in user/system mode at %08X", c->pc);
+                }
             }
             arm_write_pc(c, vals[15] & ((c->cpsr & PSR_T) ? ~1u : ~3u));
             c->insn_cycles += T_LDM_PC;
@@ -282,16 +426,27 @@ static void block_transfer(ArmCpu *c, u32 i)
     } else {
         for (r = 0; r < 16; r++) {
             u32 v;
-            if (!(list & (1u << r))) continue;
-            if (r == 15) v = c->pc + 12u;
-            else if (r == rn && w && !first) v = new_base;   /* base not first: new value */
-            else v = user_bank ? arm_get_user_reg(c, r) : R(c, r);
+            if (!(list & (1u << r))) {
+                continue;
+            }
+            if (r == 15) {
+                v = c->pc + 12u;
+            } else if (r == rn && w && !first) {
+                v = new_base; /* base not first: new value */
+            } else {
+                v = user_bank ? arm_get_user_reg(c, r) : R(c, r);
+            }
             arm_write(c, addr, v, 4, 0);
             addr += 4u;
             first = 0;
         }
-        if (c->abort) { arm_exc_data_abort(c); return; }
-        if (w) c->r[rn] = new_base;
+        if (c->abort) {
+            arm_exc_data_abort(c);
+            return;
+        }
+        if (w) {
+            c->r[rn] = new_base;
+        }
     }
 }
 
@@ -319,10 +474,17 @@ static void msr(ArmCpu *c, u32 i)
 {
     u32 v, mask = 0;
     int spsr = (i >> 22) & 1u;
-    if (i & (1u << 25)) v = ng_ror32(i & 0xFFu, ((i >> 8) & 15u) * 2u);
-    else v = R(c, (int)(i & 15u));
-    if (i & (1u << 19)) mask |= 0xF0000000u;  /* f: flags (other bits reserved) */
-    if (i & (1u << 16)) mask |= 0x000000FFu;  /* c: control */
+    if (i & (1u << 25)) {
+        v = ng_ror32(i & 0xFFu, ((i >> 8) & 15u) * 2u);
+    } else {
+        v = R(c, (int)(i & 15u));
+    }
+    if (i & (1u << 19)) {
+        mask |= 0xF0000000u; /* f: flags (other bits reserved) */
+    }
+    if (i & (1u << 16)) {
+        mask |= 0x000000FFu; /* c: control */
+    }
 
     if (spsr) {
         if (!arm_mode_has_spsr(c->cpsr)) {
@@ -333,7 +495,9 @@ static void msr(ArmCpu *c, u32 i)
         c->insn_cycles += T_MSR;
         return;
     }
-    if ((c->cpsr & 0x1Fu) == ARM_MODE_USR) mask &= 0xF0000000u;
+    if ((c->cpsr & 0x1Fu) == ARM_MODE_USR) {
+        mask &= 0xF0000000u;
+    }
     if ((mask & PSR_T) && ((v ^ c->cpsr) & PSR_T)) {
         ng_log(NG_LOG_WARN, "cpu: UNPREDICTABLE MSR to the T bit at %08X (ignored)", c->pc);
         mask &= ~PSR_T;
@@ -359,7 +523,11 @@ static void coproc_reg(ArmCpu *c, u32 i)
     if (cp == 14) {
         /* Debug communications channel: no debugger attached. */
         if (load) {
-            if (rd == 15) c->cpsr &= 0x0FFFFFFFu; else c->r[rd] = 0;
+            if (rd == 15) {
+                c->cpsr &= 0x0FFFFFFFu;
+            } else {
+                c->r[rd] = 0;
+            }
         }
         c->insn_cycles += load ? T_MRC : T_MCR;
         return;
@@ -369,13 +537,22 @@ static void coproc_reg(ArmCpu *c, u32 i)
         return;
     }
     if (load) {
-        if (!cp15_mrc(c, opc1, crn, crm, opc2, &v)) { undefined(c, i, "MRC p15"); return; }
-        if (rd == 15) c->cpsr = (c->cpsr & 0x0FFFFFFFu) | (v & 0xF0000000u);
-        else c->r[rd] = v;
+        if (!cp15_mrc(c, opc1, crn, crm, opc2, &v)) {
+            undefined(c, i, "MRC p15");
+            return;
+        }
+        if (rd == 15) {
+            c->cpsr = (c->cpsr & 0x0FFFFFFFu) | (v & 0xF0000000u);
+        } else {
+            c->r[rd] = v;
+        }
         c->insn_cycles += T_MRC;
     } else {
         v = (rd == 15) ? c->pc + 12u : R(c, rd);
-        if (!cp15_mcr(c, opc1, crn, crm, opc2, v)) { undefined(c, i, "MCR p15"); return; }
+        if (!cp15_mcr(c, opc1, crn, crm, opc2, v)) {
+            undefined(c, i, "MCR p15");
+            return;
+        }
         c->insn_cycles += T_MCR;
     }
 }
@@ -390,10 +567,15 @@ void arm_exec_arm(ArmCpu *c, u32 i)
     }
     switch ((i >> 25) & 7u) {
     case 0:
-        if ((i & 0x0FFFFFF0u) == 0x012FFF10u) {                     /* BX */
+        if ((i & 0x0FFFFFF0u) == 0x012FFF10u) { /* BX */
             u32 t = R(c, (int)(i & 15u));
-            if (t & 1u) { c->cpsr |= PSR_T; arm_write_pc(c, t & ~1u); }
-            else { c->cpsr &= ~PSR_T; arm_write_pc(c, t & ~3u); }
+            if (t & 1u) {
+                c->cpsr |= PSR_T;
+                arm_write_pc(c, t & ~1u);
+            } else {
+                c->cpsr &= ~PSR_T;
+                arm_write_pc(c, t & ~3u);
+            }
             c->insn_cycles += T_BRANCH;
         } else if ((i & 0x0FC000F0u) == 0x00000090u) {
             multiply(c, i);
@@ -416,24 +598,36 @@ void arm_exec_arm(ArmCpu *c, u32 i)
         }
         break;
     case 1:
-        if ((i & 0x0FB0F000u) == 0x0320F000u) msr(c, i);
-        else if ((i & 0x01900000u) == 0x01000000u) undefined(c, i, "misc imm");
-        else data_processing(c, i);
+        if ((i & 0x0FB0F000u) == 0x0320F000u) {
+            msr(c, i);
+        } else if ((i & 0x01900000u) == 0x01000000u) {
+            undefined(c, i, "misc imm");
+        } else {
+            data_processing(c, i);
+        }
         break;
     case 2:
         single_transfer(c, i);
         break;
     case 3:
-        if (i & 0x10u) undefined(c, i, "undefined space");
-        else single_transfer(c, i);
+        if (i & 0x10u) {
+            undefined(c, i, "undefined space");
+        } else {
+            single_transfer(c, i);
+        }
         break;
     case 4:
         block_transfer(c, i);
         break;
-    case 5: {                                                       /* B, BL */
+    case 5:
+    { /* B, BL */
         u32 off = (i & 0x00FFFFFFu) << 2;
-        if (off & 0x02000000u) off |= 0xFC000000u;
-        if (i & (1u << 24)) c->r[14] = c->pc + 4u;
+        if (off & 0x02000000u) {
+            off |= 0xFC000000u;
+        }
+        if (i & (1u << 24)) {
+            c->r[14] = c->pc + 4u;
+        }
         arm_write_pc(c, c->pc + 8u + off);
         c->insn_cycles += T_BRANCH;
         break;
@@ -442,9 +636,13 @@ void arm_exec_arm(ArmCpu *c, u32 i)
         undefined(c, i, "LDC/STC");
         break;
     default:
-        if (i & (1u << 24)) { arm_exc_swi(c); }
-        else if (i & 0x10u) coproc_reg(c, i);
-        else undefined(c, i, "CDP");
+        if (i & (1u << 24)) {
+            arm_exc_swi(c);
+        } else if (i & 0x10u) {
+            coproc_reg(c, i);
+        } else {
+            undefined(c, i, "CDP");
+        }
         break;
     }
 }

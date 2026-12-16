@@ -4,11 +4,12 @@
 
 #include "machine.h"
 
-typedef struct NgHostOptions {
-    int headless;          /* no window: run flat out for max_cycles */
-    unsigned long long max_cycles;  /* 0 = unlimited */
+typedef struct NgHostOptions
+{
+    int headless;                  /* no window: run flat out for max_cycles */
+    unsigned long long max_cycles; /* 0 = unlimited */
     int scale;
-    int fullscreen;        /* start fullscreen (F11 toggles) */
+    int fullscreen; /* start fullscreen (F11 toggles) */
 } NgHostOptions;
 
 /* Returns the process exit code. */

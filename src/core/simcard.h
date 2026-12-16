@@ -11,25 +11,26 @@
 
 #include "ng_types.h"
 
-#define NG_SIM_IMSI_DEFAULT "001010123456789"
+#define NG_SIM_IMSI_DEFAULT  "001010123456789"
 #define NG_SIM_ICCID_DEFAULT "8900101234567890123"
-#define NG_SIM_MAX_OUT 300          /* bytes one received byte can produce */
+#define NG_SIM_MAX_OUT       300 /* bytes one received byte can produce */
 
 typedef struct NgSimFile NgSimFile;
 
-typedef struct NgSimCard {
-    u8 hdr[5];              /* command header: CLA INS P1 P2 P3 */
-    int hdr_n;              /* header bytes received */
-    u8 data[256];           /* command data (phone to card) */
-    int data_n, data_want;  /* received, expected; data_want < 0: header phase */
-    u16 df;                 /* current directory */
-    const NgSimFile *ef;    /* current elementary file, NULL if none */
-    int record;             /* current record (1-based), 0 if none */
-    u8 resp[64];            /* response a GET RESPONSE returns */
+typedef struct NgSimCard
+{
+    u8 hdr[5];             /* command header: CLA INS P1 P2 P3 */
+    int hdr_n;             /* header bytes received */
+    u8 data[256];          /* command data (phone to card) */
+    int data_n, data_want; /* received, expected; data_want < 0: header phase */
+    u16 df;                /* current directory */
+    const NgSimFile *ef;   /* current elementary file, NULL if none */
+    int record;            /* current record (1-based), 0 if none */
+    u8 resp[64];           /* response a GET RESPONSE returns */
     int resp_len;
-    u8 store[2048];         /* contents of the writable files */
-    char imsi[16];          /* digits */
-    char iccid[21];         /* digits */
+    u8 store[2048]; /* contents of the writable files */
+    char imsi[16];  /* digits */
+    char iccid[21]; /* digits */
 } NgSimCard;
 
 /* Sets up a card with the given IMSI and ICCID (digits; NULL: defaults). */

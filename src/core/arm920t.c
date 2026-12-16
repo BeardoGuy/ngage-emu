@@ -1,20 +1,28 @@
 /* ngage-emu: ARM920T core: state, modes, exceptions, memory path, run loop. */
 #include "arm920t.h"
-#include "timing.h"
 #include "log.h"
+#include "timing.h"
 
 #include <string.h>
 
 static int bank_of(u32 mode)
 {
     switch (mode & 0x1Fu) {
-    case ARM_MODE_USR: case ARM_MODE_SYS: return 0;
-    case ARM_MODE_FIQ: return 1;
-    case ARM_MODE_IRQ: return 2;
-    case ARM_MODE_SVC: return 3;
-    case ARM_MODE_ABT: return 4;
-    case ARM_MODE_UND: return 5;
-    default: return -1;
+    case ARM_MODE_USR:
+    case ARM_MODE_SYS:
+        return 0;
+    case ARM_MODE_FIQ:
+        return 1;
+    case ARM_MODE_IRQ:
+        return 2;
+    case ARM_MODE_SVC:
+        return 3;
+    case ARM_MODE_ABT:
+        return 4;
+    case ARM_MODE_UND:
+        return 5;
+    default:
+        return -1;
     }
 }
 
@@ -33,16 +41,24 @@ void arm_switch_mode(ArmCpu *c, u32 mode)
         ng_log(NG_LOG_WARN, "cpu: switch to reserved mode %02X at %08X", mode & 0x1F, c->pc);
         nb = ob < 0 ? 0 : ob;
     }
-    if (ob < 0) ob = 0;
+    if (ob < 0) {
+        ob = 0;
+    }
     if (ob != nb) {
         if (ob == 1) {
-            for (i = 0; i < 5; i++) { c->fiq_r8_12[i] = c->r[8 + i]; c->r[8 + i] = c->usr_r8_12[i]; }
+            for (i = 0; i < 5; i++) {
+                c->fiq_r8_12[i] = c->r[8 + i];
+                c->r[8 + i] = c->usr_r8_12[i];
+            }
         }
         c->bank_r13[ob] = c->r[13];
         c->bank_r14[ob] = c->r[14];
         c->bank_spsr[ob] = c->spsr;
         if (nb == 1) {
-            for (i = 0; i < 5; i++) { c->usr_r8_12[i] = c->r[8 + i]; c->r[8 + i] = c->fiq_r8_12[i]; }
+            for (i = 0; i < 5; i++) {
+                c->usr_r8_12[i] = c->r[8 + i];
+                c->r[8 + i] = c->fiq_r8_12[i];
+            }
         }
         c->r[13] = c->bank_r13[nb];
         c->r[14] = c->bank_r14[nb];
@@ -60,17 +76,28 @@ void arm_set_cpsr(ArmCpu *c, u32 value)
 u32 arm_get_user_reg(ArmCpu *c, int n)
 {
     int b = bank_of(c->cpsr);
-    if (n >= 8 && n <= 12 && b == 1) return c->usr_r8_12[n - 8];
-    if ((n == 13 || n == 14) && b > 0) return n == 13 ? c->bank_r13[0] : c->bank_r14[0];
+    if (n >= 8 && n <= 12 && b == 1) {
+        return c->usr_r8_12[n - 8];
+    }
+    if ((n == 13 || n == 14) && b > 0) {
+        return n == 13 ? c->bank_r13[0] : c->bank_r14[0];
+    }
     return c->r[n];
 }
 
 void arm_set_user_reg(ArmCpu *c, int n, u32 v)
 {
     int b = bank_of(c->cpsr);
-    if (n >= 8 && n <= 12 && b == 1) { c->usr_r8_12[n - 8] = v; return; }
+    if (n >= 8 && n <= 12 && b == 1) {
+        c->usr_r8_12[n - 8] = v;
+        return;
+    }
     if ((n == 13 || n == 14) && b > 0) {
-        if (n == 13) c->bank_r13[0] = v; else c->bank_r14[0] = v;
+        if (n == 13) {
+            c->bank_r13[0] = v;
+        } else {
+            c->bank_r14[0] = v;
+        }
         return;
     }
     c->r[n] = v;
@@ -87,7 +114,9 @@ void arm_write_pc(ArmCpu *c, u32 addr)
 void arm_use_reg(ArmCpu *c, int reg)
 {
     u64 now = c->cycles + (u64)c->insn_cycles;
-    if (c->reg_ready[reg] > now) c->insn_cycles += (int)(c->reg_ready[reg] - now);
+    if (c->reg_ready[reg] > now) {
+        c->insn_cycles += (int)(c->reg_ready[reg] - now);
+    }
 }
 
 void arm_loaded_reg(ArmCpu *c, int reg, int latency)
@@ -141,7 +170,9 @@ void arm_exc_data_abort(ArmCpu *c)
 
 static void data_fault(ArmCpu *c, u32 va, u32 fsr)
 {
-    if (c->abort) return;          /* only the first fault is recorded */
+    if (c->abort) {
+        return; /* only the first fault is recorded */
+    }
     c->abort = 1;
     c->cp15.dfsr = fsr;
     c->cp15.far = cp15_mva(c, va);
@@ -149,7 +180,9 @@ static void data_fault(ArmCpu *c, u32 va, u32 fsr)
 
 static int bus_check(ArmCpu *c)
 {
-    if (!c->bus->fault) return 1;
+    if (!c->bus->fault) {
+        return 1;
+    }
     c->bus->fault = 0;
     if (c->strict) {
         c->stop = ARM_STOP_BUS_FAULT;
@@ -169,13 +202,18 @@ u32 arm_read(ArmCpu *c, u32 va, int size, int user)
         return 0;
     }
     fsr = cp15_translate(c, va, 0, user, &pa, &cb);
-    if (fsr) { data_fault(c, va, fsr); return 0; }
+    if (fsr) {
+        data_fault(c, va, fsr);
+        return 0;
+    }
     /* Until the cache model lands, a cacheable access in an enabled
      * D-cache is treated as a hit (no memory cycles). See ACCURACY.md. */
     cached = (c->cp15.control & CR_C) && (c->cp15.control & CR_M) && (cb & 2);
     v = ng_bus_read(c->bus, pa & ~(u32)(size - 1), size, cached ? NULL : &cyc);
     if (!bus_check(c)) {
-        if (c->stop != ARM_STOP_BUS_FAULT) data_fault(c, va, 0x8);
+        if (c->stop != ARM_STOP_BUS_FAULT) {
+            data_fault(c, va, 0x8);
+        }
         return 0;
     }
     c->insn_cycles += cyc;
@@ -192,13 +230,18 @@ void arm_write(ArmCpu *c, u32 va, u32 value, int size, int user)
         return;
     }
     fsr = cp15_translate(c, va, 1, user, &pa, &cb);
-    if (fsr) { data_fault(c, va, fsr); return; }
+    if (fsr) {
+        data_fault(c, va, fsr);
+        return;
+    }
     /* Bufferable writes go to the write buffer and cost nothing at issue
      * until the write-buffer model lands. */
     ng_bus_write(c->bus, pa & ~(u32)(size - 1), value, size,
                  ((c->cp15.control & CR_M) && (cb & 1)) ? NULL : &cyc);
     if (!bus_check(c)) {
-        if (c->stop != ARM_STOP_BUS_FAULT) data_fault(c, va, 0x8);
+        if (c->stop != ARM_STOP_BUS_FAULT) {
+            data_fault(c, va, 0x8);
+        }
         return;
     }
     c->insn_cycles += cyc;
@@ -211,13 +254,19 @@ static int fetch(ArmCpu *c, u32 va, int size, u32 *out)
     u8 cb = 0;
     int cyc = 0, cached;
     fsr = cp15_translate(c, va, 2, (c->cpsr & 0x1Fu) == ARM_MODE_USR, &pa, &cb);
-    if (fsr) { c->cp15.ifsr = fsr; return 0; }
+    if (fsr) {
+        c->cp15.ifsr = fsr;
+        return 0;
+    }
     /* With the MMU off every fetch is cacheable when the I-cache is on. */
     cached = (c->cp15.control & CR_I) && (!(c->cp15.control & CR_M) || (cb & 2));
     *out = ng_bus_read(c->bus, pa, size, cached ? NULL : &cyc);
     if (c->bus->fault) {
         c->bus->fault = 0;
-        if (c->strict) { c->stop = ARM_STOP_BUS_FAULT; return -1; }
+        if (c->strict) {
+            c->stop = ARM_STOP_BUS_FAULT;
+            return -1;
+        }
         c->cp15.ifsr = 0x8;
         return 0;
     }
@@ -279,8 +328,12 @@ ArmStop arm_run(ArmCpu *c, u64 budget)
 
         if (c->wfi) {
             /* nIRQ/nFIQ wake the core regardless of the CPSR masks. */
-            if (c->irq_line || c->fiq_line) c->wfi = 0;
-            else { c->cycles = end; break; }
+            if (c->irq_line || c->fiq_line) {
+                c->wfi = 0;
+            } else {
+                c->cycles = end;
+                break;
+            }
         }
 
         c->pc = c->next_pc;
@@ -311,7 +364,9 @@ ArmStop arm_run(ArmCpu *c, u64 budget)
             if (off >= 0xCF4u && off <= 0xF38u &&
                 c->rom_hle(c, c->rom_hle_ctx, off)) {
                 c->cycles += (u64)(c->insn_cycles > 0 ? c->insn_cycles : 1);
-                if (c->stop) break;
+                if (c->stop) {
+                    break;
+                }
                 continue;
             }
         }
@@ -325,29 +380,41 @@ ArmStop arm_run(ArmCpu *c, u64 budget)
             c->next_pc = c->pc + 4u;
             c->r[15] = c->pc + 8u;
         }
-        if (f < 0) { c->next_pc = c->pc; break; }
+        if (f < 0) {
+            c->next_pc = c->pc;
+            break;
+        }
         if (f == 0) {
             exc_prefetch_abort(c);
         } else {
-            if (c->trace && c->cycles >= c->trace_from)
+            if (c->trace && c->cycles >= c->trace_from) {
                 ng_log(NG_LOG_TRACE, "%08X: %0*X  cpsr=%08X", c->pc,
                        (c->cpsr & PSR_T) ? 4 : 8, insn, c->cpsr);
-            if (c->cpsr & PSR_T) arm_exec_thumb(c, insn);
-            else arm_exec_arm(c, insn);
+            }
+            if (c->cpsr & PSR_T) {
+                arm_exec_thumb(c, insn);
+            } else {
+                arm_exec_arm(c, insn);
+            }
         }
         c->cycles += (u64)(c->insn_cycles > 0 ? c->insn_cycles : 1);
-        if (c->stop) break;
+        if (c->stop) {
+            break;
+        }
     }
-    if (!c->stop && c->cycles >= end) c->stop = ARM_STOP_BUDGET;
+    if (!c->stop && c->cycles >= end) {
+        c->stop = ARM_STOP_BUDGET;
+    }
     return c->stop;
 }
 
 void arm_dump(const ArmCpu *c)
 {
     int i;
-    for (i = 0; i < 16; i += 4)
+    for (i = 0; i < 16; i += 4) {
         ng_log(NG_LOG_INFO, "r%-2d=%08X r%-2d=%08X r%-2d=%08X r%-2d=%08X",
                i, c->r[i], i + 1, c->r[i + 1], i + 2, c->r[i + 2], i + 3, c->r[i + 3]);
+    }
     ng_log(NG_LOG_INFO, "pc=%08X cpsr=%08X spsr=%08X cycles=%llu",
            c->pc, c->cpsr, c->spsr, (unsigned long long)c->cycles);
     ng_log(NG_LOG_INFO, "cp15: ctrl=%08X ttb=%08X dacr=%08X dfsr=%08X ifsr=%08X far=%08X pid=%08X",

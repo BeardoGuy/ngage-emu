@@ -21,15 +21,15 @@
 // is visible here, so it answers with time: each load reads one word and
 // spins for a time that encodes 4 of its bits (see ngpeek_k.c). A word takes
 // 8 loads, about 3 seconds.
-#include <e32std.h>
 #include <e32base.h>
+#include <e32std.h>
 #include <f32file.h>
 
 extern "C" {
 #include "ngpeek_shared.h"
 }
-#include "ngpeek_ldd_image.h"
 #include "ngpeek_dll_image.h"
+#include "ngpeek_ldd_image.h"
 
 _LIT(KDir, "E:\\ngpeek\\");
 _LIT(KLogFile, "E:\\ngpeek\\ngpeek.txt");
@@ -39,15 +39,20 @@ _LIT(KLddFile, "C:\\System\\Libs\\NGPEEK.LDD");
 _LIT(KLddName, "NGPEEK");
 _LIT(KDllFile, "C:\\System\\Libs\\NGPEEKK.DLL");
 
-struct TDefaultRange { TUint32 iAddr; TUint32 iLength; TUint32 iWidth; };
+struct TDefaultRange
+{
+    TUint32 iAddr;
+    TUint32 iLength;
+    TUint32 iWidth;
+};
 
 // Safe first pass: memory the kernel itself relies on being mapped, kept
 // short because every word takes about 3 seconds.
 static const TDefaultRange KDefaults[] = {
-    { 0x00000000u, 0x20, 4 },    // exception vectors (low: CP15 control V is clear)
-    { 0x80000000u, 0x10, 4 },    // start of kernel data
-    { 0x58004740u, 0xC0, 4 },    // on-chip RAM where the bootstrap identified the flash chips
-    { 0x58120014u, 0x08, 4 },    // the clock pair the kernel (and Pulse) write together
+    { 0x00000000u, 0x20, 4 }, // exception vectors (low: CP15 control V is clear)
+    { 0x80000000u, 0x10, 4 }, // start of kernel data
+    { 0x58004740u, 0xC0, 4 }, // on-chip RAM where the bootstrap identified the flash chips
+    { 0x58120014u, 0x08, 4 }, // the clock pair the kernel (and Pulse) write together
 };
 
 _LIT(KDumpFile, "E:\\ngpeek\\dump%02d.bin");
@@ -57,10 +62,10 @@ static RFs gFs;
 static RFile gLog;
 
 // dump lines of ranges.txt
-static const TUint32 KDumpPiece = 0x40000;   // bytes per copy
+static const TUint32 KDumpPiece = 0x40000; // bytes per copy
 static TUint32 gDumpAddr[NGPEEK_MAX_RANGES], gDumpLen[NGPEEK_MAX_RANGES], gDumpWidth[NGPEEK_MAX_RANGES];
 static TInt gDumps;
-static TTime gStart;      // for the dump log's times
+static TTime gStart; // for the dump log's times
 
 static void Log(TRefByValue<const TDesC8> aFmt, ...)
 {
@@ -80,7 +85,10 @@ static TUint32 Rd32(const TUint8 *p)
 
 static void Wr32(TUint8 *p, TUint32 v)
 {
-    p[0] = (TUint8)v; p[1] = (TUint8)(v >> 8); p[2] = (TUint8)(v >> 16); p[3] = (TUint8)(v >> 24);
+    p[0] = (TUint8)v;
+    p[1] = (TUint8)(v >> 8);
+    p[2] = (TUint8)(v >> 16);
+    p[3] = (TUint8)(v >> 24);
 }
 
 // Reads E:\ngpeek\ranges.txt into the block. Returns the number of ranges.
@@ -98,22 +106,45 @@ static TInt ReadRanges(NgPeekBlock *aB)
             TUint32 v[3] = { 0, 0, 4 };
             TInt k = 0;
             TBool dump = EFalse;
-            while (!lex.Eos() && (lex.Peek() == ' ' || lex.Peek() == '\t')) lex.Inc();
-            if (lex.Peek() == 'd') {   // "dump"
-                while (!lex.Eos() && lex.Peek() != ' ' && lex.Peek() != '\t' && lex.Peek() != '\n') lex.Inc();
+            while (!lex.Eos() && (lex.Peek() == ' ' || lex.Peek() == '\t')) {
+                lex.Inc();
+            }
+            if (lex.Peek() == 'd') { // "dump"
+                while (!lex.Eos() && lex.Peek() != ' ' && lex.Peek() != '\t' && lex.Peek() != '\n') {
+                    lex.Inc();
+                }
                 dump = ETrue;
             }
             // one line: up to three hex numbers
             while (k < 3) {
-                while (!lex.Eos() && (lex.Peek() == ' ' || lex.Peek() == '\t')) lex.Inc();
-                if (lex.Eos() || lex.Peek() == '\r' || lex.Peek() == '\n' || lex.Peek() == '#') break;
-                if (lex.Peek() == '0') { lex.Inc(); if (lex.Peek() == 'x' || lex.Peek() == 'X') lex.Inc(); else lex.UnGet(); }
-                if (lex.Val(v[k], EHex) != KErrNone) break;
+                while (!lex.Eos() && (lex.Peek() == ' ' || lex.Peek() == '\t')) {
+                    lex.Inc();
+                }
+                if (lex.Eos() || lex.Peek() == '\r' || lex.Peek() == '\n' || lex.Peek() == '#') {
+                    break;
+                }
+                if (lex.Peek() == '0') {
+                    lex.Inc();
+                    if (lex.Peek() == 'x' || lex.Peek() == 'X') {
+                        lex.Inc();
+                    } else {
+                        lex.UnGet();
+                    }
+                }
+                if (lex.Val(v[k], EHex) != KErrNone) {
+                    break;
+                }
                 k++;
             }
-            while (!lex.Eos() && lex.Peek() != '\n') lex.Inc();
-            if (!lex.Eos()) lex.Inc();
-            if (k < 2 || v[1] == 0) continue;
+            while (!lex.Eos() && lex.Peek() != '\n') {
+                lex.Inc();
+            }
+            if (!lex.Eos()) {
+                lex.Inc();
+            }
+            if (k < 2 || v[1] == 0) {
+                continue;
+            }
             if (dump) {
                 if (gDumps < NGPEEK_MAX_RANGES) {
                     gDumpAddr[gDumps] = v[0] & ~3u;
@@ -126,13 +157,19 @@ static TInt ReadRanges(NgPeekBlock *aB)
             if (v[2] >= NGPEEK_SUM_MIN) {
                 v[2] &= ~3u;
                 v[1] -= v[1] % v[2];
-                if (!v[1]) continue;
+                if (!v[1]) {
+                    continue;
+                }
             } else {
-                if (v[2] != 1 && v[2] != 2) v[2] = 4;
+                if (v[2] != 1 && v[2] != 2) {
+                    v[2] = 4;
+                }
                 v[1] = (v[1] + v[2] - 1) & ~(v[2] - 1);
             }
             TUint32 bytes = v[2] >= NGPEEK_SUM_MIN ? v[1] / v[2] * 4 : v[1];
-            if (off + bytes > NGPEEK_DATA_SIZE) break;
+            if (off + bytes > NGPEEK_DATA_SIZE) {
+                break;
+            }
             aB->range[n].addr = v[0];
             aB->range[n].length = v[1];
             aB->range[n].width = v[2];
@@ -141,7 +178,9 @@ static TInt ReadRanges(NgPeekBlock *aB)
             n++;
         }
         Log(_L8("ranges from E:\\ngpeek\\ranges.txt: %d, dumps: %d"), n, gDumps);
-        if (n || gDumps) return n;
+        if (n || gDumps) {
+            return n;
+        }
     }
     for (TUint i = 0; i < sizeof KDefaults / sizeof KDefaults[0]; i++) {
         aB->range[n].addr = KDefaults[i].iAddr;
@@ -173,7 +212,9 @@ static TInt WriteImage(const TDesC &aPath, const TDesC8 &aImage)
             }
         }
         f.Close();
-        if (same) return KErrNone;
+        if (same) {
+            return KErrNone;
+        }
     }
     gFs.MkDirAll(KLddDir);
     TInt r = f.Replace(gFs, aPath, EFileWrite);
@@ -186,21 +227,30 @@ static TInt WriteImage(const TDesC &aPath, const TDesC8 &aImage)
 
 // The stub driver with the ranges patched in; word and shift change per load.
 static HBufC8 *gLdd;
-static TUint32 gSlot;     // offset of the request in gLdd
+static TUint32 gSlot; // offset of the request in gLdd
 
 static TInt PrepareDriver(const NgPeekBlock *aPlan)
 {
     delete gLdd;
     gLdd = HBufC8::New(sizeof ngpeek_ldd);
-    if (!gLdd) return KErrNoMemory;
+    if (!gLdd) {
+        return KErrNoMemory;
+    }
     TPtr8 p = gLdd->Des();
     p.Copy(ngpeek_ldd, sizeof ngpeek_ldd);
     TUint8 *d = (TUint8 *)p.Ptr();
     TUint32 codeSize = Rd32(d + 0x30), codeOff = Rd32(d + 0x64);
     gSlot = 0;
-    for (TUint32 o = codeOff; o + sizeof(NgPeekRequest) <= codeOff + codeSize; o += 4)
-        if (Rd32(d + o) == NGPEEK_SLOT_MAGIC) { gSlot = o; break; }
-    if (!gSlot) { Log(_L8("driver image: no request slot found")); return KErrCorrupt; }
+    for (TUint32 o = codeOff; o + sizeof(NgPeekRequest) <= codeOff + codeSize; o += 4) {
+        if (Rd32(d + o) == NGPEEK_SLOT_MAGIC) {
+            gSlot = o;
+            break;
+        }
+    }
+    if (!gSlot) {
+        Log(_L8("driver image: no request slot found"));
+        return KErrCorrupt;
+    }
     Wr32(d + gSlot + 12, aPlan->nranges);
     for (TUint i = 0; i < aPlan->nranges; i++) {
         TUint8 *r = d + gSlot + 16 + i * sizeof(NgPeekRange);
@@ -220,17 +270,26 @@ static TInt LoadOnce(TUint32 aWord, TUint32 aShift)
     TUint32 codeSize = Rd32(d + 0x30), codeOff = Rd32(d + 0x64);
     Wr32(d + gSlot + 4, aWord);
     Wr32(d + gSlot + 8, aShift);
-    TUint32 sum = 0;                            // iCheckSumCode: sum of code words
-    for (TUint32 o = codeOff; o + 4 <= codeOff + codeSize; o += 4) sum += Rd32(d + o);
+    TUint32 sum = 0; // iCheckSumCode: sum of code words
+    for (TUint32 o = codeOff; o + 4 <= codeOff + codeSize; o += 4) {
+        sum += Rd32(d + o);
+    }
     Wr32(d + 0x18, sum);
     TInt r = WriteImage(KLddFile, p);
-    if (r != KErrNone) return r;
+    if (r != KErrNone) {
+        return r;
+    }
     TTime t0, t1;
     t0.UniversalTime();
     r = User::LoadLogicalDevice(KLddFile);
     t1.UniversalTime();
-    if (r == KErrNone) { User::FreeLogicalDevice(KLddName); return KErrGeneral; }
-    if (r != KErrNoMemory) return r;
+    if (r == KErrNone) {
+        User::FreeLogicalDevice(KLddName);
+        return KErrGeneral;
+    }
+    if (r != KErrNoMemory) {
+        return r;
+    }
     return t1.MicroSecondsFrom(t0).Int64().GetTInt();
 }
 
@@ -242,7 +301,10 @@ static TInt Dump()
 {
     RChunk c;
     TInt r = c.CreateGlobal(KDumpChunk, KDumpPiece, KDumpPiece);
-    if (r != KErrNone) { Log(_L8("dump chunk: %d"), r); return r; }
+    if (r != KErrNone) {
+        Log(_L8("dump chunk: %d"), r);
+        return r;
+    }
     TUint8 *base = c.Base();
     Log(_L8("dump chunk at %08x"), (TUint32)base);
     TUint32 total = 0;
@@ -253,10 +315,15 @@ static TInt Dump()
             gDumpAddr[i], gDumpLen[i], gDumpWidth[i], piece);
         for (TUint32 done = 0; done < gDumpLen[i] && r == KErrNone; done += KDumpPiece) {
             TUint32 n = gDumpLen[i] - done;
-            if (n > KDumpPiece) n = KDumpPiece;
+            if (n > KDumpPiece) {
+                n = KDumpPiece;
+            }
             Mem::Fill(base, n, 0xA5);
             NgPeekBlock *one = (NgPeekBlock *)User::Alloc(sizeof(NgPeekBlock));
-            if (!one) { r = KErrNoMemory; break; }
+            if (!one) {
+                r = KErrNoMemory;
+                break;
+            }
             Mem::FillZ(one, sizeof(NgPeekBlock));
             one->nranges = 1;
             one->range[0].addr = gDumpAddr[i] + done;
@@ -266,23 +333,37 @@ static TInt Dump()
             r = PrepareDriver(one);
             User::Free(one);
             TTime now;
-            if (r == KErrNone) r = LoadOnce(NGPEEK_WORD_COPY, 0);
+            if (r == KErrNone) {
+                r = LoadOnce(NGPEEK_WORD_COPY, 0);
+            }
             now.UniversalTime();
-            if (r < 0) { Log(_L8("dump load: %d"), r); break; }
+            if (r < 0) {
+                Log(_L8("dump load: %d"), r);
+                break;
+            }
             Log(_L8("dump%02d.bin: load took %d us, finished at %d us"), piece, r,
                 (TInt)(now.Int64() - gStart.Int64()).GetTInt());
             TBuf<32> name;
             name.Format(KDumpFile, piece++);
             RFile f;
             r = f.Replace(gFs, name, EFileWrite);
-            if (r == KErrNone) { r = f.Write(TPtrC8(base, n)); f.Close(); }
-            if (r != KErrNone) { Log(_L8("dump file: %d"), r); break; }
+            if (r == KErrNone) {
+                r = f.Write(TPtrC8(base, n));
+                f.Close();
+            }
+            if (r != KErrNone) {
+                Log(_L8("dump file: %d"), r);
+                break;
+            }
             total += n;
         }
     }
     TUint32 k;
-    for (k = 0; k < 64 && k < total && base[k] == 0xA5; k++) { }
-    if (k == 64) Log(_L8("dump: the last piece still holds the fill pattern, so the copy did not happen"));
+    for (k = 0; k < 64 && k < total && base[k] == 0xA5; k++) {
+    }
+    if (k == 64) {
+        Log(_L8("dump: the last piece still holds the fill pattern, so the copy did not happen"));
+    }
     Log(_L8("dump: %x bytes in %d files"), total, piece);
     c.Close();
     delete gLdd;
@@ -292,15 +373,24 @@ static TInt Dump()
 
 static TInt Median3(TInt a, TInt b, TInt c)
 {
-    if (a > b) { TInt t = a; a = b; b = t; }
-    if (b > c) b = c;
+    if (a > b) {
+        TInt t = a;
+        a = b;
+        b = t;
+    }
+    if (b > c) {
+        b = c;
+    }
     return a > b ? a : b;
 }
 
 static TInt Run()
 {
     NgPeekBlock *plan = (NgPeekBlock *)User::Alloc(sizeof(NgPeekBlock));
-    if (!plan) { Log(_L8("out of memory")); return KErrNoMemory; }
+    if (!plan) {
+        Log(_L8("out of memory"));
+        return KErrNoMemory;
+    }
     Mem::FillZ(plan, sizeof(NgPeekBlock));
     plan->nranges = ReadRanges(plan);
     TUint32 words = NGPEEK_CPU_WORDS;
@@ -311,10 +401,19 @@ static TInt Run()
     TInt r = WriteImage(KDllFile, TPtrC8(ngpeek_dll, sizeof ngpeek_dll));
     if (r == KErrNone && gDumps) {
         r = Dump();
-        if (r != KErrNone || !plan->nranges) { User::Free(plan); return r; }
+        if (r != KErrNone || !plan->nranges) {
+            User::Free(plan);
+            return r;
+        }
     }
-    if (r == KErrNone) r = PrepareDriver(plan);
-    if (r != KErrNone) { Log(_L8("writing the driver: %d"), r); User::Free(plan); return r; }
+    if (r == KErrNone) {
+        r = PrepareDriver(plan);
+    }
+    if (r != KErrNone) {
+        Log(_L8("writing the driver: %d"), r);
+        User::Free(plan);
+        return r;
+    }
 
     // calibration: level 0 and level 15, three of each
     Log(_L8("loading the driver (if the phone restarts now, the last plan line is the culprit)"));
@@ -331,27 +430,42 @@ static TInt Run()
     TInt t0 = Median3(lo[0], lo[1], lo[2]), t15 = Median3(hi[0], hi[1], hi[2]);
     TInt step = (t15 - t0) / 15;
     Log(_L8("calibration: level 0 %d us, level 15 %d us, step %d us"), t0, t15, step);
-    if (step < 20000) { Log(_L8("steps too small to tell apart")); User::Free(plan); return KErrGeneral; }
+    if (step < 20000) {
+        Log(_L8("steps too small to tell apart"));
+        User::Free(plan);
+        return KErrGeneral;
+    }
 
-    TUint32 worst = 0;   // largest distance from a level, in percent of a step
+    TUint32 worst = 0; // largest distance from a level, in percent of a step
     for (TUint32 w = 0; w < words; w++) {
         TUint32 v = 0;
         for (TUint32 sh = 0; sh < 32; sh += 4) {
             TInt t = LoadOnce(w, sh);
-            if (t < 0) { Log(_L8("word %d: load failed %d"), w, t); User::Free(plan); return t; }
+            if (t < 0) {
+                Log(_L8("word %d: load failed %d"), w, t);
+                User::Free(plan);
+                return t;
+            }
             TInt x = t - t0;
             TInt level = (x + step / 2) / step;
-            if (level < 0) level = 0;
-            if (level > 15) level = 15;
+            if (level < 0) {
+                level = 0;
+            }
+            if (level > 15) {
+                level = 15;
+            }
             TInt off = x - level * step;
             TUint32 pct = (TUint32)((off < 0 ? -off : off) * 100 / step);
-            if (pct > worst) worst = pct;
+            if (pct > worst) {
+                worst = pct;
+            }
             v |= (TUint32)level << sh;
         }
         if (w < NGPEEK_CPU_WORDS) {
             static const char *const KNames[NGPEEK_CPU_WORDS] = {
                 "cpsr", "cp15 id", "cp15 cache type", "cp15 control", "cp15 ttb", "cp15 dacr", "cp15 dfsr",
-                "cp15 ifsr", "cp15 far", "cp15 dlock", "cp15 ilock", "cp15 dtlb lock", "cp15 itlb lock", "cp15 pid" };
+                "cp15 ifsr", "cp15 far", "cp15 dlock", "cp15 ilock", "cp15 dtlb lock", "cp15 itlb lock", "cp15 pid"
+            };
             TPtrC8 name((const TUint8 *)KNames[w]);
             Log(_L8("%S %08x"), &name, v);
         } else {
@@ -363,7 +477,10 @@ static TInt Run()
                         plan->range[i].width, v);
                     break;
                 }
-                if (k < n) { Log(_L8("%08x: %08x"), plan->range[i].addr + 4 * k, v); break; }
+                if (k < n) {
+                    Log(_L8("%08x: %08x"), plan->range[i].addr + 4 * k, v);
+                    break;
+                }
                 k -= n;
             }
         }
@@ -375,7 +492,9 @@ static TInt Run()
 
 GLDEF_C TInt E32Main()
 {
-    if (gFs.Connect() != KErrNone) return 1;
+    if (gFs.Connect() != KErrNone) {
+        return 1;
+    }
     gFs.MkDirAll(KDir);
     if (gLog.Replace(gFs, KLogFile, EFileWrite | EFileShareAny) != KErrNone) {
         gFs.Close();

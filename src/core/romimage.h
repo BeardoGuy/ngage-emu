@@ -9,17 +9,18 @@
 
 #define NG_ROM_BASE_EKA1 0x50000000u
 
-typedef struct NgRomInfo {
-    u64 time;          /* build time, microseconds since 0001-01-01 */
-    u32 rom_base;      /* linear address the image is linked at */
+typedef struct NgRomInfo
+{
+    u64 time;     /* build time, microseconds since 0001-01-01 */
+    u32 rom_base; /* linear address the image is linked at */
     u32 rom_size;
-    u32 root_dir;      /* root directory list (Z: drive) */
-    u32 kern_data;     /* kernel data address */
+    u32 root_dir;  /* root directory list (Z: drive) */
+    u32 kern_data; /* kernel data address */
     u32 kern_limit;
-    u32 primary;       /* primary file (kernel) */
-    u32 secondary;     /* secondary file */
+    u32 primary;   /* primary file (kernel) */
+    u32 secondary; /* secondary file */
     u32 checksum;
-    u32 reset_target;  /* where the reset vector branches to (offset) */
+    u32 reset_target; /* where the reset vector branches to (offset) */
 } NgRomInfo;
 
 /* Returns 1 if data is a plausible N-Gage Symbian ROM image. On failure

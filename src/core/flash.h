@@ -11,27 +11,28 @@
 
 #include "bus.h"
 
-typedef struct NgFlash {
+typedef struct NgFlash
+{
     NgBus *bus;
     const char *name;
-    u32 base;               /* physical address of the part */
-    const u8 *array;        /* initial contents (little-endian 16-bit words) */
-    u8 *ram;                /* writable overlay, allocated on first program/erase */
-    u32 size;               /* bytes of array present */
-    int cycle;              /* position in a command sequence */
-    int autoselect;         /* 1 while in autoselect (ID) mode */
-    u32 config;             /* burst configuration register (A12-A19) */
-    int status;             /* 1 while reads return the Intel ready status */
-    int lock_setup;         /* 1 after an Intel 0x60 lock/config setup */
+    u32 base;        /* physical address of the part */
+    const u8 *array; /* initial contents (little-endian 16-bit words) */
+    u8 *ram;         /* writable overlay, allocated on first program/erase */
+    u32 size;        /* bytes of array present */
+    int cycle;       /* position in a command sequence */
+    int autoselect;  /* 1 while in autoselect (ID) mode */
+    u32 config;      /* burst configuration register (A12-A19) */
+    int status;      /* 1 while reads return the Intel ready status */
+    int lock_setup;  /* 1 after an Intel 0x60 lock/config setup */
     /* Embedded sector erase in progress (see flash.c). */
-    const u64 *now;         /* CPU cycle counter; NULL = erase is instant */
-    const u32 *hz;          /* CPU clock, to turn erase time into cycles */
-    int erasing;            /* 1 from the 0x30 command until the erase ends */
-    int suspended;          /* 1 while the erase is suspended (0xB0) */
-    u32 erase_sector;       /* byte offset of the sector being erased */
-    u64 erase_end;          /* cycle the erase finishes (while not suspended) */
-    u64 erase_left;         /* cycles still to go while suspended */
-    u16 toggle;             /* DQ6/DQ2 toggle-bit state */
+    const u64 *now;   /* CPU cycle counter; NULL = erase is instant */
+    const u32 *hz;    /* CPU clock, to turn erase time into cycles */
+    int erasing;      /* 1 from the 0x30 command until the erase ends */
+    int suspended;    /* 1 while the erase is suspended (0xB0) */
+    u32 erase_sector; /* byte offset of the sector being erased */
+    u64 erase_end;    /* cycle the erase finishes (while not suspended) */
+    u64 erase_left;   /* cycles still to go while suspended */
+    u16 toggle;       /* DQ6/DQ2 toggle-bit state */
 } NgFlash;
 
 /* Maps the part at `base` with room for 8 MB; `array` may be shorter (the

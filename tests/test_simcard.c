@@ -1,7 +1,7 @@
 /* Tests for the SIM card model (simcard.c): the exchange ENOS performs at
  * start-up, byte for byte (T=0, ISO/IEC 7816-3; commands from GSM 11.11). */
-#include "test.h"
 #include "simcard.h"
+#include "test.h"
 
 #include <string.h>
 
@@ -13,15 +13,18 @@ static int got_n;
 static void send(const u8 *b, int n)
 {
     int i;
-    for (i = 0; i < n; i++)
+    for (i = 0; i < n; i++) {
         got_n += ng_simcard_byte(&card, b[i], got + got_n);
+    }
 }
 
 static void apdu(const u8 *hdr, const u8 *data, int data_n)
 {
     got_n = 0;
     send(hdr, 5);
-    if (data_n) send(data, data_n);
+    if (data_n) {
+        send(data, data_n);
+    }
 }
 
 static void sw(const char *name, u8 sw1, u8 sw2)

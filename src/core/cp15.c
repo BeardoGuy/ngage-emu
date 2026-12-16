@@ -19,7 +19,7 @@
  * the cache maintenance operations of the ARM915T are not modelled yet. */
 #define ARM920T_ID         0x54029152u
 #define ARM920T_CACHE_TYPE 0x05109149u
-#define CR_SBO             0x00000078u  /* bits 6:3 read as one */
+#define CR_SBO             0x00000078u /* bits 6:3 read as one */
 
 void cp15_reset(ArmCpu *c)
 {
@@ -41,8 +41,11 @@ u32 cp15_mva(const ArmCpu *c, u32 va)
 static void tlb_invalidate_all(ArmTlb *t)
 {
     int i;
-    for (i = 0; i < ARM_TLB_ENTRIES; i++)
-        if (!t->e[i].preserve) t->e[i].valid = 0;
+    for (i = 0; i < ARM_TLB_ENTRIES; i++) {
+        if (!t->e[i].preserve) {
+            t->e[i].valid = 0;
+        }
+    }
 }
 
 static void tlb_invalidate_mva(ArmTlb *t, u32 mva)
@@ -50,7 +53,9 @@ static void tlb_invalidate_mva(ArmTlb *t, u32 mva)
     int i;
     for (i = 0; i < ARM_TLB_ENTRIES; i++) {
         ArmTlbEntry *e = &t->e[i];
-        if (e->valid && ((mva & e->mask) == e->mva)) e->valid = 0;
+        if (e->valid && ((mva & e->mask) == e->mva)) {
+            e->valid = 0;
+        }
     }
 }
 
@@ -59,7 +64,9 @@ static ArmTlbEntry *tlb_lookup(ArmTlb *t, u32 mva)
     int i;
     for (i = 0; i < ARM_TLB_ENTRIES; i++) {
         ArmTlbEntry *e = &t->e[i];
-        if (e->valid && ((mva & e->mask) == e->mva)) return e;
+        if (e->valid && ((mva & e->mask) == e->mva)) {
+            return e;
+        }
     }
     return NULL;
 }
@@ -70,7 +77,9 @@ static ArmTlbEntry *tlb_victim(ArmTlb *t)
     u32 victim = (t->lockdown >> 20) & 63u;
     ArmTlbEntry *e = &t->e[victim];
     victim++;
-    if (victim >= ARM_TLB_ENTRIES) victim = base;
+    if (victim >= ARM_TLB_ENTRIES) {
+        victim = base;
+    }
     t->lockdown = (t->lockdown & ~(63u << 20)) | (victim << 20);
     return e;
 }
@@ -80,15 +89,23 @@ static ArmTlbEntry *tlb_victim(ArmTlb *t)
 static int ap_allows(u32 ctrl, int ap, int user, int write)
 {
     switch (ap) {
-    case 0: {
+    case 0:
+    {
         int s = (ctrl & CR_S) != 0, r = (ctrl & CR_R) != 0;
-        if (s && !r) return !user && !write;
-        if (!s && r) return !write;
-        return 0;   /* S=R=1 is UNPREDICTABLE; treat as no access */
+        if (s && !r) {
+            return !user && !write;
+        }
+        if (!s && r) {
+            return !write;
+        }
+        return 0; /* S=R=1 is UNPREDICTABLE; treat as no access */
     }
-    case 1: return !user;
-    case 2: return !user || !write;
-    default: return 1;
+    case 1:
+        return !user;
+    case 2:
+        return !user || !write;
+    default:
+        return 1;
     }
 }
 
@@ -99,7 +116,9 @@ static u32 walk_read(ArmCpu *c, u32 pa, int *ok)
     c->insn_cycles += cyc;
     if (c->bus->fault) {
         c->bus->fault = 0;
-        if (c->strict) c->stop = ARM_STOP_BUS_FAULT;
+        if (c->strict) {
+            c->stop = ARM_STOP_BUS_FAULT;
+        }
         *ok = 0;
     } else {
         *ok = 1;
@@ -114,14 +133,16 @@ static u32 walk(ArmCpu *c, u32 mva, ArmTlbEntry *e)
     u32 l1, l2, dom, l2addr;
     u32 l1addr = (c->cp15.ttb & 0xFFFFC000u) | ((mva >> 18) & 0x3FFCu);
     l1 = walk_read(c, l1addr, &ok);
-    if (!ok) return 0xC;                 /* external abort on 1st-level walk */
+    if (!ok) {
+        return 0xC; /* external abort on 1st-level walk */
+    }
     dom = (l1 >> 5) & 15u;
     memset(e, 0, sizeof *e);
     e->domain = (u8)dom;
     switch (l1 & 3u) {
     case 0:
-        return 0x5;                      /* section translation fault */
-    case 2:                              /* section, 1 MB */
+        return 0x5; /* section translation fault */
+    case 2:         /* section, 1 MB */
         e->mva = mva & 0xFFF00000u;
         e->mask = 0xFFF00000u;
         e->pa = l1 & 0xFFF00000u;
@@ -130,31 +151,33 @@ static u32 walk(ArmCpu *c, u32 mva, ArmTlbEntry *e)
         e->sub_shift = 0;
         e->valid = 1;
         return 0;
-    case 1:                              /* coarse page table */
+    case 1: /* coarse page table */
         l2addr = (l1 & 0xFFFFFC00u) | ((mva >> 10) & 0x3FCu);
         break;
-    default:                             /* fine page table */
+    default: /* fine page table */
         l2addr = (l1 & 0xFFFFF000u) | ((mva >> 8) & 0xFFCu);
         break;
     }
     l2 = walk_read(c, l2addr, &ok);
-    if (!ok) return 0xE | (dom << 4);    /* external abort on 2nd-level walk */
+    if (!ok) {
+        return 0xE | (dom << 4); /* external abort on 2nd-level walk */
+    }
     switch (l2 & 3u) {
     case 0:
-        return 0x7 | (dom << 4);         /* page translation fault */
-    case 1:                              /* large page, 64 KB */
+        return 0x7 | (dom << 4); /* page translation fault */
+    case 1:                      /* large page, 64 KB */
         e->mva = mva & 0xFFFF0000u;
         e->mask = 0xFFFF0000u;
         e->pa = l2 & 0xFFFF0000u;
         e->sub_shift = 14;
         break;
-    case 2:                              /* small page, 4 KB */
+    case 2: /* small page, 4 KB */
         e->mva = mva & 0xFFFFF000u;
         e->mask = 0xFFFFF000u;
         e->pa = l2 & 0xFFFFF000u;
         e->sub_shift = 10;
         break;
-    default:                             /* tiny page, 1 KB */
+    default: /* tiny page, 1 KB */
         if ((l1 & 3u) == 1u) {
             /* Tiny page descriptor in a coarse table: not defined. */
             ng_log(NG_LOG_WARN, "mmu: tiny descriptor in coarse table, mva %08X", mva);
@@ -193,7 +216,9 @@ u32 cp15_translate(ArmCpu *c, u32 va, int access, int user, u32 *pa, u8 *cb)
     e = tlb_lookup(tlb, mva);
     if (!e) {
         fsr = walk(c, mva, &tmp);
-        if (fsr) return fsr;
+        if (fsr) {
+            return fsr;
+        }
         e = tlb_victim(tlb);
         *e = tmp;
         e->preserve = (u8)(tlb->lockdown & 1u);
@@ -206,8 +231,9 @@ u32 cp15_translate(ArmCpu *c, u32 va, int access, int user, u32 *pa, u8 *cb)
     }
     if (dmode == 1) {
         ap = e->ap[e->sub_shift ? ((mva >> e->sub_shift) & 3u) : 0u];
-        if (!ap_allows(c->cp15.control, ap, user, access == 1))
+        if (!ap_allows(c->cp15.control, ap, user, access == 1)) {
             return (section ? 0xDu : 0xFu) | ((u32)e->domain << 4);
+        }
     }
     *pa = e->pa | (mva & ~e->mask);
     *cb = e->cb;
@@ -219,18 +245,40 @@ u32 cp15_translate(ArmCpu *c, u32 va, int access, int user, u32 *pa, u8 *cb)
 int cp15_mrc(ArmCpu *c, int opc1, int crn, int crm, int opc2, u32 *out)
 {
     ArmCp15 *p = &c->cp15;
-    if (opc1 != 0) return 0;
+    if (opc1 != 0) {
+        return 0;
+    }
     switch (crn) {
-    case 0: *out = (opc2 == 1) ? ARM920T_CACHE_TYPE : ARM920T_ID; return 1;
-    case 1: *out = p->control; return 1;
-    case 2: *out = p->ttb; return 1;
-    case 3: *out = p->dacr; return 1;
-    case 5: *out = (opc2 == 1) ? p->ifsr : p->dfsr; return 1;
-    case 6: *out = p->far; return 1;
-    case 9: *out = (opc2 == 1) ? p->icache_lock : p->dcache_lock; return 1;
-    case 10: *out = (opc2 == 1) ? p->itlb.lockdown : p->dtlb.lockdown; return 1;
-    case 13: *out = p->fcse_pid; return 1;
-    case 15: *out = p->c15_test; return 1;
+    case 0:
+        *out = (opc2 == 1) ? ARM920T_CACHE_TYPE : ARM920T_ID;
+        return 1;
+    case 1:
+        *out = p->control;
+        return 1;
+    case 2:
+        *out = p->ttb;
+        return 1;
+    case 3:
+        *out = p->dacr;
+        return 1;
+    case 5:
+        *out = (opc2 == 1) ? p->ifsr : p->dfsr;
+        return 1;
+    case 6:
+        *out = p->far;
+        return 1;
+    case 9:
+        *out = (opc2 == 1) ? p->icache_lock : p->dcache_lock;
+        return 1;
+    case 10:
+        *out = (opc2 == 1) ? p->itlb.lockdown : p->dtlb.lockdown;
+        return 1;
+    case 13:
+        *out = p->fcse_pid;
+        return 1;
+    case 15:
+        *out = p->c15_test;
+        return 1;
     default:
         ng_log(NG_LOG_WARN, "cp15: MRC c%d,c%d,%d unmodelled (pc %08X)", crn, crm, opc2, c->pc);
         *out = 0;
@@ -241,7 +289,9 @@ int cp15_mrc(ArmCpu *c, int opc1, int crn, int crm, int opc2, u32 *out)
 int cp15_mcr(ArmCpu *c, int opc1, int crn, int crm, int opc2, u32 v)
 {
     ArmCp15 *p = &c->cp15;
-    if (opc1 != 0) return 0;
+    if (opc1 != 0) {
+        return 0;
+    }
     switch (crn) {
     case 1:
         if ((v ^ p->control) & CR_B) {
@@ -250,33 +300,74 @@ int cp15_mcr(ArmCpu *c, int opc1, int crn, int crm, int opc2, u32 v)
         }
         p->control = (v & 0xC0007387u) | CR_SBO;
         return 1;
-    case 2: p->ttb = v & 0xFFFFC000u; return 1;
-    case 3: p->dacr = v; return 1;
-    case 5: if (opc2 == 1) p->ifsr = v; else p->dfsr = v; return 1;
-    case 6: p->far = v; return 1;
+    case 2:
+        p->ttb = v & 0xFFFFC000u;
+        return 1;
+    case 3:
+        p->dacr = v;
+        return 1;
+    case 5:
+        if (opc2 == 1) {
+            p->ifsr = v;
+        } else {
+            p->dfsr = v;
+        }
+        return 1;
+    case 6:
+        p->far = v;
+        return 1;
     case 7:
-        if (crm == 0 && opc2 == 4) { c->wfi = 1; return 1; }   /* wait for interrupt */
+        if (crm == 0 && opc2 == 4) {
+            c->wfi = 1;
+            return 1;
+        } /* wait for interrupt */
         /* Cache and write-buffer maintenance. No architectural effect
          * until the cache model lands; see ACCURACY.md. */
         return 1;
     case 8:
         switch ((crm << 4) | opc2) {
-        case 0x70: tlb_invalidate_all(&p->itlb); tlb_invalidate_all(&p->dtlb); return 1;
-        case 0x50: tlb_invalidate_all(&p->itlb); return 1;
-        case 0x51: tlb_invalidate_mva(&p->itlb, v); return 1;
-        case 0x60: tlb_invalidate_all(&p->dtlb); return 1;
-        case 0x61: tlb_invalidate_mva(&p->dtlb, v); return 1;
-        default: break;
+        case 0x70:
+            tlb_invalidate_all(&p->itlb);
+            tlb_invalidate_all(&p->dtlb);
+            return 1;
+        case 0x50:
+            tlb_invalidate_all(&p->itlb);
+            return 1;
+        case 0x51:
+            tlb_invalidate_mva(&p->itlb, v);
+            return 1;
+        case 0x60:
+            tlb_invalidate_all(&p->dtlb);
+            return 1;
+        case 0x61:
+            tlb_invalidate_mva(&p->dtlb, v);
+            return 1;
+        default:
+            break;
         }
         break;
-    case 9: if (opc2 == 1) p->icache_lock = v; else p->dcache_lock = v; return 1;
-    case 10:
-        if (opc2 == 1) p->itlb.lockdown = v & 0xFFF00001u;
-        else p->dtlb.lockdown = v & 0xFFF00001u;
+    case 9:
+        if (opc2 == 1) {
+            p->icache_lock = v;
+        } else {
+            p->dcache_lock = v;
+        }
         return 1;
-    case 13: p->fcse_pid = v & 0xFE000000u; return 1;
-    case 15: p->c15_test = v; return 1;
-    default: break;
+    case 10:
+        if (opc2 == 1) {
+            p->itlb.lockdown = v & 0xFFF00001u;
+        } else {
+            p->dtlb.lockdown = v & 0xFFF00001u;
+        }
+        return 1;
+    case 13:
+        p->fcse_pid = v & 0xFE000000u;
+        return 1;
+    case 15:
+        p->c15_test = v;
+        return 1;
+    default:
+        break;
     }
     ng_log(NG_LOG_WARN, "cp15: MCR c%d,c%d,%d = %08X unmodelled (pc %08X)", crn, crm, opc2, v, c->pc);
     return 1;

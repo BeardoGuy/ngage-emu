@@ -28,15 +28,16 @@
 #include <stddef.h>
 
 #define NG_FLASH_CHIPS       3
-#define NG_FLASH_CHIP_SIZE   0x00800000u           /* 64 Mbit */
-#define NG_FLASH_CHIP_STRIDE 0x02000000u           /* chip-select spacing */
+#define NG_FLASH_CHIP_SIZE   0x00800000u /* 64 Mbit */
+#define NG_FLASH_CHIP_STRIDE 0x02000000u /* chip-select spacing */
 #define NG_FLASH_IMAGE_SIZE  (NG_FLASH_CHIPS * NG_FLASH_CHIP_SIZE)
 
-typedef struct NgFwInfo {
-    char name[64];       /* the header's 0xC3 name */
-    int has_loader;      /* 1 for the MCU file (it carries a 0x25 loader) */
-    u32 blocks;          /* 0x14 blocks */
-    u32 bytes;           /* flash bytes they hold */
+typedef struct NgFwInfo
+{
+    char name[64];  /* the header's 0xC3 name */
+    int has_loader; /* 1 for the MCU file (it carries a 0x25 loader) */
+    u32 blocks;     /* 0x14 blocks */
+    u32 bytes;      /* flash bytes they hold */
 } NgFwInfo;
 
 /* Checks a firmware file without writing anything. Returns 1, or 0 with a

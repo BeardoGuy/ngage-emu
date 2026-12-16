@@ -41,15 +41,21 @@ static u32 read_cpsr(void)
 static void spin(u32 n)
 {
     volatile u32 i;
-    for (i = 0; i < n; i++) { }
+    for (i = 0; i < n; i++) {
+    }
 }
 
 /* Result words of a range, without a division (no runtime library here). */
 static u32 range_words(const volatile NgPeekRange *r)
 {
     u32 n = 0, left = r->length;
-    if (r->width < NGPEEK_SUM_MIN) return (r->length + 3) >> 2;
-    while (left >= r->width) { left -= r->width; n++; }
+    if (r->width < NGPEEK_SUM_MIN) {
+        return (r->length + 3) >> 2;
+    }
+    while (left >= r->width) {
+        left -= r->width;
+        n++;
+    }
     return n;
 }
 
@@ -57,20 +63,34 @@ static u32 read_word(const volatile NgPeekRequest *req, u32 index)
 {
     u32 i, j;
     switch (index) {
-    case 0: return read_cpsr();
-    case 1: return MRC(c0, c0, 0);
-    case 2: return MRC(c0, c0, 1);
-    case 3: return MRC(c1, c0, 0);
-    case 4: return MRC(c2, c0, 0);
-    case 5: return MRC(c3, c0, 0);
-    case 6: return MRC(c5, c0, 0);
-    case 7: return MRC(c5, c0, 1);
-    case 8: return MRC(c6, c0, 0);
-    case 9: return MRC(c9, c0, 0);
-    case 10: return MRC(c9, c0, 1);
-    case 11: return MRC(c10, c0, 0);
-    case 12: return MRC(c10, c0, 1);
-    case 13: return MRC(c13, c0, 0);
+    case 0:
+        return read_cpsr();
+    case 1:
+        return MRC(c0, c0, 0);
+    case 2:
+        return MRC(c0, c0, 1);
+    case 3:
+        return MRC(c1, c0, 0);
+    case 4:
+        return MRC(c2, c0, 0);
+    case 5:
+        return MRC(c3, c0, 0);
+    case 6:
+        return MRC(c5, c0, 0);
+    case 7:
+        return MRC(c5, c0, 1);
+    case 8:
+        return MRC(c6, c0, 0);
+    case 9:
+        return MRC(c9, c0, 0);
+    case 10:
+        return MRC(c9, c0, 1);
+    case 11:
+        return MRC(c10, c0, 0);
+    case 12:
+        return MRC(c10, c0, 1);
+    case 13:
+        return MRC(c13, c0, 0);
     }
     index -= NGPEEK_CPU_WORDS;
     for (i = 0; i < req->nranges && i < NGPEEK_MAX_RANGES; i++) {
@@ -82,16 +102,22 @@ static u32 read_word(const volatile NgPeekRequest *req, u32 index)
         }
         if (req->range[i].width >= NGPEEK_SUM_MIN) {
             const volatile u32 *p = (const volatile u32 *)(req->range[i].addr + index * req->range[i].width);
-            for (j = 0; j < req->range[i].width >> 2; j++) v += p[j];
+            for (j = 0; j < req->range[i].width >> 2; j++) {
+                v += p[j];
+            }
             return v;
         }
         a = req->range[i].addr + index * 4;
         switch (req->range[i].width) {
         case 1:
-            for (j = 0; j < 4; j++) v |= (u32)*(volatile const unsigned char *)(a + j) << (8 * j);
+            for (j = 0; j < 4; j++) {
+                v |= (u32) * (volatile const unsigned char *)(a + j) << (8 * j);
+            }
             return v;
         case 2:
-            for (j = 0; j < 4; j += 2) v |= (u32)*(volatile const unsigned short *)(a + j) << (8 * j);
+            for (j = 0; j < 4; j += 2) {
+                v |= (u32) * (volatile const unsigned short *)(a + j) << (8 * j);
+            }
             return v;
         default:
             return *(volatile const u32 *)a;
@@ -108,15 +134,21 @@ static void copy_out(const volatile NgPeekRange *r)
     if (w == 1) {
         const volatile unsigned char *src = (const volatile unsigned char *)r->addr;
         volatile unsigned char *dst = (volatile unsigned char *)r->offset;
-        for (i = 0; i < n; i++) dst[i] = src[i];
+        for (i = 0; i < n; i++) {
+            dst[i] = src[i];
+        }
     } else if (w == 2) {
         const volatile unsigned short *src = (const volatile unsigned short *)r->addr;
         volatile unsigned short *dst = (volatile unsigned short *)r->offset;
-        for (i = 0; i < n / 2; i++) dst[i] = src[i];
+        for (i = 0; i < n / 2; i++) {
+            dst[i] = src[i];
+        }
     } else {
         const volatile u32 *src = (const volatile u32 *)r->addr;
         volatile u32 *dst = (volatile u32 *)r->offset;
-        for (i = 0; i < n / 4; i++) dst[i] = src[i];
+        for (i = 0; i < n / 4; i++) {
+            dst[i] = src[i];
+        }
     }
     __asm__ volatile("mcr p15, 0, %0, c3, c0, 0" : : "r"(dacr));
     __asm__ volatile("msr cpsr_c, %0" : : "r"(cpsr));
@@ -127,17 +159,20 @@ static void copy_out(const volatile NgPeekRange *r)
 void *ngpeek_kernel(const volatile NgPeekRequest *req)
 {
     u32 level;
-    if (req->magic != NGPEEK_SLOT_MAGIC) return 0;
+    if (req->magic != NGPEEK_SLOT_MAGIC) {
+        return 0;
+    }
     if (req->word == NGPEEK_WORD_COPY) {
         copy_out(&req->range[0]);
         return 0;
     }
-    if (req->word == NGPEEK_WORD_LOW)
+    if (req->word == NGPEEK_WORD_LOW) {
         level = 0;
-    else if (req->word == NGPEEK_WORD_HIGH)
+    } else if (req->word == NGPEEK_WORD_HIGH) {
         level = 15;
-    else
+    } else {
         level = (read_word(req, req->word) >> req->shift) & 15;
+    }
     spin(NGPEEK_SPIN_BASE + level * NGPEEK_SPIN_STEP);
     return 0;
 }

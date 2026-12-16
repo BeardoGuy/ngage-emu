@@ -1,5 +1,5 @@
-#include "test.h"
 #include "log.h"
+#include "test.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -31,7 +31,9 @@ void rig_run(TestRig *t, const unsigned char *prog, size_t size)
             g_failures++;
             return;
         }
-        if (t->cpu.next_pc == t->cpu.pc && t->cpu.branched) return;   /* b . */
+        if (t->cpu.next_pc == t->cpu.pc && t->cpu.branched) {
+            return; /* b . */
+        }
     }
     printf("FAIL program did not finish\n");
     g_failures++;

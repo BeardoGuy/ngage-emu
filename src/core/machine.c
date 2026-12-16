@@ -20,12 +20,12 @@
  * first 7 MB in the chip at 0, the next 4 MB at 0x02000000 and the rest at
  * 0x04000000; the MMU joins them. The language pack fills the top of the
  * chip at 0x04000000. Wait states are placeholders [CAL]. */
-#define FLASH_COST_N   4
-#define FLASH_COST_S   2
+#define FLASH_COST_N 4
+#define FLASH_COST_S 2
 
 /* [ROM] RAM: kind-2 region at 0x0A000000, 16 MB, the size of the NEM-4's
  * 128 Mbit SDRAM. The bootstrap probes it with test patterns. */
-#define SDRAM_PA       0x0A000000u
+#define SDRAM_PA 0x0A000000u
 
 /* --- first boot: C: drive -------------------------------------------------
  *
@@ -42,17 +42,19 @@
  * [HYP] Stand-in until the PMM area is understood or dumped: while C: is
  * still erased, that default reads 105, so the phone's own code formats
  * C: as a phone does after a service format of its user area. */
-#define AUX_START_PC       0x516689FCu   /* movs r0, #100 (Thumb) */
-#define AUX_START_INSN     0x2064u
-#define AUX_START_FORMAT   105u
-#define CDRIVE_CHIP        1
-#define CDRIVE_OFFSET      0x00400000u
-#define CDRIVE_SIZE        0x00400000u
+#define AUX_START_PC     0x516689FCu /* movs r0, #100 (Thumb) */
+#define AUX_START_INSN   0x2064u
+#define AUX_START_FORMAT 105u
+#define CDRIVE_CHIP      1
+#define CDRIVE_OFFSET    0x00400000u
+#define CDRIVE_SIZE      0x00400000u
 
 static int aux_start_hook(ArmCpu *c, void *ctx)
 {
     (void)ctx;
-    if (!(c->cpsr & PSR_T)) return 0;
+    if (!(c->cpsr & PSR_T)) {
+        return 0;
+    }
     c->r[0] = AUX_START_FORMAT;
     c->next_pc = c->pc + 2u;
     ng_log(NG_LOG_INFO, "C: is erased: AUX start-up reason %u, so the phone formats C: [HYP]",
@@ -67,15 +69,21 @@ static void cdrive_first_boot(NgMachine *m)
     const u8 *c = m->rom + (size_t)CDRIVE_CHIP * NG_FLASH_CHIP_SIZE + CDRIVE_OFFSET;
     const u8 *insn = m->rom + (AUX_START_PC - 0x51400000u);
     u32 i;
-    for (i = 0; i < CDRIVE_SIZE; i++) if (c[i] != 0xFF) return;
-    if ((u16)(insn[0] | (insn[1] << 8)) != AUX_START_INSN) return;
+    for (i = 0; i < CDRIVE_SIZE; i++) {
+        if (c[i] != 0xFF) {
+            return;
+        }
+    }
+    if ((u16)(insn[0] | (insn[1] << 8)) != AUX_START_INSN) {
+        return;
+    }
     m->cpu.fw_hook_pc = AUX_START_PC;
     m->cpu.fw_hook = aux_start_hook;
     m->cpu.fw_hook_ctx = m;
 }
-#define SDRAM_SIZE     0x01000000u
-#define SDRAM_COST_N   4
-#define SDRAM_COST_S   1
+#define SDRAM_SIZE   0x01000000u
+#define SDRAM_COST_N 4
+#define SDRAM_COST_S 1
 
 int ng_machine_init(NgMachine *m, const u8 *flash)
 {
@@ -90,22 +98,29 @@ int ng_machine_init(NgMachine *m, const u8 *flash)
         return 0;
     }
     m->rom = (u8 *)malloc(NG_FLASH_IMAGE_SIZE);
-    if (!m->rom) return 0;
+    if (!m->rom) {
+        return 0;
+    }
     memcpy(m->rom, flash, NG_FLASH_IMAGE_SIZE);
 
     ng_bus_init(&m->bus);
     m->sdram = (u8 *)calloc(1, SDRAM_SIZE);
-    if (!m->sdram) { free(m->rom); return 0; }
-    for (i = 0; i < NG_FLASH_CHIPS; i++)
+    if (!m->sdram) {
+        free(m->rom);
+        return 0;
+    }
+    for (i = 0; i < NG_FLASH_CHIPS; i++) {
         ng_flash_map(&m->flash[i], &m->bus, names[i], (u32)i * NG_FLASH_CHIP_STRIDE,
                      m->rom + (size_t)i * NG_FLASH_CHIP_SIZE, NG_FLASH_CHIP_SIZE,
                      FLASH_COST_N, FLASH_COST_S);
+    }
     ng_bus_map(&m->bus, "sdram", SDRAM_PA, SDRAM_SIZE, m->sdram, 1, SDRAM_COST_N, SDRAM_COST_S);
 
     arm_init(&m->cpu, &m->bus);
     ng_asic_init(&m->asic, &m->bus, &m->cpu);
-    for (i = 0; i < NG_FLASH_CHIPS; i++)
+    for (i = 0; i < NG_FLASH_CHIPS; i++) {
         ng_flash_set_clock(&m->flash[i], &m->cpu.cycles, &m->asic.cpu_hz);
+    }
     m->asic.lcd_fb = m->framebuffer;
     m->asic.lcd_pixels = NG_LCD_W * NG_LCD_H;
     cdrive_first_boot(m);
@@ -116,7 +131,9 @@ int ng_machine_init(NgMachine *m, const u8 *flash)
 void ng_machine_free(NgMachine *m)
 {
     int i;
-    for (i = 0; i < NG_FLASH_CHIPS; i++) ng_flash_free(&m->flash[i]);
+    for (i = 0; i < NG_FLASH_CHIPS; i++) {
+        ng_flash_free(&m->flash[i]);
+    }
     free(m->rom);
     free(m->sdram);
     m->rom = NULL;
@@ -128,7 +145,9 @@ void ng_machine_reset(NgMachine *m)
     int i;
     arm_reset(&m->cpu);
     ng_asic_reset(&m->asic);
-    for (i = 0; i < NG_FLASH_CHIPS; i++) ng_flash_reset(&m->flash[i]);
+    for (i = 0; i < NG_FLASH_CHIPS; i++) {
+        ng_flash_reset(&m->flash[i]);
+    }
     m->cpu_hz = NG_SYSCLK_HZ;
     memset(m->framebuffer, 0, sizeof m->framebuffer);
 }
@@ -144,7 +163,9 @@ ArmStop ng_machine_run(NgMachine *m, u64 cycles)
         u64 until = next < end ? next : end;
         stop = arm_run(&m->cpu, until > now ? until - now : 1);
         ng_asic_advance(&m->asic, m->cpu.cycles);
-        if (stop != ARM_STOP_BUDGET || m->cpu.cycles >= end) break;
+        if (stop != ARM_STOP_BUDGET || m->cpu.cycles >= end) {
+            break;
+        }
     }
     m->cpu_hz = m->asic.cpu_hz;
     return stop;
@@ -154,10 +175,12 @@ void ng_machine_set_keys(NgMachine *m, u32 keys)
 {
     u32 changed = m->keys ^ keys;
     int k;
-    for (k = 0; k < NG_KEY_COUNT; k++)
-        if (changed & NG_KEY_BIT(k))
+    for (k = 0; k < NG_KEY_COUNT; k++) {
+        if (changed & NG_KEY_BIT(k)) {
             ng_log(NG_LOG_TRACE, "key %s %s", ng_key_name((NgKey)k),
                    (keys & NG_KEY_BIT(k)) ? "down" : "up");
+        }
+    }
     /* The keypad controller will sample this when the guest scans. */
     m->keys = keys;
 }

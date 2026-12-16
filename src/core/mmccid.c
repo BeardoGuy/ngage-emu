@@ -15,7 +15,9 @@ u8 ng_crc7(const u8 *p, int n)
         for (b = 7; b >= 0; b--) {
             int in = ((p[i] >> b) & 1) ^ ((crc >> 6) & 1);
             crc = (u8)((crc << 1) & 0x7F);
-            if (in) crc ^= 0x09;
+            if (in) {
+                crc ^= 0x09;
+            }
         }
     }
     return crc;
@@ -23,9 +25,15 @@ u8 ng_crc7(const u8 *p, int n)
 
 static int hexval(char c)
 {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
     return -1;
 }
 
@@ -36,7 +44,9 @@ int ng_cid_parse(const char *text, u8 out[NG_CID_BYTES], char *err, int errlen)
     u8 want;
     for (p = text; *p; p++) {
         int v;
-        if (*p == ' ' || *p == '-' || *p == ':') continue;
+        if (*p == ' ' || *p == '-' || *p == ':') {
+            continue;
+        }
         v = hexval(*p);
         if (v < 0) {
             snprintf(err, (size_t)errlen, "a CID is written in hex digits, not '%c'", *p);
@@ -46,8 +56,11 @@ int ng_cid_parse(const char *text, u8 out[NG_CID_BYTES], char *err, int errlen)
             snprintf(err, (size_t)errlen, "a CID has 32 hex digits (or 30 without the CRC byte)");
             return 0;
         }
-        if (n & 1) out[n / 2] = (u8)(out[n / 2] | v);
-        else out[n / 2] = (u8)(v << 4);
+        if (n & 1) {
+            out[n / 2] = (u8)(out[n / 2] | v);
+        } else {
+            out[n / 2] = (u8)(v << 4);
+        }
         n++;
     }
     want = (u8)((ng_crc7(out, 15) << 1) | 1);
@@ -69,8 +82,12 @@ void ng_cid_format(const u8 cid[NG_CID_BYTES], char hex[2 * NG_CID_BYTES + 1], c
 {
     char name[7];
     int i;
-    for (i = 0; i < NG_CID_BYTES; i++) sprintf(hex + 2 * i, "%02X", cid[i]);
-    for (i = 0; i < 6; i++) name[i] = (cid[3 + i] >= 0x20 && cid[3 + i] < 0x7F) ? (char)cid[3 + i] : '.';
+    for (i = 0; i < NG_CID_BYTES; i++) {
+        sprintf(hex + 2 * i, "%02X", cid[i]);
+    }
+    for (i = 0; i < 6; i++) {
+        name[i] = (cid[3 + i] >= 0x20 && cid[3 + i] < 0x7F) ? (char)cid[3 + i] : '.';
+    }
     name[6] = 0;
     snprintf(desc, (size_t)desclen,
              "manufacturer %02X, OEM %04X, name \"%s\", revision %d.%d, serial %08lX, made %02d/%d",

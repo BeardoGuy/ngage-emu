@@ -1,6 +1,6 @@
 /* Nokia firmware file reader, on a small made-up file in the real format. */
-#include "test.h"
 #include "nokiafw.h"
+#include "test.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -8,14 +8,18 @@
 static size_t put_be(u8 *p, u32 v, int n)
 {
     int i;
-    for (i = n - 1; i >= 0; i--, v >>= 8) p[i] = (u8)v;
+    for (i = n - 1; i >= 0; i--, v >>= 8) {
+        p[i] = (u8)v;
+    }
     return (size_t)n;
 }
 
 static u8 sum8(const u8 *p, size_t n)
 {
     u8 s = 0;
-    while (n--) s = (u8)(s + *p++);
+    while (n--) {
+        s = (u8)(s + *p++);
+    }
     return s;
 }
 
@@ -28,16 +32,29 @@ static size_t make_file(u8 *f, u32 pa)
     f[p++] = 0xA2;
     p += put_be(f + p, 4 + 2 + 5, 4);
     p += put_be(f + p, 1, 4);
-    f[p++] = 0xC3; f[p++] = 5; memcpy(f + p, "TEST", 5); p += 5;
-    f[p++] = 0x25; memset(f + p, 0, 14); put_be(f + p + 5, 4, 4); p += 14;
-    f[p++] = 0x20; p += put_be(f + p, 4, 4); f[p] = (u8)(0xFF - sum8(f + p - 4, 4)); p++;
-    memcpy(f + p, "LOAD", 4); p += 4;
+    f[p++] = 0xC3;
+    f[p++] = 5;
+    memcpy(f + p, "TEST", 5);
+    p += 5;
+    f[p++] = 0x25;
+    memset(f + p, 0, 14);
+    put_be(f + p + 5, 4, 4);
+    p += 14;
+    f[p++] = 0x20;
+    p += put_be(f + p, 4, 4);
+    f[p] = (u8)(0xFF - sum8(f + p - 4, 4));
+    p++;
+    memcpy(f + p, "LOAD", 4);
+    p += 4;
     h = p;
-    f[p++] = 0x14; p += put_be(f + p, pa, 4);
+    f[p++] = 0x14;
+    p += put_be(f + p, pa, 4);
     f[p++] = (u8)-sum8(data, 6);
     p += put_be(f + p, 6, 3);
-    f[p] = (u8)(0xFF - sum8(f + h + 1, 8)); p++;
-    memcpy(f + p, data, 6); p += 6;
+    f[p] = (u8)(0xFF - sum8(f + h + 1, 8));
+    p++;
+    memcpy(f + p, data, 6);
+    p += 6;
     return p;
 }
 

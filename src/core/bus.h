@@ -16,31 +16,33 @@
 
 #define NG_BUS_MAX_REGIONS 64
 
-typedef u32  (*NgIoRead)(void *ctx, u32 offset, int size);
+typedef u32 (*NgIoRead)(void *ctx, u32 offset, int size);
 typedef void (*NgIoWrite)(void *ctx, u32 offset, u32 value, int size);
 
-typedef struct NgRegion {
+typedef struct NgRegion
+{
     const char *name;
     u32 base;
-    u32 size;            /* bytes, power of two not required */
-    u8 *mem;             /* backing store, or NULL for an I/O region */
-    int writable;        /* for backed regions; writes to ROM are logged */
-    int cost_n;          /* cycles for a nonsequential access */
-    int cost_s;          /* cycles for a sequential access */
-    NgIoRead  io_read;
+    u32 size;     /* bytes, power of two not required */
+    u8 *mem;      /* backing store, or NULL for an I/O region */
+    int writable; /* for backed regions; writes to ROM are logged */
+    int cost_n;   /* cycles for a nonsequential access */
+    int cost_s;   /* cycles for a sequential access */
+    NgIoRead io_read;
     NgIoWrite io_write;
     void *io_ctx;
 } NgRegion;
 
-typedef struct NgBus {
+typedef struct NgBus
+{
     NgRegion region[NG_BUS_MAX_REGIONS];
     int count;
     /* Last fault, cleared by the reader. */
     int fault;
     u32 fault_addr;
     int fault_write;
-    u32 last_addr;       /* for sequential-access detection */
-    u32 *pc_for_log;     /* points at the CPU's current-instruction PC */
+    u32 last_addr;   /* for sequential-access detection */
+    u32 *pc_for_log; /* points at the CPU's current-instruction PC */
 } NgBus;
 
 void ng_bus_init(NgBus *bus);
@@ -53,7 +55,7 @@ NgRegion *ng_bus_map_io(NgBus *bus, const char *name, u32 base, u32 size,
 /* size is 1, 2 or 4; addr is aligned by the caller as the CPU requires.
  * *cycles is increased by the access cost. Returns 0 and sets bus->fault
  * on an unmapped access. */
-u32  ng_bus_read(NgBus *bus, u32 addr, int size, int *cycles);
+u32 ng_bus_read(NgBus *bus, u32 addr, int size, int *cycles);
 void ng_bus_write(NgBus *bus, u32 addr, u32 value, int size, int *cycles);
 
 /* For device handlers: the guest touched a register inside a mapped device
@@ -62,6 +64,6 @@ void ng_bus_write(NgBus *bus, u32 addr, u32 value, int size, int *cycles);
 void ng_bus_unhandled(NgBus *bus, const char *dev, u32 addr, int write, int size, u32 value);
 
 /* Debugger access: no side effects, no cost, no fault logging. */
-int  ng_bus_peek(NgBus *bus, u32 addr, int size, u32 *out);
+int ng_bus_peek(NgBus *bus, u32 addr, int size, u32 *out);
 
 #endif

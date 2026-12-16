@@ -9,14 +9,16 @@
 
 #define NG_INPUT_MAX_PADS 4
 
-typedef struct NgInputPad {
+typedef struct NgInputPad
+{
     SDL_JoystickID id;
     SDL_Gamepad *pad;
-    u32 analog;             /* stick/trigger directions past threshold */
+    u32 analog; /* stick/trigger directions past threshold */
 } NgInputPad;
 
-typedef struct NgInput {
-    unsigned char held[SDL_SCANCODE_COUNT];   /* keyboard keys down */
+typedef struct NgInput
+{
+    unsigned char held[SDL_SCANCODE_COUNT]; /* keyboard keys down */
     NgInputPad pads[NG_INPUT_MAX_PADS];
 } NgInput;
 

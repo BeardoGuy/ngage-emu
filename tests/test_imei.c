@@ -1,6 +1,6 @@
 /* IMEI check digit and parsing (3GPP TS 23.003 annex B). */
-#include "test.h"
 #include "imei.h"
+#include "test.h"
 
 #include <string.h>
 

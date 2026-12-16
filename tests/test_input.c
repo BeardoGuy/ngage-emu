@@ -6,11 +6,15 @@
 
 static int failures, checks;
 
-#define CHECK(name, got, want) do { \
-    unsigned long g_ = (unsigned long)(got), w_ = (unsigned long)(want); \
-    checks++; \
-    if (g_ != w_) { failures++; printf("FAIL %s: got %lX, want %lX\n", name, g_, w_); } \
-} while (0)
+#define CHECK(name, got, want)                                               \
+    do {                                                                     \
+        unsigned long g_ = (unsigned long)(got), w_ = (unsigned long)(want); \
+        checks++;                                                            \
+        if (g_ != w_) {                                                      \
+            failures++;                                                      \
+            printf("FAIL %s: got %lX, want %lX\n", name, g_, w_);            \
+        }                                                                    \
+    } while (0)
 
 static void key(NgInput *in, SDL_Scancode sc, int down, int repeat)
 {
@@ -27,7 +31,8 @@ int main(int argc, char **argv)
 {
     NgInput in;
     SDL_Event ev;
-    (void)argc; (void)argv;
+    (void)argc;
+    (void)argv;
 
     /* The numpad is flipped into the phone's order. */
     CHECK("kp7", ng_input_scancode_key(SDL_SCANCODE_KP_7), NG_KEY_1);

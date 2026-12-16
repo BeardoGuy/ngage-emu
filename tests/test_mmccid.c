@@ -1,6 +1,6 @@
 /* MMC CID parsing and CRC7. */
-#include "test.h"
 #include "mmccid.h"
+#include "test.h"
 
 #include <string.h>
 

@@ -1,6 +1,6 @@
 /* MMC host controller and card: command timing, responses, time-outs. */
-#include "test.h"
 #include "mmc.h"
+#include "test.h"
 
 #include <string.h>
 
@@ -40,7 +40,10 @@ void test_mmc(void)
     /* A card: CMD0, CMD1 (R3), CMD2 (R2), CMD3 (R1), CMD9 (R2). */
     ng_mmc_reset(&m);
     m.present = 1;
-    for (i = 0; i < 16; i++) { m.cid[i] = (u8)(0x10 + i); m.csd[i] = (u8)(0x80 + i); }
+    for (i = 0; i < 16; i++) {
+        m.cid[i] = (u8)(0x10 + i);
+        m.csd[i] = (u8)(0x80 + i);
+    }
     st = command(&m, 0, 0, 0x00, 1000);
     CHECK_EQ("mmc cmd0 no response", st & 0x148u, 0);
     st = command(&m, 1, 0x80008000u, 0x48, 5000);
@@ -61,7 +64,9 @@ void test_mmc(void)
     CHECK_EQ("mmc cmd9 response", st & 0x148u, 0x100);
     CHECK_EQ("mmc csd word 0", ng_mmc_read(&m, 0x20), 0x80818283u);
     /* CMD9 to another address is not answered. */
-    for (i = 0; i < 3; i++) (void)ng_mmc_read(&m, 0x20);
+    for (i = 0; i < 3; i++) {
+        (void)ng_mmc_read(&m, 0x20);
+    }
     st = command(&m, 9, 0x00020000u, 0x0C, 25000);
     CHECK_EQ("mmc cmd9 wrong rca", st & 0x148u, 0x40);
 }

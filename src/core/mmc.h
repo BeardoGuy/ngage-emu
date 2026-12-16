@@ -29,23 +29,24 @@
 
 #include "ng_types.h"
 
-#define NG_MMC_REGS 16              /* 0x120600..0x12063F, 32-bit */
+#define NG_MMC_REGS 16 /* 0x120600..0x12063F, 32-bit */
 
 #define NG_MMC_SRC_DATA_IDLE 21
 #define NG_MMC_SRC_DATA_RDY  22
 #define NG_MMC_SRC_CMD_IDLE  23
 #define NG_MMC_SRC_CMD_RDY   24
 
-typedef struct NgMmc {
-    u32 reg[NG_MMC_REGS];   /* what was written, by offset / 4 */
-    u32 status;             /* +18 */
-    u32 resp[4];            /* response words, most significant first */
-    int resp_n, resp_i;     /* words in resp, words read */
-    u64 done_at;            /* when the command in progress ends, 0 if none */
+typedef struct NgMmc
+{
+    u32 reg[NG_MMC_REGS]; /* what was written, by offset / 4 */
+    u32 status;           /* +18 */
+    u32 resp[4];          /* response words, most significant first */
+    int resp_n, resp_i;   /* words in resp, words read */
+    u64 done_at;          /* when the command in progress ends, 0 if none */
     /* the card */
-    int present;            /* a card is in the slot */
-    int state;              /* card state (MMC spec: 0 idle, 1 ready, ...) */
-    u16 rca;                /* relative card address */
+    int present; /* a card is in the slot */
+    int state;   /* card state (MMC spec: 0 idle, 1 ready, ...) */
+    u16 rca;     /* relative card address */
     u8 cid[16];
     u8 csd[16];
 } NgMmc;

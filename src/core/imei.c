@@ -8,9 +8,11 @@ int ng_imei_check_digit(const char *s)
     int i, sum = 0;
     for (i = 0; i < 14; i++) {
         int d = s[i] - '0';
-        if (i & 1) {            /* every second digit is doubled */
+        if (i & 1) { /* every second digit is doubled */
             d *= 2;
-            if (d > 9) d -= 9;
+            if (d > 9) {
+                d -= 9;
+            }
         }
         sum += d;
     }
@@ -22,7 +24,9 @@ int ng_imei_parse(const char *text, char out[NG_IMEI_DIGITS + 1], char *err, int
     int n = 0;
     const char *p;
     for (p = text; *p; p++) {
-        if (*p == ' ' || *p == '-' || *p == '/') continue;
+        if (*p == ' ' || *p == '-' || *p == '/') {
+            continue;
+        }
         if (*p < '0' || *p > '9') {
             snprintf(err, (size_t)errlen, "an IMEI has only digits, not '%c'", *p);
             return 0;

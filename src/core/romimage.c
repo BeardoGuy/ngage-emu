@@ -22,15 +22,15 @@ static int parse(const u8 *data, size_t size, int whole, NgRomInfo *o, char *err
         return 0;
     }
     o->reset_target = ((v0 & 0x00FFFFFFu) << 2) + 8u;
-    o->time       = rd64(data + 0x84);
-    o->rom_base   = ng_rd32le(data + 0x8C);
-    o->rom_size   = ng_rd32le(data + 0x90);
-    o->root_dir   = ng_rd32le(data + 0x94);
-    o->kern_data  = ng_rd32le(data + 0x98);
+    o->time = rd64(data + 0x84);
+    o->rom_base = ng_rd32le(data + 0x8C);
+    o->rom_size = ng_rd32le(data + 0x90);
+    o->root_dir = ng_rd32le(data + 0x94);
+    o->kern_data = ng_rd32le(data + 0x98);
     o->kern_limit = ng_rd32le(data + 0x9C);
-    o->primary    = ng_rd32le(data + 0xA0);
-    o->secondary  = ng_rd32le(data + 0xA4);
-    o->checksum   = ng_rd32le(data + 0xA8);
+    o->primary = ng_rd32le(data + 0xA0);
+    o->secondary = ng_rd32le(data + 0xA4);
+    o->checksum = ng_rd32le(data + 0xA8);
 
     if (o->rom_base != NG_ROM_BASE_EKA1) {
         snprintf(err, errlen, "ROM base is %08X, expected %08X (Symbian 6.1 / EKA1)",
@@ -65,7 +65,10 @@ void ng_rom_time_string(u64 t, char *buf, size_t len)
     const u64 epoch_days = 719162u;
     u64 secs = t / 1000000u, days = secs / 86400u, rem = secs % 86400u;
     long z, era, doe, yoe, y, doy, mp, d, m;
-    if (days < epoch_days) { snprintf(buf, len, "unknown"); return; }
+    if (days < epoch_days) {
+        snprintf(buf, len, "unknown");
+        return;
+    }
     /* civil-from-days (Howard Hinnant), on days since 1970-01-01 */
     z = (long)(days - epoch_days) + 719468L;
     era = z / 146097L;
@@ -76,7 +79,9 @@ void ng_rom_time_string(u64 t, char *buf, size_t len)
     mp = (5 * doy + 2) / 153;
     d = doy - (153 * mp + 2) / 5 + 1;
     m = mp < 10 ? mp + 3 : mp - 9;
-    if (m <= 2) y++;
+    if (m <= 2) {
+        y++;
+    }
     snprintf(buf, len, "%04ld-%02ld-%02ld %02lu:%02lu", y, m, d,
              (unsigned long)(rem / 3600u), (unsigned long)((rem / 60u) % 60u));
 }

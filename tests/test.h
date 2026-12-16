@@ -6,7 +6,8 @@
 
 #define TEST_RAM_SIZE 0x10000u
 
-typedef struct TestRig {
+typedef struct TestRig
+{
     NgBus bus;
     ArmCpu cpu;
     u8 ram[TEST_RAM_SIZE];
@@ -17,7 +18,7 @@ extern int g_checks;
 
 /* Loads prog at address 0 and runs until the CPU spins on "b ." */
 void rig_run(TestRig *t, const unsigned char *prog, size_t size);
-u32  rig_word(TestRig *t, u32 addr);
+u32 rig_word(TestRig *t, u32 addr);
 
 #define CHECK_EQ(name, got, want) check_eq(__FILE__, __LINE__, name, (u32)(got), (u32)(want))
 void check_eq(const char *file, int line, const char *name, u32 got, u32 want);
