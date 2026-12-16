@@ -330,6 +330,9 @@ static const u32 grp_enable[NG_IRQ_GROUPS]  = {
 #define FBUS_STATUS_IDLE 0x01C0u     /* [HYP] see the FBUS notes above */
 #define FBUS_EVENTS      0x14u        /* event register, see the FBUS notes */
 #define FBUS_TX_DONE     0x0004u
+#define RESET_CTRL       0x150000u
+#define RESET_REQ        0x000Cu      /* bits written to reset the phone */
+#define RESET_REASON     0x428Eu      /* on-chip RAM byte with the reason (mirrored) */
 #define FRAME_RELOAD_RESET 0x9Fu
 #define SBUS       0x150420u
 #define SBUS_READ  0x0100u
@@ -448,7 +451,7 @@ static const PlainReg plain_regs[] = {
     { 0x14F008, 2, "[ROM] bootstrap 0x617C sets bit 1 (read-modify-write, IRQs off)" },
     { 0x14F010, 2, "[ROM] bootstrap 0x61F0 sets bits 4 and 6 (read-modify-write, IRQs off)" },
     { 0x150034, 2, "[ROM] bootstrap 0x3A98 writes 0x20, then 4" },
-    { 0x150000, 2, "[ROM] bootstrap 0x2EA0 tests bits 1-3; when any is set it runs the SDRAM pattern test (0x60BC) [HYP] reset causes other than power-on, so 0 after power-on. ENOS's reset routine (0x514C1138) writes 4 here (8 for its reason 12) and then loops, but the kernel also writes 4 here (through 0x50324608) during a normal boot: meaning unknown" },
+    { 0x150000, 2, "[ROM] bootstrap 0x2EA0 tests bits 1-3; when any is set it runs the SDRAM pattern test (0x60BC) [HYP] reset causes other than power-on, so 0 after power-on. ENOS's reset routine (0x514C1138) and the Symbian kernel's restart (0x50324240) store a reason byte at 0x0C00428E, write 4 here (ENOS: 8 for its reason 12) and loop: [HYP] a reset request, see RESET_REQ" },
     { 0x15021A, 2, "[ROM] kernel 0x50382E64 read-modify-write (mask 0xFFF9, value 6)" },
     { 0x150216, 2, "[ROM] kernel 0x50382E74 sets bits 4-5 (read-modify-write)" },
     { 0x14F00A, 2, "[ROM] kernel 0x503F3278 and 0x503F3288 set bits 10-11 and 0-3 (read-modify-write)" },
@@ -1549,6 +1552,12 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
     if (!(off & (u32)(size - 1)) && (i = plain_find(off, size)) >= 0) {
         a->plain[i] = size == 4 ? v : size == 2 ? (v & 0xFFFF) : (v & 0xFF);
         if (off == DSP_RELEASE && (v & DSP_RELEASE_RUN) == DSP_RELEASE_RUN) dsp_release(a);
+        if (off == RESET_CTRL && (v & RESET_REQ)) {
+            ng_log(NG_LOG_WARN, "the phone's software resets the phone: %04X written to %08X at %08X, reason %u",
+                   (unsigned)v, (unsigned)(NG_PERIPH_PA + off), (unsigned)a->cpu->pc,
+                   (unsigned)a->sram[RESET_REASON & (NG_SRAM_SIZE - 1u)]);
+            a->cpu->stop = ARM_STOP_RESET;
+        }
         return;
     }
     ng_bus_unhandled(a->bus, "asic", NG_PERIPH_PA + off, 1, size, v);

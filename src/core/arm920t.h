@@ -77,7 +77,8 @@ typedef enum {
     ARM_STOP_BUDGET,      /* cycle budget used up */
     ARM_STOP_BUS_FAULT,   /* strict mode: unmapped physical access */
     ARM_STOP_UNSUPPORTED, /* guest used a feature not yet modelled */
-    ARM_STOP_BREAK        /* debugger breakpoint */
+    ARM_STOP_BREAK,       /* debugger breakpoint */
+    ARM_STOP_RESET        /* the phone's software asked for a reset */
 } ArmStop;
 
 typedef struct ArmCpu {
