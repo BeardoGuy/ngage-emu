@@ -43,7 +43,7 @@ static void usage(void)
             "                                  and the audio DSP's image (e.g. E403A400H450.USB),\n"
             "                                  or the folder holding them\n"
             "  ngage-emu info                  show the installed firmware\n"
-            "  ngage-emu adsp [--cycles N] [--trace] [--discover]\n"
+            "  ngage-emu adsp [--cycles N] [--trace] [--io] [--discover]\n"
             "                                  boot the audio DSP on its own and show where it stops\n"
             "  ngage-emu run [options] <dir>   boot and run the application in <dir>\n"
             "  ngage-emu keys                  show the keyboard and gamepad layout\n"
@@ -577,13 +577,15 @@ static int cmd_adsp(int argc, char **argv)
 {
     NgMachine *m;
     u64 cycles = 100000000ull;
-    int i, trace = 0, code = 1, discover = 0;
+    int i, trace = 0, code = 1, discover = 0, io_log = 0;
     char err[200], line[160];
     for (i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--trace")) {
             trace = 1;
         } else if (!strcmp(argv[i], "--discover")) {
             discover = 1;
+        } else if (!strcmp(argv[i], "--io")) {
+            io_log = 1;
         } else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) {
             cycles = strtoull(argv[++i], NULL, 0);
         } else {
@@ -607,13 +609,17 @@ static int cmd_adsp(int argc, char **argv)
     } else {
         C55x *c = &m->adsp.cpu;
         C55xStop s = C55X_STOP_BUDGET;
+        m->adsp.io_log = io_log;
+        if (io_log && !ng_log_enabled(NG_LOG_INFO)) {
+            ng_log_set_level(NG_LOG_INFO);
+        }
         printf("audio DSP: reset vector -> %06X\n", (unsigned)c->pc);
         while (c->cycles < cycles) {
             if (trace) {
                 c55x_disasm(c, c->pc, line, (int)sizeof line);
                 printf("%s\n", line);
             }
-            s = c55x_run(c, trace ? 1 : cycles - c->cycles);
+            s = ng_adsp_run(&m->adsp, trace ? 1 : cycles - c->cycles);
             if (s != C55X_STOP_BUDGET) {
                 break;
             }

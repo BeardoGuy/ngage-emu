@@ -150,6 +150,33 @@ static const u8 prog2[] = {
 };
 #define PROG2_END 0x1035u
 
+/* A third: exponent, mantissa and the register-pair moves. */
+static const u8 prog3[] = {
+    0x3C,
+    0x10, /* 1000 MOV #1, AC0 */
+    0x10,
+    0x08,
+    0x10, /* 1002 EXP AC0, T1 */
+    0x10,
+    0x89,
+    0x20, /* 1005 MANT AC0, AC2 :: NEXP AC0, T2 */
+    0xEB,
+    0x31,
+    0x5C,
+    0x00,
+    0x22,
+    0x00, /* 1008 MOV pair(T1), dbl(*(#002200h)) */
+    0xED,
+    0x31,
+    0x8E,
+    0x00,
+    0x22,
+    0x00, /* 100E MOV dbl(*(#002200h)), pair(AR0) */
+    0x4A,
+    0x7E, /* 1014 B 1014h */
+};
+#define PROG3_END 0x1014u
+
 /* The interrupt service routine for vector 2, at byte 1180h (word 8C0h). */
 static const u8 isr[] = {
     0xAF,
@@ -301,6 +328,37 @@ void test_c55x(void)
     CHECK_EQ("BTSTSET sets the bit", d.ram[0x2100], 0x13);
     CHECK_EQ("BTST @3, AC1", (c->mmr[C55X_ST0] >> 12) & 1, 1);
     CHECK_EQ("PSH then POP Smem", d.ram[0x2102], 0x13);
+
+    /* a hardware interrupt: flagged, enabled, INTM = 0: taken before the
+     * next instruction, its flag cleared; RETI returns to the loop */
+    c->mmr[C55X_AR0 + 6] = 0;
+    c->mmr[C55X_IER0] = 1u << 2;
+    c55x_raise(c, 2);
+    CHECK_EQ("IFR0 flagged", c->mmr[C55X_IFR0], 1u << 2);
+    c55x_run(c, 1);
+    CHECK_EQ("ISR entered, its first instruction run", c->pc, 0x1183);
+    CHECK_EQ("flag cleared on entry", c->mmr[C55X_IFR0], 0);
+    c55x_run(c, 10);
+    CHECK_EQ("hardware ISR ran", c->mmr[C55X_AR0 + 6], 9);
+    CHECK_EQ("back in the loop", c->pc, PROG2_END);
+    c->mmr[C55X_ST1] |= C55X_ST1_INTM;
+    c->mmr[C55X_AR0 + 6] = 0;
+    c55x_raise(c, 2);
+    c55x_run(c, 5);
+    CHECK_EQ("INTM = 1 holds it off", c->mmr[C55X_AR0 + 6], 0);
+    CHECK_EQ("still flagged", c->mmr[C55X_IFR0], 1u << 2);
+    ng_adsp_free(&d);
+
+    CHECK_EQ("program 3 runs", boot_and_run(&d, prog3, sizeof prog3, PROG3_END),
+             C55X_STOP_BUDGET);
+    CHECK_EQ("EXP of 1", c->mmr[C55X_T0 + 1], 30);
+    CHECK_EQ("NEXP of 1", c->mmr[C55X_T0 + 2], (u16)-30);
+    CHECK_EQ("MANT of 1 (high)", (u32)(c55x_ac(c, 2) >> 32), 0x40);
+    CHECK_EQ("MANT of 1 (low)", (u32)c55x_ac(c, 2), 0);
+    CHECK_EQ("pair store MSW", d.ram[0x2200], 30);
+    CHECK_EQ("pair store LSW", d.ram[0x2201], 0xFFE2);
+    CHECK_EQ("pair load AR0", c->mmr[C55X_AR0], 30);
+    CHECK_EQ("pair load AR1", c->mmr[C55X_AR0 + 1], 0xFFE2);
     ng_adsp_free(&d);
 
     /* strict mode */

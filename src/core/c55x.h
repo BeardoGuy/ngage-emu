@@ -21,10 +21,11 @@
 
 #include "ng_types.h"
 
-/* [HYP] Internal RAM: the image's load table fills words up to 1FFA4h. */
+/* On-chip RAM: bytes 000000h-03FFFFh [SPRS205K Figure 3-1]; the image's
+ * load table fills words up to 1FFA4h. */
 #define C55X_RAM_WORDS 0x20000u
-/* [HYP] The flash is external memory at byte 400000h (as CE1 on TI's C5509):
- * the image's reset vector points at 441200h, file offset 41200h. */
+/* The flash is on CE1, from byte 400000h [SPRS205K Figure 3-1]: the image's
+ * reset vector points at 441200h, file offset 41200h. */
 #define C55X_FLASH_BYTE 0x400000u
 
 /* Memory-mapped register addresses [TRM Table 2-2]. */
@@ -116,6 +117,11 @@ typedef enum
 typedef int (*C55xIoRead)(void *ctx, u16 port, u16 *v);
 typedef int (*C55xIoWrite)(void *ctx, u16 port, u16 v);
 
+/* External data space (word addresses past the RAM): return 1 when the
+ * access is served, 0 to stop (with io_why set for a reason). */
+typedef int (*C55xExtRead)(void *ctx, u32 word, u16 *v);
+typedef int (*C55xExtWrite)(void *ctx, u32 word, u16 v);
+
 typedef struct C55x
 {
     u16 mmr[C55X_MMRS]; /* by canonical address; aliases fold onto these */
@@ -126,12 +132,14 @@ typedef struct C55x
     u32 insn_pc;        /* the one being executed */
     u64 cycles;
 
-    u16 *ram;           /* C55X_RAM_WORDS words */
-    const u8 *flash;    /* the ADSP's flash, at C55X_FLASH_BYTE */
-    u32 flash_size;     /* bytes */
-    int fast_return;    /* stack configuration from the reset vector [TRM 4.2] */
-    u16 dbstat;         /* the debug status register, saved on interrupts */
-    C55xIoRead io_read; /* NULL: every I/O access stops */
+    u16 *ram;               /* C55X_RAM_WORDS words */
+    const u8 *flash;        /* the ADSP's flash, at C55X_FLASH_BYTE */
+    u32 flash_size;         /* bytes */
+    int fast_return;        /* stack configuration from the reset vector [TRM 4.2] */
+    u16 dbstat;             /* the debug status register, saved on interrupts */
+    C55xExtRead ext_read;   /* NULL: the flash image reads as it is */
+    C55xExtWrite ext_write; /* NULL: every external write stops */
+    C55xIoRead io_read;     /* NULL: every I/O access stops */
     C55xIoWrite io_write;
     void *io_ctx;
 
@@ -146,6 +154,8 @@ typedef struct C55x
     int skip_partner; /* the same for the instruction paired with an XCC */
     int stopped;      /* a C55xStop once stopped, else 0 */
     char why[160];
+    char io_why[160]; /* set by an I/O hook that refuses an access */
+    int yield;        /* set by an I/O hook: c55x_run returns after this step */
 } C55x;
 
 /* The core in its hardware-reset state [TRM 2.10, Figure 2-16] over the
@@ -156,6 +166,8 @@ void c55x_init(C55x *c, u16 *ram, const u8 *flash, u32 flash_size);
  * the entry, its bits 29-28 the stack configuration [TRM Table 4-2].
  * Returns 0 if the configuration is one not modelled. */
 int c55x_reset_to(C55x *c, u32 vec);
+/* Flag hardware interrupt k (2-26) in IFR0/IFR1. */
+void c55x_raise(C55x *c, int k);
 
 /* Runs about budget cycles. */
 C55xStop c55x_run(C55x *c, u64 budget);

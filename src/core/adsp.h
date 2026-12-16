@@ -26,6 +26,7 @@
 #ifndef NG_ADSP_H
 #define NG_ADSP_H
 
+#include "c5509.h"
 #include "c55x.h"
 #include "ng_types.h"
 
@@ -55,6 +56,9 @@ typedef struct NgAdsp
     u8 *flash; /* NG_ADSP_FLASH_SIZE bytes, NULL without an image */
     u16 *ram;  /* C55X_RAM_WORDS, after ng_adsp_boot */
     C55x cpu;
+    NgC5509 *io;               /* the peripherals, after ng_adsp_boot */
+    int io_log;                /* log every I/O access (NG_LOG_INFO) */
+    int flash_cmd;             /* the flash chip's mode: 0xFF read array */
     NgAdspDiscovery *discover; /* set by the caller to discover; owned by it */
 } NgAdsp;
 
@@ -71,5 +75,9 @@ void ng_adsp_free(NgAdsp *d);
  * table into RAM and starts at the reset vector the table's first block
  * put at byte address 100h (word 80h). Returns 0 with a reason in err. */
 int ng_adsp_boot(NgAdsp *d, char *err, int errlen);
+
+/* Runs the DSP and its peripherals for up to budget cycles, raising the
+ * peripherals' interrupts on the cycle they happen. */
+C55xStop ng_adsp_run(NgAdsp *d, u64 budget);
 
 #endif

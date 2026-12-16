@@ -24,7 +24,7 @@ ctest --test-dir build
 ```
 ngage-emu install <folder>         # once: the folder with nem440.3c1 and nem440.326
 ngage-emu info                     # shows the installed firmware
-ngage-emu adsp [--discover]        # boots the audio DSP alone, shows where it stops
+ngage-emu adsp [--io] [--discover] # boots the audio DSP alone, shows where it stops
 ngage-emu run <app-directory>      # boots and runs the application
 ngage-emu imei 490154203237518     # sets the virtual phone's IMEI (kept)
 ngage-emu cid 02544D4E47414745311012345678378D  # sets the memory card's CID (kept)

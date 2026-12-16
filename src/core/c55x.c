@@ -304,6 +304,9 @@ int c55x_read(C55x *c, u32 a, u16 *v)
         *v = c->ram[a];
         return 1;
     }
+    if (c->ext_read) {
+        return c->ext_read(c->io_ctx, a, v);
+    }
     if (a >= C55X_FLASH_BYTE / 2 && (a - C55X_FLASH_BYTE / 2) * 2 + 1 < c->flash_size) {
         const u8 *p = c->flash + (a - C55X_FLASH_BYTE / 2) * 2;
         *v = (u16)((p[0] << 8) | p[1]);
@@ -322,7 +325,7 @@ int c55x_write(C55x *c, u32 a, u16 v)
         c->ram[a] = v;
         return 1;
     }
-    return 0; /* flash programming is not modelled */
+    return c->ext_write && c->ext_write(c->io_ctx, a, v);
 }
 
 /* A program-space byte. */
@@ -344,12 +347,21 @@ static int pbyte(C55x *c, u32 a, u8 *v)
 static int rd(C55x *c, u32 a, int io, u16 *v)
 {
     if (io) {
+        c->io_why[0] = 0;
         if (!c->io_read || !c->io_read(c->io_ctx, (u16)a, v)) {
+            if (c->io_why[0]) {
+                return stop(c, C55X_STOP_UNMODELLED, "I/O %s", c->io_why);
+            }
             return stop(c, C55X_STOP_UNMODELLED, "I/O read of port %04X not modelled", (unsigned)a);
         }
         return 1;
     }
+    c->io_why[0] = 0;
     if (!c55x_read(c, a, v)) {
+        if (c->io_why[0]) {
+            return stop(c, C55X_STOP_UNMODELLED, "read of data word %06X: %s", (unsigned)a,
+                        c->io_why);
+        }
         return stop(c, C55X_STOP_BUS, "read of data word %06X outside the modelled memory",
                     (unsigned)a);
     }
@@ -359,13 +371,23 @@ static int rd(C55x *c, u32 a, int io, u16 *v)
 static int wr(C55x *c, u32 a, int io, u16 v)
 {
     if (io) {
+        c->io_why[0] = 0;
         if (!c->io_write || !c->io_write(c->io_ctx, (u16)a, v)) {
+            if (c->io_why[0]) {
+                return stop(c, C55X_STOP_UNMODELLED, "I/O write of %04X: %s", (unsigned)v,
+                            c->io_why);
+            }
             return stop(c, C55X_STOP_UNMODELLED, "I/O write of %04X to port %04X not modelled",
                         (unsigned)v, (unsigned)a);
         }
         return 1;
     }
+    c->io_why[0] = 0;
     if (!c55x_write(c, a, v)) {
+        if (c->io_why[0]) {
+            return stop(c, C55X_STOP_UNMODELLED, "write of %04X to data word %06X: %s",
+                        (unsigned)v, (unsigned)a, c->io_why);
+        }
         return stop(c, C55X_STOP_BUS, "write of %04X to data word %06X outside the modelled memory",
                     (unsigned)v, (unsigned)a);
     }
@@ -420,8 +442,9 @@ static int call(C55x *c, u32 ret, u32 target)
     c->reta = ret & 0xFFFFFF;
     /* [HYP] the loop context, as this model keeps it: the active block-repeat
      * levels; the called routine starts with none */
-    c->cfct = c->loops;
+    c->cfct = (u8)(c->loops | (c->rpt_state == 2 ? 4 : 0));
     c->loops = 0;
+    c->rpt_state = 0;
     ST1 = (u16)(ST1 & ~C55X_ST1_BRAF);
     c->pc = target & 0xFFFFFF;
     return 1;
@@ -432,6 +455,7 @@ static int ret(C55x *c)
     u16 lo, hi;
     c->pc = c->reta;
     c->loops = c->cfct & 3;
+    c->rpt_state = (c->cfct & 4) ? 2 : 0;
     if (c->loops) {
         ST1 |= C55X_ST1_BRAF;
     } else {
@@ -472,6 +496,45 @@ static int isr_enter(C55x *c, int k, u32 ret)
     ST1 |= C55X_ST1_INTM;
     ST2 = (u16)((ST2 | C55X_ST2_DBGM) & ~C55X_ST2_EALLOW);
     return 1;
+}
+
+/* Hardware interrupts [TRM 5.3]: IFR0 bits 2-15 are vectors 2-15, IFR1
+ * bits 0-10 vectors 16-26; the highest priority of the enabled, flagged
+ * ones is taken while INTM = 0, between instructions (pairs). [HYP] not
+ * between XCC and what it controls, nor during a conditional repeat
+ * (RPTCC) or before a repeat's first run. */
+static const u8 hw_priority[27] = { 1, 2, 4, 6, 7, 8, 10, 11, 12, 14, 15, 16, 18, 19,
+                                    22, 23, 5, 9, 13, 17, 20, 21, 24, 25, 3, 26, 27 };
+
+void c55x_raise(C55x *c, int k)
+{
+    if (k >= 2 && k < 16) {
+        c->mmr[C55X_IFR0] |= (u16)(1u << k);
+    } else if (k >= 16 && k < 27) {
+        c->mmr[C55X_IFR1] |= (u16)(1u << (k - 16));
+    }
+}
+
+static int take_interrupt(C55x *c)
+{
+    u32 pend = ((u32)(c->mmr[C55X_IFR1] & c->mmr[C55X_IER1] & 0x7FF) << 16) |
+               (u32)(c->mmr[C55X_IFR0] & c->mmr[C55X_IER0] & 0xFFFC);
+    int k, best = -1;
+    if (!pend || (ST1 & C55X_ST1_INTM) || c->skip || c->rpt_state == 1 ||
+        (c->rpt_state == 2 && c->rpt_cond >= 0)) {
+        return 1;
+    }
+    for (k = 2; k < 27; k++) {
+        if ((pend >> k) & 1 && (best < 0 || hw_priority[k] < hw_priority[best])) {
+            best = k;
+        }
+    }
+    if (best < 16) {
+        c->mmr[C55X_IFR0] = (u16)(c->mmr[C55X_IFR0] & ~(1u << best));
+    } else {
+        c->mmr[C55X_IFR1] = (u16)(c->mmr[C55X_IFR1] & ~(1u << (best - 16)));
+    }
+    return isr_enter(c, best, c->pc);
 }
 
 /* RETI: the reverse of isr_enter. */
@@ -2352,6 +2415,70 @@ static int i_mpym(C55x *c, Insn *in)
     }
 }
 
+/* The register-pair moves: the first register to or from the Lmem MSW,
+ * the next one to or from the other word [ISA MOV pair]. HI() is bits
+ * 31-16 (loads: low bits 0, sign extended per SXMD), LO() bits 15-0
+ * (loads: extended per SXMD); TAx: T0-T3, AR0-AR7. */
+static int i_mov_pair(C55x *c, Insn *in)
+{
+    int r = in->b[2] >> 4, load = in->b[0] == 0xED, k;
+    int form = load ? (in->b[2] >> 1) & 7 : in->b[2] & 0xF;
+    u32 a, v;
+    int io;
+    if (!smem_ea(c, in, 2, &a, &io)) {
+        return 0;
+    }
+    if (!load) {
+        u16 w[2];
+        for (k = 0; k < 2; k++) {
+            if (form == 0xC) {
+                w[k] = get_r16(c, r + k);
+            } else {
+                u64 ac = c55x_ac(c, (r & 3) + k);
+                w[k] = (u16)(form == 0xE ? ac >> 16 : ac);
+            }
+        }
+        return wr32(c, a, io, ((u32)w[0] << 16) | w[1]);
+    }
+    if (!rd32(c, a, io, &v)) {
+        return 0;
+    }
+    for (k = 0; k < 2; k++) {
+        u16 w = (u16)(k ? v : v >> 16);
+        if (form == 7) {
+            set_r16(c, r + k, w);
+        } else {
+            s64 x = d_ext16(c, w);
+            if (form == 5) {
+                x *= 65536;
+            }
+            set_ac(c, (r & 3) + k, (u64)x & M40MASK);
+        }
+    }
+    return 1;
+}
+
+/* EXP ACx, Tx and MANT ACx, ACy :: NEXP ACx, Tx: n = the left shifts that
+ * align ACx on a signed 40-bit value; EXP gives n - 8, NEXP 8 - n, MANT
+ * the shifted ACx; ACx = 0 gives 0 [ISA EXP, MANT::NEXP] */
+static int i_exp(C55x *c, Insn *in)
+{
+    int s = (in->b[1] >> 4) & 3, t = (in->b[2] >> 4) & 3, n = 0;
+    s64 v = sx40(c55x_ac(c, s));
+    if (v) {
+        while (n < 39 && ((v >> (38 - n)) & 1) == ((v >> 39) & 1)) {
+            n++;
+        }
+    }
+    if (in->b[1] & 1) {
+        c->mmr[C55X_T0 + t] = (u16)(v ? 8 - n : 0);
+        set_ac(c, in->b[1] >> 6, (u64)(v * ((s64)1 << n)) & M40MASK);
+    } else {
+        c->mmr[C55X_T0 + t] = (u16)(v ? n - 8 : 0);
+    }
+    return 1;
+}
+
 /* BSET / BCLR / BTSTP / BNOT / BTST Baddr, src: register-bit addressing
  * [TRM 6.3.3]: a direct @bitoffset, or the bit number an AR indirect mode
  * forms (its 16 low bits [HYP]) */
@@ -2602,6 +2729,14 @@ static const HandlerOf handlers[] = {
     { "11110000AAAAAAAIKKKKKKKKKKKKKKKK", i_cmp_smem_k16 },
     { "11110001AAAAAAAIKKKKKKKKKKKKKKKK", i_cmp_smem_k16 },
     { "11100000AAAAAAAIFSSSxxxt", i_btst },
+    { "0001000ExxSS1000xxddxxxx", i_exp },
+    { "11101011AAAAAAAIFSSS1100", i_mov_pair },
+    { "11101011AAAAAAAIxxSS1110", i_mov_pair },
+    { "11101011AAAAAAAIxxSS1111", i_mov_pair },
+    { "11101101AAAAAAAIxxDD101x", i_mov_pair },
+    { "11101101AAAAAAAIxxDD110x", i_mov_pair },
+    { "11101101AAAAAAAIFDDD111x", i_mov_pair },
+    { "0001000EDDSS1001xxddxxxx", i_exp },
     { "100101010xxkkkkk", i_intr },
     { "100101011xxkkkkk", i_intr },
     { "0100100Exxxxx101", i_reti },
@@ -2985,7 +3120,11 @@ C55xStop c55x_run(C55x *c, u64 budget)
 {
     u64 end = c->cycles + budget;
     while (!c->stopped && c->cycles < end) {
-        if (!step(c)) {
+        if (!take_interrupt(c) || !step(c)) {
+            break;
+        }
+        if (c->yield) {
+            c->yield = 0;
             break;
         }
     }

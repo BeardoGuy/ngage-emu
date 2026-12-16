@@ -176,7 +176,7 @@ part of the MCU files. What it shows [IMG]:
 | --- | --- |
 | 0x000000 | 0xAC bytes that look random (a signature or key, [HYP]), then 0xFF to 0x1000 |
 | 0x001000 | load table: blocks of { 32-bit word address, 32-bit word count, the words }, big-endian, 17 of them, up to word 0x1FFA4; erased flash (0xFFFFFFFF) at 0x017698 ends it. The first block (0x80 words to word 0x80, byte 0x100) is the interrupt vector table: 32 entries of 8 bytes, the reset vector `CA 44 12 00` (start at 0x441200; bits 29-28 = 0: dual 16-bit stacks, fast return), most others `EA 44 E8 5D` (a default handler in the flash) |
-| 0x041200 | the reset code, run from the flash itself at program byte address 0x441200 [HYP: flash at 0x400000, as CE1 on TI's C5509]; it calls into the loaded blocks within its first ten instructions, so something (the DA250's boot ROM [HYP]) loads the table first |
+| 0x041200 | the reset code, run from the flash itself at program byte address 0x441200 [flash on CE1, from 0x400000: SPRS205K Figure 3-1]; it calls into the loaded blocks within its first ten instructions, so something (the DA250's boot ROM [HYP]) loads the table first |
 | 0x06AB80 | flash driver part names: Intel GT28F160B3T, ST M28W160BT, M28W160CT (16 Mbit, 16-bit, top boot), `dev_flash.c` |
 | 0x06CAD0 | TI Chip Support Library: "CSL VERSION 1.05 [Nov  1 2001]" |
 | 0x06CD9A | version "ENOS4.00-ADSP4.00-HH4.50" |
@@ -206,20 +206,32 @@ What running it showed [IMG]:
 
 The chip on the board is marked TMS320DA250GHH (the 179-ball GHH package
 of TI's C5509), next to the ST M28W160BT flash, the AIC23 codec and a
-12.000 MHz crystal [board photo]. The I/O ports the firmware uses (found
-with `ngage-emu adsp --discover`, which lets unmodelled ports act as plain
-storage and counts the accesses) all fall on the C5509's peripheral
-pages [IMG; map: HYP until checked against the C5509 data manual]:
+12.000 MHz crystal [board photo]. The I/O ports the firmware uses all are
+the C5509A's (SPRS205K Tables 3-22 to 3-39; `ngage-emu adsp --io` logs
+each access by name):
 
 | Port | C5509 peripheral | What the firmware does |
 | --- | --- | --- |
-| 0x0800-0x0813 | EMIF (EGCR, CEx, SDRAM) | writes each once |
-| 0x0C00-0x0CAB | DMA channels 0-5 (0x20 apart) | clears all six, twice |
-| 0x1000-0x1003 | timer 0 (TIM, PRD, TCR, PRSC) | sets it up |
-| 0x1C00 | clock mode register (CLKMD) | polls it, waiting for the PLL's lock bit |
-| 0x2400-0x2403 | timer 1 | sets it up |
-| 0x2804-0x281E, 0x2C04-, 0x3004- | McBSP 0, 1, 2 (SPCR, RCR, XCR, SRGR, MCR, ...) | resets all three |
-| 0x3400-0x3401 | GPIO (IODIR, IODATA) | |
+| 0x0800-0x0813 | EMIF | clears all, then CE1 (the flash) to 1225h/153Fh/00FFh, EGCR to 0001h |
+| 0x0C00-0x0CAF | DMA channels 0-5 (0x20 apart) | clears all six; arms channel 0 (CCR 4BC5h) on McBSP1's receive event, channel 2 (CCR 1846h) on its transmit event |
+| 0x1000-0x1003, 0x2400-0x2403 | timers 0 and 1 | starts both, auto-reloaded |
+| 0x1C00 | clock mode register (CLKMD) | 0290h: PLL on, x5 = 60 MHz from the 12 MHz crystal; polls LOCK |
+| 0x2800-, 0x2C00-, 0x3000- | McBSP 0, 1, 2 | resets all three; McBSP1: PCR 4905h (receive clock from the DSP, frame sync from outside), receiver, then transmitter out of reset |
+| 0x3400-0x3401 | GPIO | GPIO5 made an output (IODIR 0034h) |
 | 0x3C01-0x3C0C | I2C | sets it up (the AIC23's control port [HYP]) |
 | 0x6C00 | external bus selection (EBSR) | reads it |
+
+Memory [SPRS205K Figure 3-1]: on-chip RAM is bytes 0x000000-0x03FFFF
+(128K words), CE1 is bytes 0x400000-0x7FFFFF, where the flash answers
+(program and data space). The flash driver reads the chip's signature
+(command 90h) and compares it with its part table (file offset 0x6A754):
+Intel GT28F160B3T 0089h/8890h, ST M28W160BT 0020h/0090h, each 0x200000
+bytes [IMG].
+
+The 5509A boots from its own ROM in one of the modes its GPIO0-3 pins
+select (SPRS205K Table 3-3), among them "16-bit asynchronous memory on
+CE1", which reads a boot table from the flash. Whether the DA250's ROM
+reads the image's load table that way (TI's bootloader note, SPRA375, is
+not checked yet) and where it starts reading are not known, so the boot
+stays a hypothesis.
 
