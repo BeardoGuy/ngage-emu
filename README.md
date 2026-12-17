@@ -83,3 +83,4 @@ boot the phone formats its C: drive itself, which takes a while on the
 logo screen.
 
 Hardware facts from the NEM-4 service manual and the ROM: `docs/HARDWARE.md`.
+Problems seen when running the phone, waiting to be fixed: `docs/KNOWN-ISSUES.md`.
