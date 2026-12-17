@@ -193,7 +193,22 @@ What running it showed [IMG]:
 
 - Relative branches count from the next instruction: 652 of 738 relative
   branches in the first 32 KB of code land on an instruction start that
-  way, 239 counted from the branch itself.
+  way, 239 counted from the branch itself. When the branch (or RPTB,
+  RPTBLOCAL) is the first of a pair, the next instruction is the one
+  after the pair: the link encoder's `RPTBLOCAL || MOV #0, AC0` (0x03FC74)
+  only encodes bytes right that way, and the link task's
+  `CALL L16 || MOV #1, T0` (0x03FD39) otherwise lands two bytes short.
+- XCC's opcode 9Eh (SPRU374G: "the assembler selects the opcode
+  depending on the instruction position in a paralleled pair") follows
+  the instruction it controls, as its partner: 276 uses, about 100 of
+  them before a branch, call or return, which XCC may not control; the
+  link's receive decoder (`BAND; OR; XCCPART !TC1; ADD #1, T0` at
+  0x004675) only yields the byte this way. 96h controls its partner
+  after it, 9Fh the next instruction.
+- In a pair the second instruction reads the registers as they were
+  before the first wrote them (`MOV #1, AR3 || ADD AR3, AR2` at 0x03FC4F).
+- A write to BRC1 also loads BRS1 [SPRU371F 2.9.2]: the firmware sets
+  BRC1 once for a nested loop that runs many times.
 - The parallel-enable bit is in the second instruction of a pair
   (`CALL P24 || MOV k4, dst`, 606 times: CALL has no such bit).
 - TI's opcode table (SPRU374G Table 6-1) has `MOV XAsrc, dbl(Lmem)` at
@@ -218,16 +233,23 @@ each access by name):
 | 0x1C00 | clock mode register (CLKMD) | 0290h: PLL on, x5 = 60 MHz from the 12 MHz crystal; polls LOCK |
 | 0x2800-, 0x2C00-, 0x3000- | McBSP 0, 1, 2 | resets all three; McBSP1: receive 9 16-bit words a frame, transmit one 32-bit word a frame; PCR 4905h: the receive clock from the DSP's sample rate generator (CPU clock / 29, about 2.07 MHz), the receive frame sync and the transmit clock from the device on the other end, the transmit frame sync on each DXR-to-XSR copy; receiver, transmitter, sample rate and frame sync generators out of reset |
 | 0x3400-0x3401 | GPIO | GPIO5 made an output (IODIR 0034h) |
-| 0x3C01-0x3C0C | I2C | sets it up (the AIC23's control port [HYP]) |
+| 0x3C01-0x3C0C | I2C | as master transmitter: writes the device at address 1Ah, two bytes a register (7-bit register number, 9-bit value): registers 15 (reset), 0-9 at start, 2 and 3 when the phone sets the volume [IMG]. 1Ah is the AIC23's address with its CS pin low [HYP] |
+| 0x4000-0x4003 | watchdog | WDPRD, WDTCR 240Ch (time-out to reset, prescaler 2^13), enabled with the 5C6h/A7Eh keys and serviced in its main loop |
 | 0x6C00 | external bus selection (EBSR) | reads it |
 
 McBSP1 is a software UART to the main processor: the other end is the
 serial port at 0x0C150500 that Symbian's adspserver.exe opens through
 euart1.pdd as "ADSPComm" (see the stand-in in asic.c) [IMG, ROM]:
 
-- The DSP's first message, built in RAM before the send (word 0x22CC
-  on), is resource 0xD0, message 4: the one adspserver.exe waits for
-  before it talks to the DSP.
+- The DSP is PhoNet device 0x78. Its first frames, built at start-up,
+  are resource 0xD0 message 0x11, then, once the phone has acknowledged
+  that, message 4: the one adspserver.exe waits for before it talks to
+  the DSP. Both carry sequence byte 0x60. After message 5 the DSP sends
+  resource 0x82 message 0xE8 to objects FF/FF and answers the server's
+  requests (0x17 -> 0x77, 0x4B -> 0xAB, 0x1C -> 0x7C); its frames count
+  one byte more than they hold, so one stray byte follows each, which
+  the server's receiver skips while it looks for media 0x20 [IMG, run
+  with the phone].
 - Sending: the encoder (program 0x03FC68) turns each byte into one
   32-bit McBSP word: high word 0002h (a start pulse), then the 8 data
   bits LSB first, inverted and masked with AAAAh, one two-clock cell a
@@ -238,22 +260,24 @@ euart1.pdd as "ADSPComm" (see the stand-in in asic.c) [IMG, ROM]:
   0002 2222h twice by hand (two 0x55 bytes: adspserver.exe starts its
   own frames with two 0x55 bytes too) and waits for XRDY to hand the
   rest to the DMA. Its transmit clock comes from the CLKX1 pin, so the
-  bit rate is set outside the DSP [what drives CLKX1 is not known].
+  bit rate is set outside the DSP [what drives CLKX1 is not known; the
+  emulator clocks it at 115200 Hz, HYP].
 - Receiving: the start bit is the receive frame sync (FSR1, from
   outside), then 9 words of 16 samples at the sample rate generator's
   clock: 60 MHz / 29 = 2.069 MHz, 16 samples a bit, so 129.3 kbit/s
   [IMG]. DMA channel 0 puts the 9 words of each byte in RAM; its
   interrupt (DMAC0, program 0x01D3DB, decoder 0x00465E) reads 8 of
   them, one data bit each, from the 10 middle samples (bits 3-12,
-  BAND 1FF8h).
+  BAND 1FF8h): a word with a pulse there is a 0 bit, one without a 1,
+  as in the other direction.
 - The rate does not match the 57600 bit/s adspserver.exe asks the
   serial driver for [ROM: 0x510ED752]; either the port's clock makes
   that setting another rate on the line or the rate changes later
   [open].
 
-Without the main processor the firmware waits 90 million cycles (1.5 s
-at 60 MHz) for the transmit clock after the two 0x55 bytes, then sets up
-the watchdog (WDTCR2 0890h).
+Without an acknowledgement from the main processor the firmware resends
+its frame; adspserver.exe restarts the DSP through the UEM when message
+4 does not come [IMG, ROM].
 
 Memory [SPRS205K Figure 3-1]: on-chip RAM is bytes 0x000000-0x03FFFF
 (128K words), CE1 is bytes 0x400000-0x7FFFFF, where the flash answers

@@ -60,6 +60,11 @@ typedef struct NgAdsp
     int io_log;                /* log every I/O access (NG_LOG_INFO) */
     int flash_cmd;             /* the flash chip's mode: 0xFF read array */
     NgAdspDiscovery *discover; /* set by the caller to discover; owned by it */
+    u64 link_free_at;          /* cycle McBSP1's receiver is free for the next byte */
+    int link_warned;           /* a bad word or a dropped byte was logged */
+    /* The audio codec on the DSP's I2C bus, see adsp.c. */
+    u16 codec[16];
+    u8 codec_n, codec_b0;
 } NgAdsp;
 
 /* Checks that a file is an ADSP flash image. Returns 1, or 0 with a
@@ -79,5 +84,18 @@ int ng_adsp_boot(NgAdsp *d, char *err, int errlen);
 /* Runs the DSP and its peripherals for up to budget cycles, raising the
  * peripherals' interrupts on the cycle they happen. */
 C55xStop ng_adsp_run(NgAdsp *d, u64 budget);
+
+/* The link to the main processor: McBSP1 as a software UART (see
+ * docs/HARDWARE.md). [HYP] CLKX1 is clocked at twice the line's bit rate,
+ * 115200 Hz for adspserver.exe's 57600 bit/s: two clocks a bit. */
+#define NG_ADSP_LINK_CLKX_HZ 115200u
+/* Clocks McBSP1's transmitter from the pin (0 = no clock). */
+void ng_adsp_link_clock(NgAdsp *d, u32 hz);
+/* A byte from the main processor whose start bit begins at DSP cycle at. */
+void ng_adsp_link_send(NgAdsp *d, u8 byte, u64 at);
+/* The next byte the DSP has sent; 0 for none. */
+int ng_adsp_link_take(NgAdsp *d, u8 *byte);
+/* Whether the DSP drives GPIO pin n high. */
+int ng_adsp_gpio(const NgAdsp *d, int n);
 
 #endif

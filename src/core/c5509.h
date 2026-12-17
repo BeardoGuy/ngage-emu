@@ -37,8 +37,13 @@ enum
  * nothing answers there. */
 typedef int (*C5509MemRead)(void *ctx, u32 word, u16 *v);
 typedef int (*C5509MemWrite)(void *ctx, u32 word, u16 v);
+/* A byte the I2C master sends to the device at 7-bit address sar (byte -1
+ * for the address byte itself, a write): 1 if the device acknowledges. */
+typedef int (*C5509I2cByte)(void *ctx, u16 sar, int byte);
 
 /* A DMA channel's working registers [SPRU587E 2]. */
+#define C5509_RXQ 1024 /* words on their way to the McBSP receivers */
+
 typedef struct C5509Dma
 {
     u32 src, dst;           /* byte addresses */
@@ -59,14 +64,35 @@ typedef struct NgC5509
     u16 reg[0x10000];
     u8 periph[0x10000]; /* C5509_*, C5509_NONE for no register */
     u64 lock_at;        /* cycle at which the PLL locks, 0 while not locking */
+    u8 wd_state;        /* watchdog: 0 initial, 1 pre-active, 2 active, 3 serviced
+                           (waiting for A7Eh), 4 timed out */
+    u64 wd_at, wd_due;  /* cycle its counters were loaded, and it times out */
+    u8 i2c_phase;       /* the I2C master, see c5509.c */
+    u8 i2c_dxr_full;    /* I2CDXR written since it was last copied */
+    u8 i2c_xsr;         /* the byte being shifted out */
+    u32 i2c_cnt;        /* bytes left */
+    u64 i2c_done;       /* cycle the current step ends */
     u64 timer_at[2];    /* cycle up to which each timer's PSC and TIM are counted */
     u32 irq;            /* interrupt vectors raised since c5509_take_irqs */
     C5509Dma dma[6];
-    u8 xsr_full[3]; /* a McBSP's transmit shift register holds a word */
+    /* McBSP transmit shift registers */
+    u8 xsr_full[3];  /* holds a word */
+    u32 xsr[3];      /* the word */
+    u64 xsr_done[3]; /* cycle its last bit has gone out; 0: no clock yet */
+    u32 clkx_hz[3];  /* the clock on each CLKX pin; 0: none (set by the owner) */
+    u32 tx_word[64]; /* words sent, for c5509_mcbsp_take */
+    u8 tx_port[64];
+    u8 tx_head, tx_n;
+    /* McBSP receive: words arriving on DR, in time order */
+    u64 rx_at[C5509_RXQ];
+    u16 rx_word[C5509_RXQ];
+    u8 rx_port[C5509_RXQ];
+    u16 rx_head, rx_n;
     /* Set by the owner after c5509_reset. */
     C5509MemRead mem_read;
     C5509MemWrite mem_write;
     void *mem_ctx;
+    C5509I2cByte i2c_byte; /* the devices on the I2C bus (mem_ctx); none: no ACK */
     /* A DMA transfer met something not modelled: the reason. */
     int failed;
     char why[160];
@@ -93,5 +119,14 @@ u64 c5509_sync(NgC5509 *p, u64 now);
 u32 c5509_take_irqs(NgC5509 *p);
 /* The CPU clock CLKMD selects, in Hz. */
 u32 c5509_cpu_hz(const NgC5509 *p);
+
+/* The McBSPs' pins, for the device on the other end. */
+/* Takes the next word McBSP *port has shifted out; 0 for none. */
+int c5509_mcbsp_take(NgC5509 *p, int *port, u32 *word);
+/* A word McBSP port receives, complete at cycle at (in time order; at
+ * most C5509_RXQ waiting). Returns 0 when the queue is full. */
+int c5509_mcbsp_receive(NgC5509 *p, int port, u64 at, u16 word);
+/* CPU cycles a receive clock of McBSP port takes, 0 while it has none. */
+u32 c5509_mcbsp_rclk(const NgC5509 *p, int port);
 
 #endif

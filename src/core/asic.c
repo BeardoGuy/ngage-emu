@@ -1291,7 +1291,7 @@ static void adsp_frame(NgAsic *a, const u8 *f, u32 n)
         ng_log(NG_LOG_WARN, "adsp: frame from the phone with a bad check sum, ignored");
         return;
     }
-    if (f[3] == PN_RES_ACK || len < 2 || !a->adsp_on) {
+    if (f[3] == PN_RES_ACK || len < 2 || !a->adsp_on || a->adsp_real) {
         return;
     }
     if (!(f[6 + len - 1] & 0x80u)) {
@@ -1333,6 +1333,18 @@ static void adsp_frame(NgAsic *a, const u8 *f, u32 n)
 static void adsp_take_byte(NgAsic *a, u8 c)
 {
     u32 need;
+    if (a->adsp_real) {
+        /* the line carries it to the real DSP, one byte time each */
+        u64 t = a->cpu->cycles > a->link_free_at ? a->cpu->cycles : a->link_free_at;
+        if (a->link_n < sizeof a->link_byte) {
+            int i = (a->link_head + a->link_n++) & 63;
+            a->link_byte[i] = c;
+            a->link_at[i] = t;
+        } else {
+            ng_log(NG_LOG_WARN, "adsp: link to the audio DSP overflows, byte dropped");
+        }
+        a->link_free_at = t + (u64)a->cpu_hz / 1000000u * UART_BYTE_NS / 1000u;
+    }
     if (a->adsp_sync < 2) { /* hunt for the two sync bytes */
         a->adsp_sync = c == 0x55u ? (u8)(a->adsp_sync + 1u) : 0;
         return;
@@ -1362,14 +1374,77 @@ static void adsp_take_byte(NgAsic *a, u8 c)
     a->adsp_sync = 0;
 }
 
+int ng_asic_link_take(NgAsic *a, u64 now, u8 *byte, u64 *at)
+{
+    if (!a->link_n || a->link_at[a->link_head] > now) {
+        return 0;
+    }
+    *byte = a->link_byte[a->link_head];
+    *at = a->link_at[a->link_head];
+    a->link_head = (u8)((a->link_head + 1) & 63);
+    a->link_n--;
+    return 1;
+}
+
+/* Frames from the real DSP, for the log: after any 0x55 bytes, a frame
+ * starts with media 0x20. */
+static void adsp_watch(NgAsic *a, u8 c)
+{
+    u32 need;
+    if (!a->adsp_dsp_in_len && c != PN_MEDIA_ADSP) {
+        return;
+    }
+    if (a->adsp_dsp_in_len < sizeof a->adsp_dsp_in) {
+        a->adsp_dsp_in[a->adsp_dsp_in_len++] = c;
+    }
+    if (a->adsp_dsp_in_len < 6) {
+        return;
+    }
+    need = (u32)((a->adsp_dsp_in[4] << 8) | a->adsp_dsp_in[5]);
+    need = 6u + need + (need & 1u) + 2u;
+    if (a->adsp_dsp_in_len >= need || a->adsp_dsp_in_len == sizeof a->adsp_dsp_in) {
+        adsp_log("from the audio DSP", a->adsp_dsp_in, a->adsp_dsp_in_len);
+        a->adsp_dsp_in_len = 0;
+    }
+}
+
+void ng_asic_link_put(NgAsic *a, u8 byte)
+{
+    if (a->adsp_out_pos == a->adsp_out_len) {
+        a->adsp_out_pos = a->adsp_out_len = 0;
+    }
+    if (a->adsp_out_len >= sizeof a->adsp_out) {
+        ng_log(NG_LOG_WARN, "adsp: bytes from the audio DSP overflow, dropped");
+        return;
+    }
+    a->adsp_out[a->adsp_out_len++] = byte;
+    adsp_watch(a, byte);
+    if (!a->adsp_byte_at) {
+        a->adsp_byte_at = a->cpu->cycles + 1u;
+    }
+}
+
+void ng_asic_adsp_running(NgAsic *a, int on)
+{
+    if (on) {
+        a->gpio_in |= GPIO_ADSP_RUNNING;
+    } else {
+        a->gpio_in &= ~GPIO_ADSP_RUNNING;
+    }
+}
+
 /* The UEM register that runs the audio DSP was written. */
 static void adsp_power(NgAsic *a)
 {
     int run = (a->sbus_regs[UEM_REG(UEM_ADSP)] & UEM_ADSP_RUN) != 0;
     if (run && !a->adsp_on) {
         a->adsp_on = 1;
-        a->adsp_boot_at = a->cpu->cycles + (u64)a->cpu_hz / 1000000u * ADSP_BOOT_US;
+        if (!a->adsp_real) {
+            a->adsp_boot_at = a->cpu->cycles + (u64)a->cpu_hz / 1000000u * ADSP_BOOT_US;
+        }
     } else if (!run && a->adsp_on) {
+        a->link_n = 0;
+        a->adsp_dsp_in_len = 0;
         a->adsp_on = 0;
         a->adsp_boot_at = 0;
         a->adsp_byte_at = 0;

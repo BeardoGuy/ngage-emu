@@ -28,6 +28,12 @@ typedef struct NgMachine
     NgAsic asic;
     NgFlash flash[NG_FLASH_CHIPS];
     NgAdsp adsp; /* the audio DSP, see adsp.h */
+    /* Run the audio DSP's firmware instead of asic.c's stand-in: set by
+     * the host when the image is loaded. */
+    int adsp_real;
+    int adsp_running; /* booted and let run by the UEM */
+    u64 adsp_mcu_at;  /* CPU cycle the DSP has caught up with */
+    u64 adsp_frac;    /* remainder of the clock conversion */
     NgRomInfo rom_info;
     u8 *rom;   /* flash contents, NG_FLASH_IMAGE_SIZE bytes */
     u8 *sdram; /* 16 MB */

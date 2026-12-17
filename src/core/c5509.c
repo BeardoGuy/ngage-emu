@@ -15,6 +15,26 @@
  *   one count after TIM is 0 TINT is raised (vectors 4 and 22, SPRS205K
  *   Table 3-40) and with ARB both reload; TLB loads them while set; TIM
  *   and PSC are read only;
+ * - the watchdog [SPRU595C 2]: the 5C6h, A7Eh key sequence enables and
+ *   services it, any other key times it out; once enabled WDTIM, WDPRD,
+ *   WDTCR and WDTCR2's flag bits are write protected; the prescaler loads
+ *   TDDR (PREMD = 0) or its preset 2^(TDDR+1) - 1 (PREMD = 1) and gives
+ *   one count every load + 1 cycles, like the timers' [HYP]; a time-out
+ *   (TIM counted from WDPRD to 0 [HYP: WDPRD counts]) sets WDFLAG, clears
+ *   WDEN and raises WDOUT's event: the interrupt WDTINT (vector 11,
+ *   SPRS205K Table 3-40) or none. WDTIM and PSC read the counters;
+ * - the I2C module as master transmitter [SPRU146D]: STT sends a START
+ *   (STT then reads 0) and the address byte, then I2CCNT bytes (0 means
+ *   65536) from I2CDXR, each copied to the shift register as the previous
+ *   byte ends (XRDY set; with none written, the clock is held, XSMT = 0);
+ *   at the count's end STP sends a STOP (STP, MST and BB clear),
+ *   otherwise ARDY is set and the bus held until STP or a new STT. Bits
+ *   take Tmod x (ICCL + d + ICCH + d), Tmod = IPSC + 1 cycles, d = 7, 6
+ *   or 5 [SPRU146D 2.4]; a byte 9 bits, START and STOP one each [HYP].
+ *   NACK when no device answers; I2CSTR's flags clear by writing 1;
+ *   enabled flags raise IIC (vector 23) as they are set, and I2CISRC
+ *   reads the highest one's code, clearing AL and NACK [SPRU146D 3].
+ *   IRS = 0 resets the module (XRDY and XSMT set);
  * - GPIO inputs read 0 [HYP].
  * - the DMA controller [SPRU587E]: six channels with working registers
  *   copied from the configuration registers on enable and, with AUTOINIT,
@@ -34,17 +54,19 @@
  * - a McBSP transmitter [SPRU592E 4.5]: out of reset it is ready (XRDY)
  *   and empty (XEMPTY = 0); a word written to DXR1 goes to the empty shift
  *   register at once and XRDY is set again; the next word waits in DXR1
- *   for the transmit clock, which no device drives yet [HYP]. Each time
- *   XRDY is set the McBSP sends XEVT to the DMA and, with XINTM = 0, XINT;
- * - a McBSP receiver can leave reset and waits for its clock and frame
- *   sync; the sample rate generator and frame sync generator can run.
- *   A side whose clock or frame sync comes from a pin waits for the device
- *   on the other end, which is not modelled yet [HYP];
+ *   until the shift register's word has gone out on the transmit clock,
+ *   from the CLKX pin (clkx_hz, set by the device on the other end).
+ *   Each time XRDY is set the McBSP sends XEVT to the DMA and, with
+ *   XINTM = 0, XINT; the words sent wait for c5509_mcbsp_take;
+ * - a McBSP receiver: words the device on the other end delivers
+ *   (c5509_mcbsp_receive) land in DRR at their time, raising REVT and,
+ *   with RINTM = 0, RINT; its clock can come from the sample rate
+ *   generator (c5509_mcbsp_rclk tells the device its rate);
  * Refused (strict): a timer started without auto-reload (what it does at 0
  * is not documented), a timer clocked from its pin, a McBSP side that
- * would shift data on its own clock and frame sync, digital loopback, an
- * I2C start or stop, the
- * watchdog enabled, any access to the RTC, watchdog, MMC/SD, USB, ADC and
+ * would shift data on its own clock and frame sync, digital loopback, a
+ * watchdog time-out to NMI or reset, the I2C module as receiver or slave,
+ * in repeat mode, with 10-bit addresses, free data format or loopback, any access to the RTC, MMC/SD, USB, ADC and
  * revision registers and the USB clock registers, which are not modelled
  * yet; 8-bit DMA elements, a DMA address outside its port (a time-out on
  * the chip), a DMA access to a register the DMA cannot reach (SPRU587E
@@ -215,6 +237,303 @@ static void timer_load(NgC5509 *p, int t)
 #define DMA_DROP           (1u << 1)
 #define DMA_ALL            0xFFFFFFFFu /* an unsynchronized channel: no limit */
 #define DMA_ELEMENT_CYCLES 2u
+
+/* ---- the watchdog [SPRU595C 2] ---- */
+
+#define WDTIM       0x4000u
+#define WDPRD       0x4001u
+#define WDTCR       0x4002u
+#define WDTCR2      0x4003u
+#define WD_FLAG     0x8000u
+#define WD_EN       0x4000u
+#define WD_PREMD    0x1000u
+#define WD_KEY1     0x5C6u
+#define WD_KEY2     0xA7Eu
+#define WD_INITIAL  0
+#define WD_PREACT   1
+#define WD_ACTIVE   2
+#define WD_SERVICED 3
+#define WD_TIMEOUT  4
+#define WDTINT_VEC  11
+
+/* Cycles per count of the main counter. */
+static u32 wd_tick(const NgC5509 *p)
+{
+    u32 tddr = p->reg[WDTCR] & 15u;
+    return (p->reg[WDTCR2] & WD_PREMD) ? (2u << tddr) : tddr + 1u;
+}
+
+static int wd_running(const NgC5509 *p)
+{
+    return p->wd_state == WD_ACTIVE || p->wd_state == WD_SERVICED;
+}
+
+/* Loads the counters from WDPRD and the prescaler at cycle now. */
+static void wd_load(NgC5509 *p, u64 now)
+{
+    p->wd_at = now;
+    p->wd_due = now + (u64)wd_tick(p) * p->reg[WDPRD];
+}
+
+/* The time-out event [SPRU595C 2.3]; 0 when WDOUT's event is modelled. */
+static const char *wd_timeout(NgC5509 *p)
+{
+    u32 out = (p->reg[WDTCR] >> 12) & 3u;
+    p->wd_state = WD_TIMEOUT;
+    p->reg[WDTCR2] = (u16)((p->reg[WDTCR2] | WD_FLAG) & ~WD_EN);
+    if (out == 0) {
+        p->irq |= 1u << WDTINT_VEC;
+    } else if (out == 1) {
+        return "a watchdog time-out to NMI";
+    } else if (out == 2) {
+        return "a watchdog time-out to reset";
+    }
+    return 0;
+}
+
+/* The counters at cycle now (TIM and, in direct mode, PSC). */
+static void wd_count(NgC5509 *p, u64 now)
+{
+    if (wd_running(p) && now >= p->wd_due) {
+        p->reg[WDTIM] = 0;
+        if (!p->failed) {
+            const char *why = wd_timeout(p);
+            if (why) {
+                p->failed = 1;
+                snprintf(p->why, sizeof p->why, "%s", why);
+            }
+        }
+    }
+    if (wd_running(p)) {
+        u32 tick = wd_tick(p);
+        u64 done = (now - p->wd_at) / tick, part = (now - p->wd_at) % tick;
+        p->reg[WDTIM] = (u16)(p->reg[WDPRD] - done);
+        if (!(p->reg[WDTCR2] & WD_PREMD)) {
+            u16 psc = (u16)(tick - 1u - part);
+            p->reg[WDTCR] = (u16)((p->reg[WDTCR] & ~0x03C0u) | (psc << 6));
+        }
+    }
+}
+
+/* A write to the watchdog's registers; 0 or why it is refused. */
+static const char *wd_write(NgC5509 *p, u16 port, u16 v, u16 old, u64 now)
+{
+    u16 key = (u16)(v & 0xFFFu);
+    if (port != WDTCR2) {
+        if (p->wd_state >= WD_ACTIVE) {
+            p->reg[port] = old; /* write protected */
+        } else if (port == WDTCR) {
+            p->reg[port] = (u16)((v & 0x3C0Fu) | (old & 0x03C0u)); /* PSC read only */
+        }
+        return 0;
+    }
+    switch (p->wd_state) {
+    case WD_INITIAL:
+        p->reg[port] = (u16)(v & 0xD000u); /* WDKEY reads 0 [HYP] */
+        if (key == WD_KEY1) {
+            p->wd_state = WD_PREACT;
+        }
+        return 0;
+    case WD_PREACT:
+        if (key != WD_KEY1 && key != WD_KEY2) {
+            p->reg[port] = old; /* allowed only with a key */
+            return 0;
+        }
+        p->reg[port] = (u16)(v & 0xD000u);
+        if (key == WD_KEY2 && (v & WD_EN)) {
+            p->wd_state = WD_ACTIVE;
+            p->reg[port] = (u16)(p->reg[port] & ~WD_FLAG);
+            wd_load(p, now);
+        }
+        return 0;
+    case WD_ACTIVE:
+    case WD_SERVICED:
+        p->reg[port] = old; /* flags, WDEN and PREMD protected */
+        if (key == WD_KEY1) {
+            p->wd_state = WD_SERVICED;
+        } else if (key == WD_KEY2 && p->wd_state == WD_SERVICED) {
+            p->wd_state = WD_ACTIVE;
+            wd_load(p, now);
+        } else if (key != WD_KEY2) {
+            return wd_timeout(p);
+        }
+        return 0;
+    default:
+        p->reg[port] = old; /* disabled until reset */
+        return 0;
+    }
+}
+
+/* ---- the I2C master [SPRU146D] ---- */
+
+#define I2CIER       0x3C01u
+#define I2CSTR       0x3C02u
+#define I2CCLKL      0x3C03u
+#define I2CCLKH      0x3C04u
+#define I2CCNT       0x3C05u
+#define I2CSAR       0x3C07u
+#define I2CDXR       0x3C08u
+#define I2CMDR       0x3C09u
+#define I2CISRC      0x3C0Au
+#define I2CPSC       0x3C0Cu
+#define I2C_AL       0x0001u
+#define I2C_NACK     0x0002u
+#define I2C_ARDY     0x0004u
+#define I2C_XRDY     0x0010u
+#define I2C_XSMT     0x0400u
+#define I2C_BB       0x1000u
+#define I2C_W1C      0x101Fu
+#define I2C_STT      0x2000u
+#define I2C_STP      0x0800u
+#define I2C_MST      0x0400u
+#define I2C_TRX      0x0200u
+#define I2C_ODD      0x01C8u /* XA, RM, DLB, FDF */
+#define I2C_IRS      0x0020u
+#define IIC_VEC      23
+#define I2C_IDLE     0
+#define I2C_ADDR     1 /* START and the address byte */
+#define I2C_DATA     2 /* a data byte */
+#define I2C_STALL    3 /* clock held: nothing in I2CDXR */
+#define I2C_HOLD     4 /* count done or NACK: bus held */
+#define I2C_STOPPING 5
+
+/* CPU cycles per bit on SCL [SPRU146D 2.4]. */
+static u64 i2c_bit(const NgC5509 *p)
+{
+    u32 ipsc = p->reg[I2CPSC] & 0xFFu, d = ipsc == 0 ? 7u : ipsc == 1 ? 6u
+                                                                      : 5u;
+    return (u64)(ipsc + 1u) * (p->reg[I2CCLKL] + d + p->reg[I2CCLKH] + d);
+}
+
+/* Sets I2CSTR flags f, raising IIC for those enabled and newly set. */
+static void i2c_flag(NgC5509 *p, u16 f)
+{
+    if (f & ~p->reg[I2CSTR] & p->reg[I2CIER] & 0x1Fu) {
+        p->irq |= 1u << IIC_VEC;
+    }
+    p->reg[I2CSTR] |= f;
+}
+
+static int i2c_ack(NgC5509 *p, int byte)
+{
+    return p->i2c_byte ? p->i2c_byte(p->mem_ctx, (u16)(p->reg[I2CSAR] & 0x7Fu), byte) : 0;
+}
+
+static void i2c_stop(NgC5509 *p, u64 at)
+{
+    p->i2c_phase = I2C_STOPPING;
+    p->i2c_done = at + i2c_bit(p);
+}
+
+/* After the address or a byte: the next byte from I2CDXR, or the end. */
+static void i2c_next(NgC5509 *p, u64 at)
+{
+    if (!p->i2c_cnt) {
+        if (p->reg[I2CMDR] & I2C_STP) {
+            i2c_stop(p, at);
+        } else {
+            p->i2c_phase = I2C_HOLD;
+            p->i2c_done = 0;
+            i2c_flag(p, I2C_ARDY);
+        }
+        return;
+    }
+    if (!p->i2c_dxr_full) {
+        p->i2c_phase = I2C_STALL;
+        p->i2c_done = 0;
+        p->reg[I2CSTR] = (u16)(p->reg[I2CSTR] & ~I2C_XSMT);
+        return;
+    }
+    p->i2c_xsr = (u8)p->reg[I2CDXR];
+    p->i2c_dxr_full = 0;
+    p->i2c_phase = I2C_DATA;
+    p->i2c_done = at + 9u * i2c_bit(p);
+    i2c_flag(p, I2C_XRDY);
+}
+
+/* The step ending at cycle at. A NACK holds the bus for the program to
+ * send STOP or START [HYP]. */
+static void i2c_step(NgC5509 *p, u64 at)
+{
+    switch (p->i2c_phase) {
+    case I2C_ADDR:
+    case I2C_DATA:
+        if (!i2c_ack(p, p->i2c_phase == I2C_ADDR ? -1 : p->i2c_xsr)) {
+            i2c_flag(p, I2C_NACK);
+            p->i2c_phase = I2C_HOLD;
+            p->i2c_done = 0;
+            return;
+        }
+        if (p->i2c_phase == I2C_DATA) {
+            p->i2c_cnt--;
+        }
+        i2c_next(p, at);
+        break;
+    default: /* STOP sent: the bus is free */
+        p->i2c_phase = I2C_IDLE;
+        p->i2c_done = 0;
+        p->reg[I2CSTR] = (u16)(p->reg[I2CSTR] & ~I2C_BB);
+        p->reg[I2CMDR] = (u16)(p->reg[I2CMDR] & ~(I2C_STP | I2C_MST));
+        break;
+    }
+}
+
+/* A write to the I2C registers (stored already); 0 or why it is refused. */
+static const char *i2c_write(NgC5509 *p, u16 port, u16 v, u16 old, u64 now)
+{
+    if (port == I2CSTR) {
+        p->reg[I2CSTR] = (u16)(old & ~(v & I2C_W1C));
+    } else if (port == I2CDXR) {
+        p->i2c_dxr_full = 1;
+        p->reg[I2CSTR] = (u16)((p->reg[I2CSTR] & ~I2C_XRDY) | I2C_XSMT);
+        if (p->i2c_phase == I2C_STALL) {
+            i2c_next(p, now);
+        }
+    } else if (port == I2CMDR) {
+        if (!(v & I2C_IRS)) { /* module reset */
+            p->i2c_phase = I2C_IDLE;
+            p->i2c_done = 0;
+            p->i2c_dxr_full = 0;
+            p->reg[I2CSTR] = (u16)((p->reg[I2CSTR] & ~(I2C_W1C | I2C_XSMT)) | I2C_XRDY | I2C_XSMT);
+            return 0;
+        }
+        if (v & I2C_STT) {
+            if ((v & (I2C_MST | I2C_TRX)) != (I2C_MST | I2C_TRX)) {
+                return "the I2C module as receiver or slave";
+            }
+            if (v & I2C_ODD) {
+                return "an I2C mode (10-bit address, repeat, loopback or free format)";
+            }
+            if (p->i2c_phase != I2C_IDLE && p->i2c_phase != I2C_HOLD) {
+                return "an I2C START during a transfer";
+            }
+            p->reg[I2CMDR] = (u16)(v & ~I2C_STT);
+            p->reg[I2CSTR] = (u16)((p->reg[I2CSTR] | I2C_BB) & ~(I2C_ARDY | I2C_NACK));
+            p->i2c_cnt = p->reg[I2CCNT] ? p->reg[I2CCNT] : 65536u;
+            p->i2c_phase = I2C_ADDR;
+            p->i2c_done = now + 10u * i2c_bit(p);
+        } else if ((v & I2C_STP) && p->i2c_phase == I2C_HOLD) {
+            i2c_stop(p, now);
+        }
+    }
+    return 0;
+}
+
+/* I2CISRC: the code of the highest enabled flag set (AL 1, NACK 2, ARDY
+ * 3, RRDY 4, XRDY 5); reading it clears AL and NACK [SPRU146D 5.6]. */
+static u16 i2c_isrc(NgC5509 *p)
+{
+    u16 f = (u16)(p->reg[I2CSTR] & p->reg[I2CIER] & 0x1Fu), code;
+    for (code = 1; code <= 5; code++) {
+        if (f & (1u << (code - 1))) {
+            if (code <= 2) {
+                p->reg[I2CSTR] = (u16)(p->reg[I2CSTR] & ~(1u << (code - 1)));
+            }
+            return code;
+        }
+    }
+    return 0;
+}
 
 static const int dma_vec[6] = { 18, 9, 20, 21, 14, 15 };
 
@@ -455,21 +774,17 @@ static void dma_element(NgC5509 *p, int ch)
     dma_serve(p, ch, at);
 }
 
-static void dma_run(NgC5509 *p, u64 now)
+/* The channel whose next element is due first, -1 for none. */
+static int dma_next_channel(const NgC5509 *p)
 {
-    while (!p->failed) {
-        int ch, best = -1;
-        for (ch = 0; ch < 6; ch++) {
-            const C5509Dma *d = &p->dma[ch];
-            if (d->running && d->todo && d->due <= now && (best < 0 || d->due < p->dma[best].due)) {
-                best = ch;
-            }
+    int ch, best = -1;
+    for (ch = 0; ch < 6; ch++) {
+        const C5509Dma *d = &p->dma[ch];
+        if (d->running && d->todo && (best < 0 || d->due < p->dma[best].due)) {
+            best = ch;
         }
-        if (best < 0) {
-            return;
-        }
-        dma_element(p, best);
     }
+    return best;
 }
 
 /* ---- McBSP transmitters ---- */
@@ -486,6 +801,42 @@ static u16 mcbsp_base(int n)
     return (u16)(0x2800u + 0x400u * (unsigned)n);
 }
 
+static const int revt_sync[3] = { 1, 5, 9 }; /* SPRS205K Table 3-4 */
+static const int rint_vec[3] = { 5, 6, 12 }; /* SPRS205K Table 3-40 */
+static const u8 wdlen_bits[8] = { 8, 12, 16, 20, 24, 32, 32, 32 };
+
+/* CPU cycles a clock of the sample rate generator takes: CLKSM = 1 and
+ * SCLKME = 0 select the McBSP internal input clock, the CPU clock on the
+ * 5509 [SPRU592E Table 3-2]; 0 while it is in reset or clocked from a
+ * pin. */
+static u32 mcbsp_srg(const NgC5509 *p, int n)
+{
+    u16 b = mcbsp_base(n);
+    if (!(p->reg[b + 4] & 0x40) || !(p->reg[b + 0x0A] & 0x2000) || (p->reg[b + 0x12] & 0x80)) {
+        return 0;
+    }
+    return (u32)(p->reg[b + 0x0B] & 0xFF) + 1u;
+}
+
+/* CPU cycles a transmit clock takes: the sample rate generator's (CLKXM
+ * 1) or the CLKX pin's (clkx_hz); 0 for none. */
+static u32 mcbsp_xclk(const NgC5509 *p, int n)
+{
+    u32 hz = p->clkx_hz[n];
+    if (p->reg[mcbsp_base(n) + 0x12] & 0x200) {
+        return mcbsp_srg(p, n);
+    }
+    return hz ? (c5509_cpu_hz(p) + hz / 2) / hz : 0;
+}
+
+u32 c5509_mcbsp_rclk(const NgC5509 *p, int n)
+{
+    if (!(p->reg[mcbsp_base(n) + 5] & 1) || !(p->reg[mcbsp_base(n) + 0x12] & 0x100)) {
+        return 0; /* in reset, or clocked from the CLKR pin: not modelled */
+    }
+    return mcbsp_srg(p, n);
+}
+
 /* XRDY set: XEVT to the DMA and, with XINTM = 0, XINT [SPRU592E 4.4.2]. */
 static void mcbsp_xrdy(NgC5509 *p, int n, u64 at)
 {
@@ -497,8 +848,33 @@ static void mcbsp_xrdy(NgC5509 *p, int n, u64 at)
     dma_event(p, xevt_sync[n], at);
 }
 
+/* Bits a word takes on DX: XWDLEN1, plus XDATDLY for a one-word frame
+ * [SPRU592E 12.4]; one phase only. */
+static u32 mcbsp_xbits(const NgC5509 *p, int n)
+{
+    u16 b = mcbsp_base(n), xcr1 = p->reg[b + 9], xcr2 = p->reg[b + 8];
+    u32 bits = wdlen_bits[(xcr1 >> 5) & 7];
+    return bits + (((xcr1 >> 8) & 0x7F) ? 0u : (u32)(xcr2 & 3));
+}
+
+/* DXR to XSR [SPRU592E 4.5]: the shift register takes DXR2:DXR1 (more
+ * than 16 bits) or DXR1, and DXR is free again. */
+static void mcbsp_load(NgC5509 *p, int n, u64 at)
+{
+    u16 b = mcbsp_base(n);
+    u32 bits = wdlen_bits[(p->reg[b + 9] >> 5) & 7], clk = mcbsp_xclk(p, n);
+    p->xsr[n] = bits > 16 ? ((u32)p->reg[b + 2] << 16 | p->reg[b + 3]) : p->reg[b + 3];
+    if (bits < 32) {
+        p->xsr[n] &= (1u << bits) - 1u;
+    }
+    p->xsr_full[n] = 1;
+    p->xsr_done[n] = clk ? at + (u64)clk * mcbsp_xbits(p, n) : 0;
+    p->reg[b + 4] |= SPCR2_XEMPTY;
+    mcbsp_xrdy(p, n, at);
+}
+
 /* DXR1 written: an empty shift register takes the word at once [HYP: no
- * clock edge needed]; otherwise it waits for the transmit clock. */
+ * clock edge needed]; otherwise it waits in DXR. */
 static void mcbsp_dxr1(NgC5509 *p, int n, u64 at)
 {
     u16 spcr2 = (u16)(mcbsp_base(n) + 4);
@@ -507,35 +883,119 @@ static void mcbsp_dxr1(NgC5509 *p, int n, u64 at)
     }
     p->reg[spcr2] = (u16)(p->reg[spcr2] & ~SPCR2_XRDY);
     if (!p->xsr_full[n]) {
-        p->xsr_full[n] = 1;
-        p->reg[spcr2] |= SPCR2_XEMPTY;
-        mcbsp_xrdy(p, n, at);
+        mcbsp_load(p, n, at);
     }
 }
 
-/* Whether McBSP n would shift data with what it has: a side shifts once
- * it is out of reset and has a clock and a frame sync. A clock or frame
- * sync from a pin needs the device on the other end, which is not
- * modelled, so that side waits; the sample rate generator (GRST, FRST)
- * drives a side whose PCR bits select it [SPRU592E 3]. PCR: CLKRM 8, CLKXM
- * 9, FSRM 10, FSXM 11; SRGR2: FSGM 12; SPCR1: DLB 15. Returns what is not
- * modelled, NULL for nothing. */
+/* A word waiting in a shift register for a clock starts once there is
+ * one. */
+static void mcbsp_tx_clock(NgC5509 *p, u64 now)
+{
+    int n;
+    for (n = 0; n < 3; n++) {
+        if (p->xsr_full[n] && !p->xsr_done[n] && mcbsp_xclk(p, n)) {
+            p->xsr_done[n] = now + (u64)mcbsp_xclk(p, n) * mcbsp_xbits(p, n);
+        }
+    }
+}
+
+/* Shift out what is due by cycle now: each word goes to the output queue
+ * and the next one in DXR follows; with none, XEMPTY reads 0. */
+static void mcbsp_tx_run(NgC5509 *p, u64 now)
+{
+    int n;
+    for (n = 0; n < 3; n++) {
+        u16 spcr2 = (u16)(mcbsp_base(n) + 4);
+        while (p->xsr_full[n] && p->xsr_done[n] && p->xsr_done[n] <= now) {
+            u64 at = p->xsr_done[n];
+            if (p->tx_n < 64) {
+                int i = (p->tx_head + p->tx_n++) & 63;
+                p->tx_word[i] = p->xsr[n];
+                p->tx_port[i] = (u8)n;
+            }
+            p->xsr_full[n] = 0;
+            p->xsr_done[n] = 0;
+            if (!(p->reg[spcr2] & SPCR2_XRDY)) {
+                mcbsp_load(p, n, at); /* the word waiting in DXR */
+            } else {
+                p->reg[spcr2] = (u16)(p->reg[spcr2] & ~SPCR2_XEMPTY);
+            }
+        }
+    }
+}
+
+int c5509_mcbsp_take(NgC5509 *p, int *port, u32 *word)
+{
+    if (!p->tx_n) {
+        return 0;
+    }
+    *port = p->tx_port[p->tx_head];
+    *word = p->tx_word[p->tx_head];
+    p->tx_head = (u8)((p->tx_head + 1) & 63);
+    p->tx_n--;
+    return 1;
+}
+
+int c5509_mcbsp_receive(NgC5509 *p, int n, u64 at, u16 word)
+{
+    int i;
+    if (p->rx_n >= C5509_RXQ) {
+        return 0;
+    }
+    i = (p->rx_head + p->rx_n++) % C5509_RXQ;
+    p->rx_at[i] = at;
+    p->rx_word[i] = word;
+    p->rx_port[i] = (u8)n;
+    return 1;
+}
+
+/* Words received by cycle now go to DRR1: RRDY, REVT and, with RINTM =
+ * 0, RINT [SPRU592E 4.3]. A word that finds RRDY still set overwrites
+ * DRR1 and sets RFULL [HYP: the chip keeps it in RBR]; a receiver in
+ * reset drops it. */
+static void mcbsp_rx_run(NgC5509 *p, u64 now)
+{
+    while (p->rx_n && p->rx_at[p->rx_head] <= now) {
+        int n = p->rx_port[p->rx_head];
+        u16 b = mcbsp_base(n), spcr1 = p->reg[b + 5];
+        u64 at = p->rx_at[p->rx_head];
+        u16 w = p->rx_word[p->rx_head];
+        p->rx_head = (u16)((p->rx_head + 1) % C5509_RXQ);
+        p->rx_n--;
+        if (!(spcr1 & 1)) {
+            continue;
+        }
+        if (spcr1 & 2) {
+            p->reg[b + 5] |= 4;
+        }
+        p->reg[b + 1] = w;
+        p->reg[b + 5] |= 2;
+        if (!((p->reg[b + 5] >> 4) & 3)) {
+            p->irq |= 1u << rint_vec[n];
+        }
+        dma_event(p, revt_sync[n], at);
+    }
+}
+
+/* What McBSP n would do that is not modelled: a receiver on its own
+ * clock and frame sync (it would sample a DR pin no device drives; words
+ * from a device come through c5509_mcbsp_receive), digital loopback, a
+ * two-phase frame [SPRU592E 3]. PCR: CLKRM 8, FSRM 10; SPCR1: DLB 15.
+ * Returns it, NULL for nothing. */
 static const char *mcbsp_shifts(const NgC5509 *p, int n)
 {
     u16 b = mcbsp_base(n), spcr1 = p->reg[b + 5], spcr2 = p->reg[b + 4];
-    u16 pcr = p->reg[b + 0x12], srgr2 = p->reg[b + 0x0A];
+    u16 pcr = p->reg[b + 0x12];
     int grst = (spcr2 >> 6) & 1, fsg = grst && ((spcr2 >> 7) & 1);
     int rx_clk = (pcr >> 8) & 1 ? grst : 0, rx_fs = (pcr >> 10) & 1 ? fsg : 0;
-    int tx_clk = (pcr >> 9) & 1 ? grst : 0;
-    int tx_fs = (pcr >> 11) & 1 ? ((srgr2 >> 12) & 1 ? fsg : 1) : 0; /* FSGM 0: on DXR copy */
     if (spcr1 & 0x8000) {
         return "a McBSP in digital loopback";
     }
     if ((spcr1 & 1) && rx_clk && rx_fs) {
         return "a McBSP receiving on its own clock and frame sync";
     }
-    if ((spcr2 & 1) && tx_clk && tx_fs) {
-        return "a McBSP transmitting on its own clock";
+    if (((spcr2 & 1) && (p->reg[b + 8] & 0x8000)) || ((spcr1 & 1) && (p->reg[b + 6] & 0x8000))) {
+        return "a two-phase McBSP frame";
     }
     return NULL;
 }
@@ -569,6 +1029,34 @@ static void dma_write(NgC5509 *p, u16 port, u16 old, u64 now)
     }
 }
 
+/* The next McBSP, I2C or DMA event: its cycle (U64 max for none) and
+ * *what: 0 a word received, 1 a word shifted out, 2 a DMA element, 3 an
+ * I2C step. */
+static u64 event_at(const NgC5509 *p, int *what)
+{
+    u64 at = ~(u64)0;
+    int n, ch = dma_next_channel(p);
+    *what = 2;
+    if (ch >= 0) {
+        at = p->dma[ch].due;
+    }
+    for (n = 0; n < 3; n++) {
+        if (p->xsr_full[n] && p->xsr_done[n] && p->xsr_done[n] <= at) {
+            at = p->xsr_done[n];
+            *what = 1;
+        }
+    }
+    if (p->rx_n && p->rx_at[p->rx_head] <= at) {
+        at = p->rx_at[p->rx_head];
+        *what = 0;
+    }
+    if (p->i2c_done && p->i2c_done <= at) {
+        at = p->i2c_done;
+        *what = 3;
+    }
+    return at;
+}
+
 u64 c5509_sync(NgC5509 *p, u64 now)
 {
     u64 next = ~(u64)0;
@@ -580,12 +1068,29 @@ u64 c5509_sync(NgC5509 *p, u64 now)
             next = timer_left(p, t);
         }
     }
-    dma_run(p, now);
-    for (t = 0; t < 6; t++) {
-        const C5509Dma *d = &p->dma[t];
-        if (d->running && d->todo && d->due > now && d->due - now < next) {
-            next = d->due - now;
+    mcbsp_tx_clock(p, now);
+    /* the McBSPs' words and the DMA's elements, in time order */
+    while (!p->failed) {
+        u64 at = event_at(p, &t);
+        if (at > now) {
+            if (at != ~(u64)0 && at - now < next) {
+                next = at - now;
+            }
+            break;
         }
+        if (t == 0) {
+            mcbsp_rx_run(p, at);
+        } else if (t == 1) {
+            mcbsp_tx_run(p, at);
+        } else if (t == 3) {
+            i2c_step(p, at);
+        } else {
+            dma_element(p, dma_next_channel(p));
+        }
+    }
+    wd_count(p, now);
+    if (wd_running(p) && p->wd_due - now < next) {
+        next = p->wd_due - now;
     }
     if (p->lock_at && p->lock_at - now < next) {
         next = p->lock_at - now;
@@ -623,6 +1128,7 @@ static int modelled(u8 periph)
     case C5509_GPIO:
     case C5509_I2C:
     case C5509_EBSR:
+    case C5509_WDT:
         return 1;
     default:
         return 0;
@@ -645,9 +1151,18 @@ int c5509_read(NgC5509 *p, u16 port, u64 now, u16 *v, char *why, int whylen)
     if (per == C5509_TIMER) {
         timer_count(p, port >= 0x2400, now);
     }
+    if (per == C5509_WDT) {
+        wd_count(p, now);
+    }
+    if (port == I2CISRC) {
+        p->reg[port] = i2c_isrc(p);
+    }
     *v = p->reg[port];
     if (port == 0x3401) { /* IODATA: inputs read 0 [HYP] */
         *v &= p->reg[0x3400];
+    }
+    if (per == C5509_MCBSP && (port & 0xFF) == 1) {
+        p->reg[port + 4] = (u16)(p->reg[port + 4] & ~6u); /* DRR1 read: RRDY, RFULL off */
     }
     if (per == C5509_DMA && port < 0x0E00 && (port & 0x1F) == 3) {
         p->reg[port] &= DMA_CSR_SYNC; /* a read clears the event bits [SPRU587E 14.5] */
@@ -719,6 +1234,7 @@ int c5509_write(NgC5509 *p, u16 port, u16 v, u64 now, char *why, int whylen)
                 mcbsp_xrdy(p, n, now);
             } else if (!(v & SPCR2_XRST)) {
                 p->xsr_full[n] = 0;
+                p->xsr_done[n] = 0;
                 p->reg[port] = (u16)(p->reg[port] & ~(SPCR2_XRDY | SPCR2_XEMPTY));
             }
         } else if (off == 3) {
@@ -729,12 +1245,24 @@ int c5509_write(NgC5509 *p, u16 port, u16 v, u64 now, char *why, int whylen)
         }
         break;
     }
-    case C5509_I2C:
-        /* I2CMDR: STT bit 13, STP bit 11 [SPRU146] */
-        if (port == 0x3C09 && (v & 0x2800)) {
-            return refuse(why, whylen, "an I2C transfer", port);
+    case C5509_WDT:
+    {
+        const char *no;
+        wd_count(p, now);
+        no = wd_write(p, port, v, old, now);
+        if (no) {
+            return refuse(why, whylen, no, port);
         }
         break;
+    }
+    case C5509_I2C:
+    {
+        const char *no = i2c_write(p, port, v, old, now);
+        if (no) {
+            return refuse(why, whylen, no, port);
+        }
+        break;
+    }
     default:
         break;
     }

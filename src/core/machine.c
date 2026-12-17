@@ -150,7 +150,71 @@ void ng_machine_reset(NgMachine *m)
         ng_flash_reset(&m->flash[i]);
     }
     m->cpu_hz = NG_SYSCLK_HZ;
+    m->adsp_running = 0;
     memset(m->framebuffer, 0, sizeof m->framebuffer);
+}
+
+/* The audio DSP's firmware (adsp.c) next to the MCU: the MCU leads, and
+ * after each of its slices the DSP runs up to the same moment, its own
+ * clock's worth of cycles. Bytes the phone sends on the serial port reach
+ * the DSP's McBSP1 at the cycle their start bit begins; bytes the DSP
+ * sends reach the port at the end of the slice, so slices are kept short
+ * while it runs [HYP: 50 us of lag at most]. The UEM lets it run (asic.c,
+ * adsp_power); it boots from its flash each time. GPIO pin 9 follows its
+ * GPIO2 [HYP: it drives it high early in its start-up, and adspctrl.ldd
+ * waits for pin 9 before the server talks to it]. */
+#define ADSP_SLICE_US 50u
+
+static ArmStop adsp_follow(NgMachine *m)
+{
+    NgAsic *a = &m->asic;
+    NgAdsp *d = &m->adsp;
+    u64 now = m->cpu.cycles, num, budget, at;
+    u32 dsp_hz, mcu_hz = a->cpu_hz;
+    char err[200];
+    C55xStop s;
+    u8 b;
+    if (a->adsp_on && !m->adsp_running) {
+        if (!ng_adsp_boot(d, err, (int)sizeof err)) {
+            ng_log(NG_LOG_ERROR, "the audio DSP does not boot: %s", err);
+            return ARM_STOP_UNSUPPORTED;
+        }
+        ng_adsp_link_clock(d, NG_ADSP_LINK_CLKX_HZ);
+        m->adsp_running = 1;
+        m->adsp_mcu_at = now;
+        m->adsp_frac = 0;
+        ng_log(NG_LOG_INFO, "adsp: started (its firmware)");
+        return ARM_STOP_NONE;
+    }
+    if (!a->adsp_on && m->adsp_running) {
+        m->adsp_running = 0;
+        ng_asic_adsp_running(a, 0);
+        ng_log(NG_LOG_INFO, "adsp: held");
+    }
+    if (!m->adsp_running || now <= m->adsp_mcu_at) {
+        return ARM_STOP_NONE;
+    }
+    dsp_hz = c5509_cpu_hz(d->io);
+    while (ng_asic_link_take(a, now, &b, &at)) {
+        u64 ahead = at > m->adsp_mcu_at ? (at - m->adsp_mcu_at) * dsp_hz / mcu_hz : 0;
+        ng_adsp_link_send(d, b, d->cpu.cycles + ahead);
+    }
+    num = (now - m->adsp_mcu_at) * dsp_hz + m->adsp_frac;
+    budget = num / mcu_hz;
+    m->adsp_frac = num % mcu_hz;
+    m->adsp_mcu_at = now;
+    s = ng_adsp_run(d, budget);
+    while (ng_adsp_link_take(d, &b)) {
+        ng_asic_link_put(a, b);
+    }
+    ng_asic_adsp_running(a, ng_adsp_gpio(d, 2));
+    if (s != C55X_STOP_BUDGET) {
+        ng_log(NG_LOG_ERROR, "the audio DSP stopped after %llu cycles: %s",
+               (unsigned long long)d->cpu.cycles, d->cpu.why);
+        m->adsp_running = 0;
+        return ARM_STOP_UNSUPPORTED;
+    }
+    return ARM_STOP_NONE;
 }
 
 ArmStop ng_machine_run(NgMachine *m, u64 cycles)
@@ -159,11 +223,23 @@ ArmStop ng_machine_run(NgMachine *m, u64 cycles)
      * catch up (and may raise an interrupt) before it goes on. */
     u64 end = m->cpu.cycles + cycles;
     ArmStop stop;
+    m->asic.adsp_real = (u8)(m->adsp_real != 0);
     for (;;) {
         u64 next = ng_asic_next_event(&m->asic), now = m->cpu.cycles;
         u64 until = next < end ? next : end;
+        if (m->adsp_running) {
+            u64 cap = now + (u64)m->asic.cpu_hz / 1000000u * ADSP_SLICE_US;
+            until = until < cap ? until : cap;
+        }
         stop = arm_run(&m->cpu, until > now ? until - now : 1);
         ng_asic_advance(&m->asic, m->cpu.cycles);
+        if (m->adsp_real) {
+            ArmStop ds = adsp_follow(m);
+            if (ds != ARM_STOP_NONE) {
+                stop = ds;
+                break;
+            }
+        }
         if (stop != ARM_STOP_BUDGET || m->cpu.cycles >= end) {
             break;
         }

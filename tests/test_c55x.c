@@ -58,14 +58,14 @@ static const u8 prog[] = {
     0x26, /* 102D ADD #2, T2 */
     0x3C,
     0x0B, /* 102F MOV #0, AR3 */
-    0x9E,
-    0x0B, /* 1031 XCC AR3 == #0 */
     0x3C,
-    0x9C, /* 1033 MOV #9, AR4 */
+    0x9C, /* 1031 MOV #9, AR4 */
     0x9E,
-    0x1B, /* 1035 XCC AR3 != #0 */
+    0x0B, /* 1033 || XCC AR3 == #0 (9Eh: controls the instruction before) */
     0x3C,
-    0x9D, /* 1037 MOV #9, AR5 (skipped) */
+    0x9D, /* 1035 MOV #9, AR5 (skipped) */
+    0x9E,
+    0x1B, /* 1037 || XCC AR3 != #0 */
     0x78,
     0x12,
     0x80,
@@ -198,6 +198,90 @@ static const u8 prog3[] = {
     0x7E, /* 102A B 102Ah */
 };
 #define PROG3_END 0x102Au
+
+/* A fourth: SUBC, TI's example with AC0 = 43000000h. */
+static const u8 prog4[] = {
+    0xFB,
+    0x31,
+    0x02,
+    0x00,
+    0x00,
+    0x23,
+    0x00, /* 1000 MOV #0200h, *(#002300h) */
+    0x7A,
+    0x43,
+    0x00,
+    0x0A, /* 1007 MOV #4300h << #16, AC0 */
+    0xDE,
+    0x31,
+    0x13,
+    0x00,
+    0x23,
+    0x00, /* 100B SUBC *(#002300h), AC0, AC1 */
+    0x4A,
+    0x7E, /* 1011 B 1011h */
+};
+#define PROG4_END 0x1011u
+
+/* A fifth, from the audio DSP's firmware: unsigned memory operands, a
+ * pair whose second instruction reads a register the first writes, and a
+ * block repeat and a branch first in a pair, whose targets count from
+ * after the pair. */
+static const u8 prog5[] = {
+    0xFB,
+    0x31,
+    0xFF,
+    0xFF,
+    0x00,
+    0x23,
+    0x00, /* 1000 MOV #0FFFFh, *(#002300h) */
+    0x3C,
+    0x01, /* 1007 MOV #0, AC1 */
+    0xDF,
+    0x31,
+    0x5D,
+    0x00,
+    0x23,
+    0x00, /* 1009 ADD uns(*(#002300h)), AC1, AC1 */
+    0xDF,
+    0x31,
+    0x6F,
+    0x00,
+    0x23,
+    0x00, /* 100F SUB uns(*(#002300h)), AC1, AC2 */
+    0x3C,
+    0x5A, /* 1015 MOV #5, AR2 */
+    0x3C,
+    0x9B, /* 1017 MOV #9, AR3 */
+    0x3C,
+    0x1B,
+    0x25,
+    0xBA, /* 1019 MOV #1, AR3 || ADD AR3, AR2 */
+    0x16,
+    0x00,
+    0x29, /* 101D MOV #2, BRC0 */
+    0x4A,
+    0x82,
+    0x3D,
+    0x00, /* 1020 RPTBLOCAL 1026h || MOV #0, AC0 */
+    0x40,
+    0x13, /* 1024 ADD #1, AC3 */
+    0x40,
+    0x26, /* 1026 ADD #2, T2 */
+    0x16,
+    0x00,
+    0x7A, /* 1028 MOV #7, BRC1 */
+    0x06,
+    0x00,
+    0x02,
+    0x3D,
+    0x14, /* 102B B 1032h || MOV #1, T0 */
+    0x3C,
+    0x9D, /* 1030 MOV #9, AR5 (skipped) */
+    0x4A,
+    0x7E, /* 1032 B 1032h */
+};
+#define PROG5_END 0x1032u
 
 /* The interrupt service routine for vector 2, at byte 1180h (word 8C0h). */
 static const u8 isr[] = {
@@ -384,6 +468,26 @@ void test_c55x(void)
     CHECK_EQ("BAND: 1Eh AND 10h sets TC1", (c->mmr[C55X_ST0] >> 13) & 1, 1);
     CHECK_EQ("BAND: 1Eh AND 1 clears TC2", (c->mmr[C55X_ST0] >> 12) & 1, 0);
     CHECK_EQ("B AC3", c->pc, 0x102A);
+    ng_adsp_free(&d);
+
+    CHECK_EQ("program 4 runs", boot_and_run(&d, prog4, sizeof prog4, PROG4_END),
+             C55X_STOP_BUDGET);
+    CHECK_EQ("SUBC: (AC0 - 200h << 15) << 1 + 1", (u32)c55x_ac(c, 1), 0x84000001u);
+    CHECK_EQ("SUBC: AC1 bits 39-32", (u32)(c55x_ac(c, 1) >> 32), 0);
+    CHECK_EQ("SUBC: CARRY", (c->mmr[C55X_ST0] >> 11) & 1, 1);
+    ng_adsp_free(&d);
+
+    CHECK_EQ("program 5 runs", boot_and_run(&d, prog5, sizeof prog5, PROG5_END),
+             C55X_STOP_BUDGET);
+    CHECK_EQ("ADD uns(Smem): not sign-extended", (u32)c55x_ac(c, 1), 0xFFFFu);
+    CHECK_EQ("SUB uns(Smem)", (u32)c55x_ac(c, 2), 0);
+    CHECK_EQ("pair: the second reads AR3 as it was", c->mmr[C55X_AR0 + 2], 14);
+    CHECK_EQ("pair: the first writes AR3", c->mmr[C55X_AR0 + 3], 1);
+    CHECK_EQ("RPTBLOCAL in a pair: both repeated (AC3)", (u32)c55x_ac(c, 3), 3);
+    CHECK_EQ("RPTBLOCAL in a pair: both repeated (T2)", c->mmr[C55X_T0 + 2], 6);
+    CHECK_EQ("a BRC1 write loads BRS1", c->mmr[C55X_BRS1], 7);
+    CHECK_EQ("B in a pair: from after the pair", c->mmr[C55X_AR0 + 5], 0);
+    CHECK_EQ("B in a pair: the partner runs", c->mmr[C55X_T0], 1);
     ng_adsp_free(&d);
 
     /* strict mode */

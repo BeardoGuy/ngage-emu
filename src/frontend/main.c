@@ -44,7 +44,7 @@ static void usage(void)
             "                                  or the folder holding them\n"
             "  ngage-emu info                  show the installed firmware\n"
             "  ngage-emu adsp [--cycles N] [--trace] [--io] [--discover] [--dump W N]\n"
-            "                   [--disasm B N]\n"
+            "                   [--disasm B N] [--send C HEX]...\n"
             "                                  boot the audio DSP on its own and show where it stops\n"
             "  ngage-emu run [options] <dir>   boot and run the application in <dir>\n"
             "  ngage-emu keys                  show the keyboard and gamepad layout\n"
@@ -62,7 +62,8 @@ static void usage(void)
             "  --screenshot F   save the screen to the BMP file F when the run ends\n"
             "  --trace          log every instruction\n"
             "  --trace-from N   log every instruction from CPU cycle N on\n"
-            "  --lenient        raise external aborts on unmapped accesses instead of stopping\n",
+            "  --lenient        raise external aborts on unmapped accesses instead of stopping\n"
+            "  --adsp-firmware  run the audio DSP's firmware instead of its stand-in\n",
             "0.1.0");
 }
 
@@ -574,13 +575,31 @@ static u8 *load_installed_flash(int *from_rom)
 
 /* Boots the audio DSP alone and runs it until it meets something not
  * modelled (or for --cycles N), then shows where it is. */
+/* The value of hex digit ch, or -1. */
+static int hex_digit(char ch)
+{
+    if (ch >= '0' && ch <= '9') {
+        return ch - '0';
+    }
+    if (ch >= 'a' && ch <= 'f') {
+        return ch - 'a' + 10;
+    }
+    if (ch >= 'A' && ch <= 'F') {
+        return ch - 'A' + 10;
+    }
+    return -1;
+}
+
 static int cmd_adsp(int argc, char **argv)
 {
     NgMachine *m;
     u64 cycles = 100000000ull;
     int i, trace = 0, code = 1, discover = 0, io_log = 0;
     u32 dump_at = 0, dump_len = 0, dis_at = 0, dis_len = 0;
-    char err[200], line[160];
+    char err[200], line[240];
+    u64 send_at[8];
+    const char *send_hex[8];
+    int sends = 0, sent = 0;
     for (i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--trace")) {
             trace = 1;
@@ -593,6 +612,9 @@ static int cmd_adsp(int argc, char **argv)
         } else if (!strcmp(argv[i], "--disasm") && i + 2 < argc) {
             dis_at = (u32)strtoul(argv[++i], NULL, 0);
             dis_len = (u32)strtoul(argv[++i], NULL, 0);
+        } else if (!strcmp(argv[i], "--send") && i + 2 < argc && sends < 8) {
+            send_at[sends] = strtoull(argv[++i], NULL, 0);
+            send_hex[sends++] = argv[++i];
         } else if (!strcmp(argv[i], "--dump") && i + 2 < argc) {
             dump_at = (u32)strtoul(argv[++i], NULL, 0);
             dump_len = (u32)strtoul(argv[++i], NULL, 0);
@@ -618,6 +640,7 @@ static int cmd_adsp(int argc, char **argv)
         C55x *c = &m->adsp.cpu;
         C55xStop s = C55X_STOP_BUDGET;
         m->adsp.io_log = io_log;
+        ng_adsp_link_clock(&m->adsp, NG_ADSP_LINK_CLKX_HZ); /* the phone's side clocks the link */
         if (io_log && !ng_log_enabled(NG_LOG_INFO)) {
             ng_log_set_level(NG_LOG_INFO);
         }
@@ -628,11 +651,40 @@ static int cmd_adsp(int argc, char **argv)
             dis_at += n ? (u32)n : 1u;
         }
         while (c->cycles < cycles) {
+            u64 budget = cycles - c->cycles;
+            u8 b;
+            int k;
             if (trace) {
                 c55x_disasm(c, c->pc, line, (int)sizeof line);
                 printf("%s\n", line);
             }
-            s = ng_adsp_run(&m->adsp, trace ? 1 : cycles - c->cycles);
+            for (k = sent; k < sends; k++) { /* bytes for the link that are due */
+                if (send_at[k] <= c->cycles) {
+                    const char *h = send_hex[k];
+                    int hi, lo;
+                    printf("audio DSP: link sends at cycle %llu: %s\n",
+                           (unsigned long long)c->cycles, h);
+                    while ((hi = hex_digit(h[0])) >= 0 && (lo = hex_digit(h[1])) >= 0) {
+                        ng_adsp_link_send(&m->adsp, (u8)(hi * 16 + lo), c->cycles);
+                        h += 2;
+                    }
+                    sent = k + 1;
+                } else if (send_at[k] - c->cycles < budget) {
+                    budget = send_at[k] - c->cycles;
+                }
+            }
+            if (budget > 1000000u) {
+                budget = 1000000u; /* to show what the DSP sends as it goes */
+            }
+            s = ng_adsp_run(&m->adsp, trace ? 1 : budget);
+            if (ng_adsp_link_take(&m->adsp, &b)) {
+                printf("audio DSP: sent by cycle %llu: %02X", (unsigned long long)c->cycles,
+                       (unsigned)b);
+                while (ng_adsp_link_take(&m->adsp, &b)) {
+                    printf(" %02X", (unsigned)b);
+                }
+                printf("\n");
+            }
             if (s != C55X_STOP_BUDGET) {
                 break;
             }
@@ -822,7 +874,7 @@ static int cmd_run(int argc, char **argv)
     const char *app_dir = NULL, *imei_arg = NULL, *cid_arg = NULL, *shot = NULL;
     char imei[NG_IMEI_DIGITS + 1], err[96], cid_hex[2 * NG_CID_BYTES + 1], cid_desc[160];
     u8 cid[NG_CID_BYTES];
-    int i, trace = 0, lenient = 0, code, from_rom, fresh = 0;
+    int i, trace = 0, lenient = 0, code, from_rom, fresh = 0, adsp_firmware = 0;
     u64 trace_from = 0;
     u8 *flash, *image;
     SDL_PathInfo pi;
@@ -839,6 +891,8 @@ static int cmd_run(int argc, char **argv)
             trace_from = strtoull(argv[++i], NULL, 0);
         } else if (!strcmp(argv[i], "--lenient")) {
             lenient = 1;
+        } else if (!strcmp(argv[i], "--adsp-firmware")) {
+            adsp_firmware = 1;
         } else if (!strcmp(argv[i], "--fresh")) {
             fresh = 1;
         } else if (!strcmp(argv[i], "--fullscreen")) {
@@ -908,7 +962,12 @@ static int cmd_run(int argc, char **argv)
         ng_log(NG_LOG_WARN, "running a SYM.ROM dump: only the first flash chip is filled; "
                             "install the firmware files for a complete phone");
     }
-    load_installed_adsp(m);
+    if (load_installed_adsp(m) && adsp_firmware) {
+        m->adsp_real = 1;
+        ng_log(NG_LOG_INFO, "the audio DSP runs its firmware");
+    } else if (adsp_firmware) {
+        ng_log(NG_LOG_WARN, "--adsp-firmware needs the audio DSP image: the stand-in plays it");
+    }
     memcpy(m->imei, imei, sizeof m->imei);
     memcpy(m->mmc_cid, cid, sizeof m->mmc_cid);
     m->asic.rtc_start = host_local_seconds();

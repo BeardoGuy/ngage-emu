@@ -192,6 +192,33 @@ static int dma_mem_read(void *ctx, u32 w, u16 *v)
     return c55x_read(&((NgAdsp *)ctx)->cpu, w, v);
 }
 
+/* The audio codec on the DSP's I2C bus, address 1Ah: [HYP] a TI
+ * TLV320AIC23 (its address with CS low; the firmware writes it two bytes
+ * at a time, the AIC23's 7-bit register and 9-bit value). It takes every
+ * write; its audio is not modelled. */
+#define CODEC_ADDR 0x1Au
+
+static int codec_byte(void *ctx, u16 sar, int byte)
+{
+    NgAdsp *d = (NgAdsp *)ctx;
+    if (sar != CODEC_ADDR) {
+        return 0;
+    }
+    if (byte < 0) {
+        d->codec_n = 0;
+        return 1;
+    }
+    if (d->codec_n++ == 0) {
+        d->codec_b0 = (u8)byte;
+    } else if (d->codec_n == 2) {
+        u32 reg = d->codec_b0 >> 1;
+        u16 v = (u16)(((d->codec_b0 & 1u) << 8) | (u8)byte);
+        d->codec[reg & 15] = v;
+        ng_log(NG_LOG_INFO, "adsp: codec register %u = %03X", (unsigned)reg, (unsigned)v);
+    }
+    return 1;
+}
+
 static int dma_mem_write(void *ctx, u32 w, u16 v)
 {
     return c55x_write(&((NgAdsp *)ctx)->cpu, w, v);
@@ -222,6 +249,9 @@ int ng_adsp_boot(NgAdsp *d, char *err, int errlen)
     d->io->mem_read = dma_mem_read;
     d->io->mem_write = dma_mem_write;
     d->io->mem_ctx = d;
+    d->io->i2c_byte = codec_byte;
+    memset(d->codec, 0, sizeof d->codec);
+    d->codec_n = 0;
     memset(d->ram, 0, C55X_RAM_WORDS * sizeof *d->ram); /* [HYP] RAM reads 0 */
     c55x_init(&d->cpu, d->ram, d->flash, NG_ADSP_FLASH_SIZE);
     d->cpu.io_read = io_read;
@@ -230,6 +260,8 @@ int ng_adsp_boot(NgAdsp *d, char *err, int errlen)
     d->cpu.ext_read = ext_read;
     d->cpu.ext_write = ext_write;
     d->flash_cmd = 0xFF;
+    d->link_free_at = 0;
+    d->link_warned = 0;
     for (;;) {
         u32 addr, count, k;
         if (at + 8 > NG_ADSP_FLASH_SIZE) {
@@ -294,4 +326,92 @@ C55xStop ng_adsp_run(NgAdsp *d, u64 budget)
         }
     }
     return c->stopped ? (C55xStop)c->stopped : C55X_STOP_BUDGET;
+}
+
+/* ---- the link to the main processor (McBSP1) ---- */
+
+#define LINK_PORT 1
+
+void ng_adsp_link_clock(NgAdsp *d, u32 hz)
+{
+    if (d->io) {
+        d->io->clkx_hz[LINK_PORT] = hz;
+    }
+}
+
+/* Receiving [IMG: the decoder at program 0x00465E]: the start bit is the
+ * frame sync (FSR1 from the line), then RFRLEN1 + 1 words of samples at
+ * the receive clock, RDATDLY clocks after it: word k holds data bit k (LSB
+ * first), the rest the stop bit. As in the other direction the line
+ * carries pulses, IrDA SIR's way: a 0 bit is a pulse, which the decoder
+ * finds in the word's middle samples (mask 1FF8h), a 1 bit none
+ * [IMG: it sets bit k for a word without one]. The pulse is taken to fill
+ * the bit [HYP: its width is not known]. The DSP samples at its own rate,
+ * whatever the sender's: the bits arrive as sent [HYP]. */
+void ng_adsp_link_send(NgAdsp *d, u8 byte, u64 at)
+{
+    NgC5509 *p = d->io;
+    u32 clk = p ? c5509_mcbsp_rclk(p, LINK_PORT) : 0, words, k;
+    u16 b = 0x2C00;
+    if (!clk) {
+        if (!d->link_warned) {
+            ng_log(NG_LOG_WARN, "adsp: McBSP1 does not receive yet: byte %02X from the phone lost",
+                   (unsigned)byte);
+            d->link_warned = 1;
+        }
+        return;
+    }
+    if (at < d->link_free_at) {
+        at = d->link_free_at;
+    }
+    words = ((p->reg[b + 7] >> 8) & 0x7Fu) + 1u;
+    for (k = 0; k < words; k++) {
+        u64 when = at + (u64)clk * ((p->reg[b + 6] & 3u) + 16u * (k + 1u));
+        int bit = k < 8 ? (byte >> k) & 1 : 1;
+        if (!c5509_mcbsp_receive(p, LINK_PORT, when, (u16)(bit ? 0x0000 : 0xFFFF))) {
+            ng_log(NG_LOG_WARN, "adsp: McBSP1's receive queue is full: byte %02X cut",
+                   (unsigned)byte);
+            break;
+        }
+        d->link_free_at = when;
+    }
+}
+
+/* Sending [IMG: the encoder at program 0x03FC68]: one 32-bit word a byte,
+ * MSB first: 14 idle bits, a start pulse (bits 17-16: 10), then per data
+ * bit (LSB first) two bits: 10 (a pulse) for 0, 00 for 1. A word with no
+ * start pulse (the DMA's last element, 0) leaves the line idle. */
+int ng_adsp_link_take(NgAdsp *d, u8 *byte)
+{
+    int port, i;
+    u32 w;
+    while (d->io && c5509_mcbsp_take(d->io, &port, &w)) {
+        u8 v = 0;
+        if (port != LINK_PORT || !(w & 0xFFFF0000u)) {
+            continue;
+        }
+        if ((w >> 16) != 2u || (w & 0x5555u)) {
+            if (!d->link_warned) {
+                ng_log(NG_LOG_WARN, "adsp: McBSP1 sent %08X, not a byte as the encoder makes them",
+                       (unsigned)w);
+                d->link_warned = 1;
+            }
+        }
+        for (i = 0; i < 8; i++) {
+            if (!((w >> (15 - 2 * i)) & 1u)) {
+                v |= (u8)(1u << i);
+            }
+        }
+        *byte = v;
+        return 1;
+    }
+    return 0;
+}
+
+int ng_adsp_gpio(const NgAdsp *d, int n)
+{
+    if (!d->io) {
+        return 0;
+    }
+    return (d->io->reg[0x3400] & d->io->reg[0x3401] & (1u << n)) != 0;
 }

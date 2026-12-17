@@ -33,6 +33,7 @@ typedef struct Insn
     u32 ext;  /* the Smem operand's extension (k16, K16 or k23) */
     int mmap; /* mmap() qualifier */
     int port; /* readport()/writeport() qualifier */
+    u32 next; /* the address after it, or after the pair it is in */
 } Insn;
 
 typedef int (*Handler)(C55x *c, Insn *in);
@@ -258,6 +259,9 @@ static int mmr_write(C55x *c, u32 a, u16 v)
         return 1;
     case C55X_ST3: /* bit 3 reads 0 */
         c->mmr[r] = (u16)((c->mmr[r] & keep) | (v & 0xFFF7 & ~keep));
+        return 1;
+    case C55X_BRC1: /* loading BRC1 loads BRS1 too [TRM 2.9.2] */
+        c->mmr[C55X_BRC1] = c->mmr[C55X_BRS1] = v;
         return 1;
     case C55X_IFR0:
     case C55X_IFR1: /* write 1 to clear [TRM 2.8.2] */
@@ -955,6 +959,7 @@ static int decode(C55x *c, u32 pc, Insn *in)
             in->len++;
         }
     }
+    in->next = (pc + (u32)in->len) & 0xFFFFFF;
     return 1;
 }
 
@@ -974,9 +979,12 @@ static u16 imm16(const Insn *in, int at)
 /* Relative branches are from the next instruction [IMG: 652 of 738 relative
  * branches in the image's first 32 KB of code land on an instruction start
  * that way, 239 if taken from the branch itself]. */
+/* PC-relative targets count from the next instruction: after the pair
+ * when the instruction is paired [IMG: the DSP's CALL L16 at 0x03FD39 and
+ * RPTBLOCAL at 0x03FC74, both first in a pair, only work this way]. */
 static u32 rel(const Insn *in, s32 off)
 {
-    return (in->pc + (u32)in->len + (u32)off) & 0xFFFFFF;
+    return (in->next + (u32)off) & 0xFFFFFF;
 }
 
 static int i_nop(C55x *c, Insn *in)
@@ -1571,6 +1579,33 @@ static int i_btst_k4(C55x *c, Insn *in)
     return 1;
 }
 
+/* SUBC Smem, [ACx,] ACy [SPRU374G SUBC]: Smem (sign extended under SXMD)
+ * << 15 is subtracted from ACx, overflow and CARRY (no borrow) at bit 31,
+ * no saturation; a result >= 0 (bit 39 clear) gives ACy = result << 1 + 1,
+ * else ACy = ACx << 1. */
+static int i_subc(C55x *c, Insn *in)
+{
+    u16 v;
+    int src = (in->b[2] >> 6) & 3, dst = (in->b[2] >> 4) & 3;
+    s64 x, m, r;
+    if (!smem_rd(c, in, &v)) {
+        return 0;
+    }
+    x = sx40(c55x_ac(c, src));
+    m = d_ext16(c, v) * 32768;
+    r = sx40((u64)(x - m) & 0xFFFFFFFFFFull);
+    if (((u64)x & 0xFFFFFFFFull) >= ((u64)m & 0xFFFFFFFFull)) {
+        ST0 |= C55X_ST0_CARRY;
+    } else {
+        ST0 = (u16)(ST0 & ~C55X_ST0_CARRY);
+    }
+    if (r != (s64)(s32)r) {
+        ST0 |= acov_bit(dst);
+    }
+    set_ac(c, dst, (r >= 0 ? (u64)r * 2u + 1u : (u64)x * 2u) & 0xFFFFFFFFFFull);
+    return 1;
+}
+
 /* BAND Smem, k16, TCx: TCx = (Smem AND k16) != 0 [SPRU374G BAND] */
 static int i_band(C55x *c, Insn *in)
 {
@@ -1785,6 +1820,20 @@ static int i_mov_uns_smem(C55x *c, Insn *in)
     return 1;
 }
 
+/* ADD/SUB [uns(]Smem[)], [ACx,] ACy: ACy = ACx +/- Smem, zero extended
+ * with uns(), else sign extended under SXMD [SPRU374G ADD, SUB]. */
+static int i_addsub_uns_smem(C55x *c, Insn *in)
+{
+    u16 v;
+    s64 m;
+    if (!smem_rd(c, in, &v)) {
+        return 0;
+    }
+    m = (in->b[2] & 1) ? (s64)v : d_ext16(c, v);
+    d_addsub(c, (in->b[2] >> 4) & 3, sx40(c55x_ac(c, (in->b[2] >> 6) & 3)), m, (in->b[2] >> 1) & 1);
+    return 1;
+}
+
 /* MOV TAx, HI(ACx) */
 static int i_mov_ta_hi(C55x *c, Insn *in)
 {
@@ -1816,6 +1865,9 @@ static int i_mov_ta_reg(C55x *c, Insn *in)
         return unmodelled(c, in, "this form");
     }
     c->mmr[r] = get_r16(c, in->b[1] >> 4);
+    if (r == C55X_BRC1) {
+        c->mmr[C55X_BRS1] = c->mmr[r]; /* [TRM 2.9.2] */
+    }
     return 1;
 }
 
@@ -1846,7 +1898,7 @@ static int i_mov_k12(C55x *c, Insn *in)
         c->mmr[C55X_BRC0] = k;
         return 1;
     case 0xA:
-        c->mmr[C55X_BRC1] = k;
+        c->mmr[C55X_BRC1] = c->mmr[C55X_BRS1] = k; /* [TRM 2.9.2] */
         return 1;
     default:
         return unmodelled(c, in, "this form");
@@ -2093,13 +2145,20 @@ static int i_4a(C55x *c, Insn *in)
     return 1;
 }
 
-/* XCC / XCCPART: 9Eh alone and 9Fh (paired with the instruction before)
- * control the next instruction (pair); 96h controls the instruction paired
- * with it [ISA XCC]. */
+/* XCC / XCCPART [ISA XCC]: 96h controls the instruction paired with it
+ * (after it) and 9Fh, paired with the instruction before, the next
+ * instruction (pair). 9Eh controls the instruction before it, its
+ * parallel partner (see step) [IMG: the firmware puts branches, calls and
+ * returns after 9Eh, which an XCC may not control, and its receive
+ * decoder at 0x004675 only works this way]; met first, it is refused. */
 static int i_xcc(C55x *c, Insn *in)
 {
-    int ok, t = cond(c, in, in->b[1] & 0x7F, &ok);
+    int ok, t;
     int kind = (in->b[1] & 0x80) ? 2 : 1;
+    if (in->b[0] == 0x9E) {
+        return unmodelled(c, in, "XCC (9Eh) with no instruction before it");
+    }
+    t = cond(c, in, in->b[1] & 0x7F, &ok);
     if (!ok) {
         return 0;
     }
@@ -2762,6 +2821,7 @@ static const HandlerOf handlers[] = {
     { "11010101AAAAAAAIU%DDssSS", i_mpym },
     { "11111000AAAAAAAIKKKKKKKKxxDDx0U%", i_mpym },
     { "11111000AAAAAAAIKKKKKKKKSSDDx1U%", i_mpym },
+    { "11011110AAAAAAAISSDD0011", i_subc },
     { "11110010AAAAAAAIkkkkkkkkkkkkkkkk", i_band },
     { "11110011AAAAAAAIkkkkkkkkkkkkkkkk", i_band },
     { "11011100AAAAAAAIkkkkxx00", i_btst_k4 },
@@ -2795,6 +2855,8 @@ static const HandlerOf handlers[] = {
     { "101100DDAAAAAAAI", i_mov_smem_hi },
     { "101111SSAAAAAAAI", i_mov_hi_smem },
     { "11011111AAAAAAAIxxDD010u", i_mov_uns_smem },
+    { "11011111AAAAAAAISSDD110u", i_addsub_uns_smem },
+    { "11011111AAAAAAAISSDD111u", i_addsub_uns_smem },
     { "0101001EFSSS00DD", i_mov_ta_hi },
     { "0100010E00SSFDDD", i_mov_44 },
     { "0100010E1000FDDD", i_mov_44 },
@@ -2984,10 +3046,10 @@ static int exec(C55x *c, Insn *in)
 /* The instruction after in is its parallel partner: it has its
  * parallel-enable bit set (XCC's 9Fh form included), or in is a form that
  * names its partner as the next instruction (XCC 96h; AADD/AMOV/ASUB with
- * bit 3 of the last byte set [HYP]). */
+ * bit 3 of the last byte set [HYP]). An XCC 9Eh after it controls it. */
 static int pairs_with(const Insn *in, const Insn *next)
 {
-    if (par_bit(next) || next->b[0] == 0x9F) {
+    if (par_bit(next) || next->b[0] == 0x9F || next->b[0] == 0x9E) {
         return 1;
     }
     if (in->b[0] == 0x96) {
@@ -3070,9 +3132,51 @@ static void block_repeat(C55x *c, u32 start, u32 end)
     }
 }
 
+/* The CPU registers, for run_pair. */
+typedef struct
+{
+    u16 mmr[C55X_MMRS];
+    u8 arh[8];
+    u32 pc;
+} Regs;
+
+static void save_regs(const C55x *c, Regs *r)
+{
+    memcpy(r->mmr, c->mmr, sizeof r->mmr);
+    memcpy(r->arh, c->arh, sizeof r->arh);
+    r->pc = c->pc;
+}
+
+/* The second instruction of a pair: both read their register operands
+ * before either writes [SPRU371F 1.4, the pipeline's read and write
+ * phases], so it runs on the registers as they were before the pair, and
+ * then each bit takes the second's value where it changed it, else the
+ * first's. Memory is shared: a memory operand the first writes and the
+ * second reads is not modelled [HYP: no program does that]. */
+static int run_pair(C55x *c, Insn *b, int skip, const Regs *before)
+{
+    Regs after_a;
+    int i, ok;
+    save_regs(c, &after_a);
+    memcpy(c->mmr, before->mmr, sizeof c->mmr);
+    memcpy(c->arh, before->arh, sizeof c->arh);
+    c->pc = after_a.pc;
+    ok = run_or_skip(c, b, skip);
+    for (i = 0; i < C55X_MMRS; i++) {
+        u16 mask = (u16)(c->mmr[i] ^ before->mmr[i]);
+        c->mmr[i] = (u16)((after_a.mmr[i] & ~mask) | (c->mmr[i] & mask));
+    }
+    for (i = 0; i < 8; i++) {
+        u8 mask = (u8)(c->arh[i] ^ before->arh[i]);
+        c->arh[i] = (u8)((after_a.arh[i] & ~mask) | (c->arh[i] & mask));
+    }
+    return ok; /* pc: the first's, unless the second branched */
+}
+
 static int step(C55x *c)
 {
     Insn a, b;
+    Regs before;
     u32 start = c->pc, end;
     int paired = 0, skip, ok;
     c->insn_pc = start;
@@ -3083,11 +3187,11 @@ static int step(C55x *c)
     if (quiet_decode(c, end, &b) && pairs_with(&a, &b)) {
         paired = 1;
         end = (b.pc + (u32)b.len) & 0xFFFFFF;
+        a.next = end;
     }
     c->pc = end;
-    /* [HYP] one cycle an instruction (pair): the pipeline is not modelled.
-     * The pair runs in order, which is right unless the second instruction
-     * reads what the first one writes. */
+    /* [HYP] one cycle an instruction (pair): the pipeline is not modelled
+     * (but see run_pair for the order of reads and writes). */
     c->cycles++;
     if (c->rpt_state == 1) {
         c->rpt_state = 2;
@@ -3106,12 +3210,26 @@ static int step(C55x *c)
         }
     }
     c->skip_partner = 0;
+    if (paired && b.b[0] == 0x9E) { /* instruction || XCC: the XCC decides */
+        int t = cond(c, &b, b.b[1] & 0x7F, &ok);
+        if (!ok) {
+            c->pc = start;
+            return 0;
+        }
+        if (!skip && !t) {
+            skip = (b.b[1] & 0x80) ? 2 : 1;
+        }
+        paired = 0;
+    }
+    if (paired) {
+        save_regs(c, &before);
+    }
     ok = run_or_skip(c, &a, skip);
     if (ok && paired) {
         int ps = skip ? skip : c->skip_partner;
         c->skip_partner = 0;
         c->insn_pc = b.pc;
-        ok = run_or_skip(c, &b, ps);
+        ok = run_pair(c, &b, ps, &before);
     }
     if (!ok) {
         c->pc = start;
@@ -3145,6 +3263,46 @@ C55xStop c55x_run(C55x *c, u64 budget)
     return c->stopped ? (C55xStop)c->stopped : C55X_STOP_BUDGET;
 }
 
+/* The values of an instruction's operand fields, by their letters in its
+ * bit pattern (A: the Smem byte, its extension as "ext"): " [A=63 k=1FF8]". */
+static int disasm_fields(const Insn *in, char *out, int cap)
+{
+    const char *bits = in->op->bits;
+    char seen[16];
+    int nseen = 0, n = 0, i;
+    if (cap < 4) {
+        return 0;
+    }
+    for (i = 0; bits[i]; i++) {
+        char f = bits[i];
+        u32 v = 0;
+        int j, w = 0;
+        if (f == '0' || f == '1' || f == 'x' || memchr(seen, f, (size_t)nseen) || nseen == 16) {
+            continue;
+        }
+        seen[nseen++] = f;
+        for (j = i; bits[j]; j++) {
+            if (bits[j] == f) {
+                v = (v << 1) | ((in->b[j >> 3] >> (7 - (j & 7))) & 1u);
+                w++;
+            }
+        }
+        n += snprintf(out + n, (size_t)(cap - n), "%s%c=%0*X", n ? " " : " [", f, (w + 3) / 4,
+                      (unsigned)v);
+        if (n >= cap - 2) {
+            return cap - 1;
+        }
+    }
+    if (in->smem >= 0 && in->len > in->op->bytes) {
+        n += snprintf(out + n, (size_t)(cap - n), "%sext=%X", n ? " " : " [", (unsigned)in->ext);
+    }
+    if (n && n < cap - 1) {
+        out[n++] = ']';
+        out[n] = 0;
+    }
+    return n < cap ? n : cap - 1;
+}
+
 int c55x_disasm(C55x *c, u32 pc, char *out, int cap)
 {
     Insn in[2];
@@ -3169,6 +3327,7 @@ int c55x_disasm(C55x *c, u32 pc, char *out, int cap)
     for (i = 0; i < count && n < cap - 1; i++) {
         n += snprintf(out + n, (size_t)(cap - n), "%s%s%s%s", i ? " || " : "", in[i].op->syn,
                       in[i].mmap ? " (mmap)" : "", in[i].port ? " (port)" : "");
+        n += disasm_fields(&in[i], out + n, cap - n);
     }
     return total;
 }

@@ -1,6 +1,6 @@
 /* The audio DSP's peripherals (C5509 I/O space): register reset values,
- * the PLL's lock, the timers, the DMA controller, the McBSP transmitter and
- * the strict refusals. */
+ * the PLL's lock, the timers, the watchdog, the I2C master, the DMA
+ * controller, the McBSPs and the strict refusals. */
 #include "c5509.h"
 #include "test.h"
 
@@ -94,6 +94,7 @@ static void test_dma(NgC5509 *p, char *why)
     mem[0x0803] = 0x3333;
     c5509_write(p, 0x2C12, 0x4905, 0, why, 160); /* PCR1: CLKX from the pin */
     c5509_write(p, 0x2C0A, 0x2000, 0, why, 160); /* SRGR2: FSGM 0 */
+    c5509_write(p, 0x2C09, 0x00A0, 0, why, 160); /* XCR1: 32-bit words */
     CHECK_EQ("channel waits for XEVT1",
              dma_setup(p, 2, 0x0606, 0x0008, 0x1000, 0x5804, 4, 1, 0x1086, 200, why), C5509_OK);
     CHECK_EQ("nothing to do before the event", c5509_sync(p, 205) == ~(u64)0, 1);
@@ -113,8 +114,41 @@ static void test_dma(NgC5509 *p, char *why)
     CHECK_EQ("DMA_CSAC after two elements", v, 0x1008);
     CHECK_EQ("waits for the transmit clock", c5509_sync(p, 221) == ~(u64)0, 1);
     CHECK_EQ("sample rate generator", c5509_write(p, 0x2C04, 0x00C1, 230, why, 160), C5509_OK);
-    CHECK_EQ("transmitting on its own clock refused",
-             c5509_write(p, 0x2C12, 0x4B05, 230, why, 160), C5509_UNMODELLED);
+
+    /* a clock on CLKX1: 34 cycles a clock, 32 bits a word */
+    p->clkx_hz[1] = 1764706; /* 60 MHz / 34 */
+    c5509_write(p, 0x1C00, 0x0290, 230, why, 160);
+    c5509_sync(p, 2000); /* the PLL locks: 60 MHz */
+    {
+        int port = -1;
+        u32 w = 0;
+        c5509_sync(p, 2001);
+        CHECK_EQ("the first word goes out after 32 clocks", c5509_sync(p, 2001), 32 * 34 - 1);
+        c5509_sync(p, 2001 + 32 * 34);
+        CHECK_EQ("shifted out", c5509_mcbsp_take(p, &port, &w), 1);
+        CHECK_EQ("from McBSP1", port, 1);
+        CHECK_EQ("the first word", w, 0x00022222u);
+        c5509_sync(p, 2100 + 32 * 34 * 3);
+        c5509_mcbsp_take(p, &port, &w);
+        CHECK_EQ("the second, by DMA", w, 0x00033333u);
+    }
+
+    /* the receiver: words on DR to DRR1, REVT1 for channel 0 */
+    dma_reset(p);
+    c5509_write(p, 0x2C12, 0x4905, 0, why, 160);
+    c5509_write(p, 0x2C0B, 0x001C, 0, why, 160); /* CLKGDV 28 */
+    c5509_write(p, 0x2C0A, 0x2000, 0, why, 160); /* CLKSM */
+    c5509_write(p, 0x2C04, 0x00C0, 0, why, 160); /* generators */
+    CHECK_EQ("no receive clock in reset", c5509_mcbsp_rclk(p, 1), 0);
+    c5509_write(p, 0x2C05, 0x0001, 0, why, 160);
+    CHECK_EQ("receive clock from the generator", c5509_mcbsp_rclk(p, 1), 29);
+    dma_setup(p, 0, 0x000D, 0x0020, 0x5802, 0x20000, 2, 1, 0x4085, 0, why);
+    c5509_mcbsp_receive(p, 1, 100, 0xFFFF);
+    c5509_mcbsp_receive(p, 1, 200, 0x0000);
+    CHECK_EQ("next: the first word", c5509_sync(p, 10), 90);
+    c5509_sync(p, 300);
+    CHECK_EQ("words to RAM by DMA", mem[0x10000] == 0xFFFF && mem[0x10001] == 0, 1);
+    CHECK_EQ("RINT1 and the block interrupt", c5509_take_irqs(p), (1u << 6) | (1u << 18));
 
     /* a dropped event: channel 3 on timer 0, which fires every cycle */
     dma_reset(p);
@@ -137,6 +171,119 @@ static void test_dma(NgC5509 *p, char *why)
     dma_reset(p);
     CHECK_EQ("8-bit elements refused",
              dma_setup(p, 0, 0x0000, 0, 0x20000, 0x20100, 1, 1, 0x0080, 0, why), C5509_UNMODELLED);
+}
+
+static void test_watchdog(NgC5509 *p, char *why)
+{
+    u16 v = 0;
+
+    /* direct mode: TDDR = 2, one count every 3 cycles; WDOUT to WDTINT */
+    c5509_reset(p);
+    c5509_write(p, 0x4001, 4, 0, why, 160);      /* WDPRD */
+    c5509_write(p, 0x4002, 0x0002, 0, why, 160); /* WDTCR */
+    CHECK_EQ("first key", c5509_write(p, 0x4003, 0x05C6, 100, why, 160), C5509_OK);
+    CHECK_EQ("second key with WDEN", c5509_write(p, 0x4003, 0x4A7E, 100, why, 160), C5509_OK);
+    CHECK_EQ("time-out due in 4 counts", c5509_sync(p, 100), 12);
+    c5509_read(p, 0x4000, 105, &v, why, 160);
+    CHECK_EQ("WDTIM counts down", v, 3);
+    c5509_write(p, 0x4001, 9, 105, why, 160);
+    c5509_read(p, 0x4001, 105, &v, why, 160);
+    CHECK_EQ("WDPRD write protected", v, 4);
+    c5509_write(p, 0x4003, 0x05C6, 110, why, 160);
+    c5509_write(p, 0x4003, 0x0A7E, 110, why, 160);
+    CHECK_EQ("serviced: reloaded", c5509_sync(p, 110), 12);
+    CHECK_EQ("no WDTINT yet", c5509_take_irqs(p), 0);
+    c5509_sync(p, 122);
+    CHECK_EQ("time-out: WDTINT is vector 11", c5509_take_irqs(p), 1u << 11);
+    c5509_read(p, 0x4003, 122, &v, why, 160);
+    CHECK_EQ("WDFLAG set, WDEN clear", v & 0xC000, 0x8000);
+
+    /* a wrong key times it out at once */
+    c5509_reset(p);
+    c5509_write(p, 0x4001, 100, 0, why, 160);
+    c5509_write(p, 0x4003, 0x05C6, 0, why, 160);
+    c5509_write(p, 0x4003, 0x4A7E, 0, why, 160);
+    c5509_write(p, 0x4003, 0x0123, 10, why, 160);
+    CHECK_EQ("wrong key: WDTINT", c5509_take_irqs(p), 1u << 11);
+
+    /* a time-out to reset is refused */
+    c5509_reset(p);
+    c5509_write(p, 0x4001, 100, 0, why, 160);
+    c5509_write(p, 0x4002, 0x2002, 0, why, 160);
+    c5509_write(p, 0x4003, 0x05C6, 0, why, 160);
+    c5509_write(p, 0x4003, 0x4A7E, 0, why, 160);
+    CHECK_EQ("time-out to reset refused", c5509_write(p, 0x4003, 0x0123, 10, why, 160),
+             C5509_UNMODELLED);
+}
+
+/* The I2C device: acknowledges address 1Ah and logs what it gets. */
+static int i2c_log[8], i2c_n;
+
+static int i2c_dev(void *ctx, u16 sar, int byte)
+{
+    (void)ctx;
+    if (sar != 0x1A) {
+        return 0;
+    }
+    if (i2c_n < 8) {
+        i2c_log[i2c_n++] = byte;
+    }
+    return 1;
+}
+
+static void test_i2c(NgC5509 *p, char *why)
+{
+    u16 v = 0;
+
+    /* two bytes to 1Ah as the firmware sends a codec register: bits of
+     * 10 + 7 + 10 + 7 = 34 cycles */
+    c5509_reset(p);
+    p->i2c_byte = i2c_dev;
+    i2c_n = 0;
+    c5509_write(p, 0x3C09, 0x0020, 0, why, 160); /* IRS */
+    c5509_write(p, 0x3C03, 10, 0, why, 160);     /* I2CCLKL */
+    c5509_write(p, 0x3C04, 10, 0, why, 160);     /* I2CCLKH */
+    c5509_write(p, 0x3C07, 0x1A, 0, why, 160);   /* I2CSAR */
+    c5509_write(p, 0x3C05, 2, 0, why, 160);      /* I2CCNT */
+    CHECK_EQ("START as master transmitter", c5509_write(p, 0x3C09, 0x6620, 1000, why, 160), C5509_OK);
+    c5509_read(p, 0x3C09, 1000, &v, why, 160);
+    CHECK_EQ("STT reads 0", v, 0x4620);
+    c5509_read(p, 0x3C02, 1000, &v, why, 160);
+    CHECK_EQ("bus busy", (v >> 12) & 1, 1);
+    c5509_write(p, 0x3C08, 0x04, 1000, why, 160);
+    CHECK_EQ("START and address: 10 bits", c5509_sync(p, 1000), 340);
+    c5509_sync(p, 1340);
+    CHECK_EQ("address acknowledged", i2c_n == 1 && i2c_log[0] == -1, 1);
+    c5509_read(p, 0x3C02, 1340, &v, why, 160);
+    CHECK_EQ("XRDY: first byte in the shift register", (v >> 4) & 1, 1);
+    c5509_write(p, 0x3C08, 0x80, 1340, why, 160);
+    CHECK_EQ("a byte: 9 bits", c5509_sync(p, 1340), 306);
+    c5509_sync(p, 1952);
+    CHECK_EQ("both bytes", i2c_n == 3 && i2c_log[1] == 0x04 && i2c_log[2] == 0x80, 1);
+    c5509_read(p, 0x3C02, 1952, &v, why, 160);
+    CHECK_EQ("count done: ARDY, bus held", v & 0x1004, 0x1004);
+    c5509_write(p, 0x3C09, 0x4E20, 1952, why, 160); /* STP */
+    c5509_sync(p, 1986);
+    c5509_read(p, 0x3C09, 1986, &v, why, 160);
+    CHECK_EQ("STOP: STP and MST clear", v, 0x4220);
+    c5509_read(p, 0x3C02, 1986, &v, why, 160);
+    CHECK_EQ("bus free", (v >> 12) & 1, 0);
+
+    /* no device at 22h: NACK, with its interrupt */
+    c5509_write(p, 0x3C07, 0x22, 2000, why, 160);
+    c5509_write(p, 0x3C01, 0x0002, 2000, why, 160); /* I2CIER: NACK */
+    c5509_write(p, 0x3C09, 0x6620, 2000, why, 160);
+    c5509_sync(p, 2340);
+    CHECK_EQ("NACK: IIC is vector 23", c5509_take_irqs(p), 1u << 23);
+    c5509_read(p, 0x3C0A, 2340, &v, why, 160);
+    CHECK_EQ("I2CISRC: NACK", v & 7, 2);
+    c5509_read(p, 0x3C02, 2340, &v, why, 160);
+    CHECK_EQ("reading I2CISRC clears NACK", (v >> 1) & 1, 0);
+    c5509_write(p, 0x3C09, 0x4E20, 2340, why, 160);
+    c5509_sync(p, 2374);
+
+    CHECK_EQ("receiver refused", c5509_write(p, 0x3C09, 0x2420, 2400, why, 160), C5509_UNMODELLED);
+    p->i2c_byte = 0;
 }
 
 void test_c5509(void)
@@ -203,6 +350,8 @@ void test_c5509(void)
     CHECK_EQ("RTC refused", c5509_read(p, 0x1800, 80, &v, why, sizeof why), C5509_UNMODELLED);
     CHECK_EQ("USB clock refused", c5509_write(p, 0x1E00, 0, 80, why, sizeof why), C5509_UNMODELLED);
 
+    test_watchdog(p, why);
+    test_i2c(p, why);
     test_dma(p, why);
     free(p);
 }

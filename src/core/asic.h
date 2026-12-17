@@ -148,6 +148,14 @@ typedef struct NgAsic
     u8 adsp_in[300];  /* frame coming from the phone */
     u16 adsp_in_len;
     u8 adsp_on, adsp_seq, adsp_sync;
+    /* The real audio DSP instead of the stand-in (set by the machine). */
+    u8 adsp_real;
+    u8 link_byte[64]; /* bytes from the phone to it, with the cycle each starts */
+    u64 link_at[64];
+    u8 link_head, link_n;
+    u64 link_free_at;    /* cycle the serial line is free again */
+    u8 adsp_dsp_in[300]; /* frame coming from it, for the log */
+    u16 adsp_dsp_in_len;
     /* Stand-in for the Bluetooth (LPRF) chip on serial bus device 5, see asic.c. */
     u16 lprf_ctrl, lprf_status, lprf_reason, lprf_hdr;
     u64 lprf_reset_at, lprf_wake_at;
@@ -185,6 +193,14 @@ void ng_asic_set_source(NgAsic *a, int id, int level);
  * says at which cycle the next timer interrupt falls (~0 for none). */
 void ng_asic_advance(NgAsic *a, u64 now);
 u64 ng_asic_next_event(const NgAsic *a);
+
+/* The real audio DSP's side of the serial port at 0x150500 (see asic.c):
+ * the next byte the phone sent it whose start bit begins by CPU cycle
+ * now, with that cycle, 0 for none; a byte from it; its running pin (GPIO
+ * pin 9). */
+int ng_asic_link_take(NgAsic *a, u64 now, u8 *byte, u64 *at);
+void ng_asic_link_put(NgAsic *a, u8 byte);
+void ng_asic_adsp_running(NgAsic *a, int on);
 
 /* [HYP] What the UEM's ADC result register reads (see asic.c). */
 #define NG_UEM_ADC_RESULT  0x3A
