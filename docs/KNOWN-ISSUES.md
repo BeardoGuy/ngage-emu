@@ -36,6 +36,14 @@ virtual phone's IMEI (set with `ngage-emu imei`).
   downstream identity source remain unknown. Resource 0x1B also has a
   handler in ENOS; the builder alone does not establish that this message
   crosses the DSP mailbox.
+- [emulator] An isolated `--fresh` boot with a temporary IPC 1000 probe reached
+  0x5094A0A8 and built the request, but then took a data abort at 0x503416DC
+  while ENOS's NOS driver was on the stack, followed by reset reason 26 at
+  cycle 7,354,104,410. No resource 0x1B DSP frame was logged before the reset;
+  a breakpoint at the information-server proxy entry was not reached. A
+  separate fresh boot without the probe ran to 8 billion cycles without a
+  reset. The abort's cause and any relationship to the real phone's freeze
+  are unknown; this probe's raw result buffer may itself be invalid.
 - [phone] After the IMEI note was opened, a single MDI shared-memory snapshot
   contained later cellular traffic, not an identifiable identity exchange.
   The rings are small and continually overwritten; this does not establish
