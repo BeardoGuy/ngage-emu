@@ -2,7 +2,7 @@
 
 [![Continuous Integration](https://github.com/ngagesdk/ngage-emu/actions/workflows/continuous-integration.yml/badge.svg)](https://github.com/ngagesdk/ngage-emu/actions/workflows/continuous-integration.yml)
 
-A Nokia N-Gage emulator for the NEM-4 and RH-29 models, running Symbian OS 6.1 / Series 60 v1. It boots the genuine system ROM on an emulated ARM processor and emulates the phone hardware underneath.
+A Nokia N-Gage emulator for the NEM-4 model, running Symbian OS 6.1 / Series 60 v1. It boots the genuine system ROM on an emulated ARM processor and emulates the phone hardware underneath.
 
 ## Download
 
