@@ -192,8 +192,20 @@ excluded.
 A different ROM path uses the timer-1 callback list: `0x5032E684` constructs a
 stack timer event, submits it through `0x50331D34` / `0x5032EB1C`, then spins
 until its callback sets a completion flag. The API or kernel entry point that
-reaches this path is not yet identified, and this is not a live phone result
-[ROM].
+reaches this path is not yet identified [ROM].
+
+A live read of the kernel export directory at `0x50347F48` (506 entries)
+places the client at `0x503486AC`, zero-based slot 473 (the 474th entry)
+[DEV/ROM]. The phone's `Z:\system\libs\ekern.exe` is byte-identical to the
+saved image. A raw scan of the 393 module-like files in that directory
+(8,994,172 bytes) found the literal `0x5032E684` only in `ekern.exe` (offset
+`0x27710`); no other returned file image contains it. This excludes direct
+literals in those files, not indirect dispatch or references in runtime
+DLL-reference tables [DEV/ROM]. The live `EUser.dll` header points to
+`iDllRefTable=0x503CC5B8`; its single reference identifies code at
+`0x50643164` (UID3 `0x100039E7`) and table `0x50644DE8`. The full
+`0x1C84`-byte image there also has no literal reference to the client. The
+public trigger remains unknown [DEV/ROM/HYP].
 
 A pending 86,400-second `RTimer::Inactivity` request added node `0x80456274`
 with delta `0x00546000` (86,400 x 64) to queue head `0x80006C1C` (object

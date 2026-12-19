@@ -122,6 +122,19 @@ and submits it through `0x50331D34` to the timer-list scheduler at
 the caller spins until it changes [ROM]. The public API or kernel entry point
 that reaches this path, and the live timer-1 rate, remain unknown [HYP].
 
+A live read of the kernel export directory (base `0x50347F48`, 506 entries)
+placed `0x5032E684` at `0x503486AC`, zero-based slot 473 (the 474th entry)
+[DEV/ROM]. The phone's `Z:\system\libs\ekern.exe` matches the saved kernel
+image by SHA-256. A raw scan of the 393 module-like files in that ROM directory
+(8,994,172 bytes) found no literal `0x5032E684` outside `ekern.exe`; its only
+file match is at offset `0x27710`. This rules out direct literals in those
+returned file images, not indirect dispatch or references in separate runtime
+DLL-reference tables [DEV/ROM]. A live `EUser.dll` ROM header points to
+`iDllRefTable=0x503CC5B8`; its single reference leads to code at `0x50643164`
+(UID3 `0x100039E7`) and table `0x50644DE8`. The full `0x1C84`-byte image at
+that code address also contains no literal reference to the client. The public
+trigger remains unidentified [DEV/ROM/HYP].
+
 The direct dumps confirm that full-page register reads can cross unsafe or
 unmapped areas and may restart the phone. Narrow, known-mapped ranges are
 therefore the preferred ngpeek path for undocumented registers. During memory-
