@@ -175,12 +175,20 @@ computes their address as `0x08000010 + 4*n` alongside flash base
 slot for unpopulated `0x06000000`. The profile constants and flash-mode bit
 changes are documented in HARDWARE.md; their timing-field meanings remain
 unknown. These are ROM-coded values, not a live trace of the writes; live
-readbacks differ at several offsets. No registers were written; reading `+50`
-does not establish that it is normally readable. All nine pre-existing ngpeek
-files, including the phone-side executable, were restored and SHA-256 verified.
-The TTB/RAM page-table aliases
-remain unresolved; do not retry `0x30074000` or `0x0A074000` without first
-establishing their mappings.
+readbacks differ at several offsets. A read-only `UserHal::RomInfo` query gave
+the same eight entries in two runs: all report width 32 and flash type, while
+`iSpeed` is -1 for seven entries and -536870913 for entry 6 [DEV]. The SDK calls
+`iSpeed` a wait-state count [SDK], but these negative values provide no usable
+count; their meaning and the entries' mapping to chip selects are unknown. The
+reported 32-bit width also does not establish a physical bus width; the
+schematic identifies 16-bit flash devices. See HARDWARE.md for the full values.
+No registers were written; reading `+50` does not establish that it is normally
+readable. The temporary `ranges.txt` was removed and the original `ngpeek.txt`
+restored with a matching SHA-256. Existing dumps and kernel driver files were
+untouched; the phone-side executable was restored from a build of committed
+HEAD and its deployed hash verified. The TTB/RAM page-table aliases remain
+unresolved; do not retry `0x30074000` or `0x0A074000` without first establishing
+their mappings.
 
 ## CPU (ARM920T)
 
@@ -216,7 +224,7 @@ establishing their mappings.
 | Flash | all three chips filled from the Nokia firmware files, AMD command interface (reset, autoselect, word program, chip and 64 KB sector erase [HYP sector size]) and the Intel lock/status commands the Symbian driver uses. A sector erase takes the data sheet's typical 0.4 s [DS]; while it runs, its bank (2 MB [DS]) reads the status bits medint.pdd polls (DQ7 0, DQ6 and DQ2 toggling, DQ3 1), and erase suspend (0xB0) and resume (0x30) work. The phone's writes are kept between runs: blocks that differ from the installed firmware go to FLASH-CHANGES.BIN (`--fresh` ignores and keeps nothing; installing firmware deletes it). Burst mode not yet Erase Suspend (B0) and Erase Resume (30) are ignored when no erase is running or suspended [DS]; the Symbian driver suspends an erase that has just finished (0x50384D58) [ROM]. | measure erase and program times; the real sector map (the C: driver uses 16 KB blocks in the top 64 KB of chip 1); [HYP] the 50 µs erase-start window (DQ3 0) |
 | Flash chip identification | [ROM] the bootstrap accepts 257E/2502/2500 or 267E/2602/2600 with word 03 bit 0 clear for the NEM-4 layout; the emulator answers 257E/2502/2500, 0010 [HYP] | read the chip IDs on a real NEM-4 |
 | On-chip RAM | [DEV] one 2 KB block at 0x0C004000 repeats through 0x0C007FFF and again at 0x0C00C000-0x0C00FFFF; bootstrap code runs at 0x0C004748 [ROM] | characterize retuning code; a 2 KiB read at 0x58004700 yielded no local dump after a temporary link loss [DEV] |
-| Flash / SDRAM / on-chip RAM wait states | 4/2, 4/1, 1/1 cycles, placeholders | decode the measured controller fields and verify the resulting bus timing on hardware |
+| Flash / SDRAM / on-chip RAM wait states | 4/2, 4/1, 1/1 cycles, placeholders | decode the controller fields and verify bus timing on hardware; `UserHal::RomInfo` returned negative `iSpeed` values, not usable wait-state counts [DEV] |
 | Memory controller | [ROM] PA 0x08000000, kernel VA 0x59E00000; initial bootstrap values and later flash-ID profiles are in HARDWARE.md. ROM maps +10/+14/+18 to the three fitted flash selects and +1C to the unpopulated 0x06000000 slot; field effects remain undecoded. The kernel reads +40 and masks reset-cause bits 1 and 7-9, reads +44 and clears it with 0, and writes four 6-bit fields minus one to +50. [DEV] read-only live values: +00=0x70371040, +04=0xBAAA0589, +08=0x00000037, +10=0x10222132, +14=0x00022132, +18=0x00222132, +1C=0x00202112, +40=0, +44=0, +50=0; the +50 read does not establish that it is normally readable | decode +00..+1C fields and wait-state effects; establish +44 clear/read semantics and +50 read behavior |
 | Interrupt controller | [ROM] 3 banks of 32 sources at 0x0C120100 (IRQ) and 0x0C1201C0 (FIQ): +08 enable (write 1s), +0C disable, +10 pending, +14 lowest pending + 1; drives the CPU's IRQ/FIQ lines. Reading +14 acknowledges a timer source; a source held by an interrupt group stays until the group's handler clears it [HYP], because ENOS's idle loop polls +14 with interrupts masked [ROM] | source numbering, acknowledge, priorities |
 | Interrupt groups | [ROM] 7 groups of 16 lines (pending, disable, enable registers at 0x0C1500xx/0x0C1501xx). Groups 0 and 1 hold FIQ source 26, groups 2 to 6 hold source 25 [HYP: from the kernel bindings ENOS makes]. Live ngpeek pending snapshot for groups 0-6: 1002, 0800, 0220, 0001, 0002, 2011, 0400 [DEV]. Group 2 bits 12, 13 and 14 (ids 0x403, 0x402, 0x401) are ENOS's software interrupts for deferred calls [ROM: ENOS enables the bit to request one, its handler disables it again] and read as always pending [HYP]. Bit 12 carries the Symbian helper driver's requests to ENOS (EStart's start-up query) | correlate pending-bit changes with individual sources and confirm group-to-INTC wiring and acknowledgement |

@@ -211,11 +211,35 @@ bits 16-17 and 20-21 of a selected word while executing copied code from
 on-chip RAM; the field meanings and resulting wait-state cycles remain
 undecoded [ROM].
 
+A read-only `UserHal::RomInfo` call returned the same eight entries in two runs
+[DEV]. The supplied SDK 6.1 `e32hal.h` defines `iSize` in bytes, `iWidth` in
+bits, `iSpeed` as wait states, and type 1 as flash [SDK]:
+
+| Entry | iSize (bytes) | iWidth (bits) | iSpeed (wait states) | iType |
+| --- | ---: | ---: | ---: | --- |
+| 0 | 40,960 | 32 | -1 | 1 (flash) |
+| 1 | 1,007,616 | 32 | -1 | 1 (flash) |
+| 2 | 2,097,152 | 32 | -1 | 1 (flash) |
+| 3 | 94,208 | 32 | -1 | 1 (flash) |
+| 4 | 954,368 | 32 | -1 | 1 (flash) |
+| 5 | 3,145,728 | 32 | -1 | 1 (flash) |
+| 6 | 1,048,576 | 32 | -536,870,913 (`0xDFFFFFFF`) | 1 (flash) |
+| 7 | 3,145,728 | 32 | -1 | 1 (flash) |
+
+The returned negative `iSpeed` values provide no usable wait-state count; their
+meaning is unknown. All entries report a 32-bit width, while the schematic
+identifies 16-bit flash devices. The API entries have not been mapped to
+physical chip selects, so this is not evidence that the physical flash bus is
+32 bits wide. These are OS-reported metadata, not measured bus cycles and do
+not decode the controller fields.
+
 No controller registers were written; the `+50` read does not establish that it
-is normally readable. All nine pre-existing ngpeek files, including the
-phone-side executable, were restored and SHA-256 verified. The controller
-alias is established, but the TTB/RAM page-table alias is still unknown; do not
-retry `0x30074000` or `0x0A074000` without establishing their mappings.
+is normally readable. The temporary `ranges.txt` was removed and the original
+`ngpeek.txt` restored with a matching SHA-256. Existing dumps and kernel driver
+files were untouched; the phone-side executable was restored from a build of
+committed HEAD and its deployed hash verified. The controller alias is
+established, but the TTB/RAM page-table alias is still unknown; do not retry
+`0x30074000` or `0x0A074000` without establishing their mappings.
 
 Later dumps with `dump` lines (memory copied with interrupts off, so the
 values are exact):

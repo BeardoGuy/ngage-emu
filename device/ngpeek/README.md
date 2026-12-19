@@ -69,9 +69,12 @@ A line `dump ADDRESS LENGTH [WIDTH]` (WIDTH 1, 2 or 4 bytes per read, 4 if left 
 copies 256 KB at a time into a global chunk, and the program writes each
 piece to `E:\ngpeek\dumpNN.bin` (NN counts the pieces). A file with only
 dump lines reads no words. Fetch the pieces with `ngage-link get`, then
-join them in order. A line `wait MILLISECONDS` (hex, maximum `20C49B`) pauses
-after the preceding dump; the log timestamps can then measure changes between
-repeated reads in one run. A line `userafter MILLISECONDS` after a dump or walk
+join them in order. A line `rominfo` calls the read-only Symbian
+`UserHal::RomInfo` API and logs size, bus width, raw `iSpeed` (documented as
+wait states), and type for each of the eight ROM-device slots. These are
+OS-reported fields, not measured bus timings. A line `wait MILLISECONDS` (hex,
+maximum `20C49B`) pauses after the preceding dump; the log timestamps can then measure
+changes between repeated reads in one run. A line `userafter MILLISECONDS` after a dump or walk
 runs synchronous `User::After` on a worker thread while the main thread captures
 memory, then waits for that call to finish. Its duration is 1..`20C49B` ms; use
 a duration long enough to keep the request pending through the capture. A line

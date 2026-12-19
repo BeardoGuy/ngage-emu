@@ -23,6 +23,7 @@
 // 8 loads, about 3 seconds.
 #include <e32base.h>
 #include <e32std.h>
+#include <e32hal.h>
 #include <f32file.h>
 
 extern "C" {
@@ -74,6 +75,8 @@ static TBool gTimerHoldInactivity;
 static TBool gTimerHoldLock;
 static TBool gWalkError;
 static TBool gUserAfterError;
+static TBool gRomInfo;
+static TBool gRomInfoError;
 static TInt gDumps;
 static TTime gStart; // for the dump log's times
 
@@ -123,12 +126,15 @@ static TInt ReadRanges(NgPeekBlock *aB)
             TBool holdLock = EFalse;
             TBool walk = EFalse;
             TBool userAfter = EFalse;
+            TBool romInfo = EFalse;
             while (!lex.Eos() && (lex.Peek() == ' ' || lex.Peek() == '\t')) {
                 lex.Inc();
             }
-            if (lex.Peek() == 'd' || lex.Peek() == 'w' || lex.Peek() == 'h' || lex.Peek() == 'u') {
+            if (lex.Peek() == 'd' || lex.Peek() == 'w' || lex.Peek() == 'h' || lex.Peek() == 'u' ||
+                lex.Peek() == 'r') {
                 TBuf8<16> directive;
-                while (!lex.Eos() && lex.Peek() != ' ' && lex.Peek() != '\t' && lex.Peek() != '\n') {
+                while (!lex.Eos() && lex.Peek() != ' ' && lex.Peek() != '\t' &&
+                    lex.Peek() != '\r' && lex.Peek() != '\n') {
                     if (directive.Length() < directive.MaxLength()) {
                         directive.Append((TUint8)lex.Peek());
                     }
@@ -143,6 +149,7 @@ static TInt ReadRanges(NgPeekBlock *aB)
                 holdLock = directive.Compare(_L8("holdlock")) == 0;
                 walk = directive.Compare(_L8("walk")) == 0;
                 userAfter = directive.Compare(_L8("userafter")) == 0;
+                romInfo = directive.Compare(_L8("rominfo")) == 0;
             }
             // one line: up to three hex numbers
             while (k < 3) {
@@ -170,6 +177,15 @@ static TInt ReadRanges(NgPeekBlock *aB)
             }
             if (!lex.Eos()) {
                 lex.Inc();
+            }
+            if (romInfo) {
+                if (k == 0 && !gRomInfo) {
+                    gRomInfo = ETrue;
+                } else {
+                    gRomInfoError = ETrue;
+                    Log(_L8("rominfo takes no arguments and may appear once"));
+                }
+                continue;
             }
             if (walk) {
                 if (k == 2 && !(v[0] & 3u) && v[0] >= NGPEEK_WALK_RAM_START &&
@@ -253,7 +269,7 @@ static TInt ReadRanges(NgPeekBlock *aB)
             n++;
         }
         Log(_L8("ranges from E:\\ngpeek\\ranges.txt: %d, dumps: %d, walk: %d"), n, gDumps, gWalkMaxNodes);
-        if (n || gDumps || gWalkMaxNodes || gWalkError) {
+        if (n || gDumps || gWalkMaxNodes || gWalkError || gRomInfo) {
             return n;
         }
     }
@@ -620,6 +636,22 @@ static TInt Median3(TInt a, TInt b, TInt c)
     return a > b ? a : b;
 }
 
+static TInt ReadRomInfo()
+{
+    TRomInfoV1Buf info;
+    TInt r = UserHal::RomInfo(info);
+    if (r != KErrNone) {
+        Log(_L8("UserHal::RomInfo failed: %d"), r);
+        return r;
+    }
+    for (TInt i = 0; i < KMaxRomDevices; i++) {
+        const TRomInfoEntryV1& entry = info().iEntry[i];
+        Log(_L8("ROM device %d: size %d width %d iSpeed %d (0x%08x) iType %d"), i,
+            entry.iSize, entry.iWidth, entry.iSpeed, (TUint32)entry.iSpeed, (TInt)entry.iType);
+    }
+    return KErrNone;
+}
+
 static TInt Run()
 {
     NgPeekBlock *plan = (NgPeekBlock *)User::Alloc(sizeof(NgPeekBlock));
@@ -629,6 +661,22 @@ static TInt Run()
     }
     Mem::FillZ(plan, sizeof(NgPeekBlock));
     plan->nranges = ReadRanges(plan);
+    if (gRomInfoError) {
+        Log(_L8("invalid rominfo directive"));
+        User::Free(plan);
+        return KErrArgument;
+    }
+    if (gRomInfo) {
+        TInt romInfoStatus = ReadRomInfo();
+        if (romInfoStatus != KErrNone) {
+            User::Free(plan);
+            return romInfoStatus;
+        }
+        if (!plan->nranges && !gDumps && !gWalkMaxNodes) {
+            User::Free(plan);
+            return KErrNone;
+        }
+    }
     if (gWalkError) {
         Log(_L8("invalid queue walk directive"));
         User::Free(plan);
