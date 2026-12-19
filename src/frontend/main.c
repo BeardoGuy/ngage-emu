@@ -49,9 +49,8 @@ static void usage(void)
             "  ngage-emu adsp [--cycles N] [--trace] [--io] [--discover] [--dump W N]\n"
             "                   [--disasm B N] [--send C HEX]...\n"
             "                                  boot the audio DSP on its own and show where it stops\n"
-            "  ngage-emu run [options] <card>  boot with a memory card made from <card>, a folder\n"
-            "                                  or a zip file (its root is the card's root, E:),\n"
-            "                                  or an AaruFormat image of a real card (.aaruf)\n"
+            "  ngage-emu run [options] [card] boot with an optional memory card: a folder,\n"
+            "                                  zip file or AaruFormat image (.aaruf)\n"
             "  ngage-emu run --app FILE       use an empty temporary card for the application\n"
             "  ngage-emu keys                  show the keyboard and gamepad layout\n"
             "  ngage-emu imei [IMEI]           show or set the virtual phone's IMEI (kept)\n"
@@ -310,14 +309,92 @@ static void free_inputs(Input *in, int n)
     }
 }
 
-/* Removes an installed file the emulator made itself, if there is one. */
-static void remove_installed(const char *file)
+typedef struct InstalledFile
 {
-    char *path = data_path(file);
-    if (path) {
-        SDL_RemovePath(path);
+    const char *name;
+    int found;
+} InstalledFile;
+
+static SDL_EnumerationResult SDLCALL find_installed(void *userdata, const char *dirname, const char *name)
+{
+    InstalledFile *file = (InstalledFile *)userdata;
+    (void)dirname;
+    if (!SDL_strcmp(name, file->name)) {
+        file->found = 1;
+        return SDL_ENUM_SUCCESS;
+    }
+    return SDL_ENUM_CONTINUE;
+}
+
+/* Returns 1 if present, 0 if absent, -1 if the data directory cannot be read. */
+static int installed_file_exists(const char *name)
+{
+    char *dir = data_dir(), *path = NULL;
+    SDL_PathInfo pi;
+    InstalledFile file = {name, 0};
+    if (!dir) {
+        return -1;
+    }
+    if (SDL_asprintf(&path, "%s%s", dir, name) < 0) {
+        SDL_free(dir);
+        fprintf(stderr, "out of memory checking installed firmware\n");
+        return -1;
+    }
+    if (SDL_GetPathInfo(path, &pi)) {
+        SDL_free(path);
+        SDL_free(dir);
+        return 1;
     }
     SDL_free(path);
+    if (!SDL_EnumerateDirectory(dir, find_installed, &file)) {
+        fprintf(stderr, "cannot read data directory %s: %s\n", dir, SDL_GetError());
+        SDL_free(dir);
+        return -1;
+    }
+    SDL_free(dir);
+    return file.found;
+}
+
+/* Removes an installed file the emulator made itself, if there is one. */
+static int remove_installed(const char *file)
+{
+    int exists = installed_file_exists(file), ok = 1;
+    char *path;
+    SDL_PathInfo pi;
+    if (exists <= 0) {
+        return exists == 0;
+    }
+    path = data_path(file);
+    if (!path) {
+        return 0;
+    }
+    if (!SDL_GetPathInfo(path, &pi)) {
+        fprintf(stderr, "cannot inspect %s: %s\n", path, SDL_GetError());
+        ok = 0;
+    } else if (pi.type != SDL_PATHTYPE_FILE || !SDL_RemovePath(path)) {
+        fprintf(stderr, "cannot remove %s: %s\n", path,
+                pi.type != SDL_PATHTYPE_FILE ? "not a file" : SDL_GetError());
+        ok = 0;
+    }
+    SDL_free(path);
+    return ok;
+}
+
+/* A main firmware image exists, even if it is damaged; -1 on error. */
+static int has_installed_firmware(void)
+{
+    int flash = installed_file_exists(FLASH_FILE);
+    if (flash != 0) {
+        return flash;
+    }
+    return installed_file_exists(ROM_FILE);
+}
+
+static void warn_firmware_replacement(void)
+{
+    fprintf(stderr, "warning: replacing installed firmware removes the old firmware, "
+                    "saved C: drive and phone settings, and audio DSP image\n");
+    fflush(stderr);
 }
 
 static int save_installed(const char *file, const void *data, size_t size, char **where)
@@ -336,15 +413,26 @@ static int install_sym_rom(Input *in)
 {
     char err[160], *dst;
     NgRomInfo ri;
+    int replacing;
     if (!ng_rom_parse(in->data, in->size, &ri, err, sizeof err)) {
         fprintf(stderr, "%s is neither a Nokia firmware file nor a system ROM: %s\n", in->path, err);
         return 1;
     }
+    replacing = has_installed_firmware();
+    if (replacing < 0) {
+        return 1;
+    }
+    if (replacing) {
+        warn_firmware_replacement();
+    }
     if (!save_installed(ROM_FILE, in->data, in->size, &dst)) {
         return 1;
     }
-    remove_installed(FLASH_FILE);
-    remove_installed(CHANGES_FILE);
+    if (!remove_installed(FLASH_FILE) || !remove_installed(CHANGES_FILE) ||
+        (replacing && !remove_installed(ADSP_FILE))) {
+        SDL_free(dst);
+        return 1;
+    }
     printf("installed %s\n  -> %s\n", in->path, dst);
     printf("  a SYM.ROM dump fills only the first flash chip; install the firmware\n"
            "  files instead for a complete phone\n");
@@ -357,6 +445,14 @@ static int install_sym_rom(Input *in)
 static int install_adsp(const Input *in)
 {
     char *dst;
+    int replacing = installed_file_exists(ADSP_FILE);
+    if (replacing < 0) {
+        return 1;
+    }
+    if (replacing) {
+        fprintf(stderr, "warning: replacing the installed audio DSP image\n");
+        fflush(stderr);
+    }
     if (!save_installed(ADSP_FILE, in->data, in->size, &dst)) {
         return 1;
     }
@@ -381,7 +477,7 @@ static void note_missing_adsp(void)
 static int install_firmware(Input *in, int n)
 {
     char err[160], *dst;
-    int i, mcu = -1, packs = 0;
+    int i, mcu = -1, packs = 0, replacing;
     u8 *image;
     NgRomInfo ri;
     for (i = 0; i < n; i++) {
@@ -428,13 +524,24 @@ static int install_firmware(Input *in, int n)
         free(image);
         return 1;
     }
+    replacing = has_installed_firmware();
+    if (replacing < 0) {
+        free(image);
+        return 1;
+    }
+    if (replacing) {
+        warn_firmware_replacement();
+    }
     if (!save_installed(FLASH_FILE, image, NG_FLASH_IMAGE_SIZE, &dst)) {
         free(image);
         return 1;
     }
     free(image);
-    remove_installed(ROM_FILE);
-    remove_installed(CHANGES_FILE);
+    if (!remove_installed(ROM_FILE) || !remove_installed(CHANGES_FILE) ||
+        (replacing && !remove_installed(ADSP_FILE))) {
+        SDL_free(dst);
+        return 1;
+    }
     for (i = 0; i < n; i++) {
         printf("%s %s (%s, %lu blocks)\n", i == mcu ? "MCU file     " : "language pack",
                in[i].path, in[i].fw.name, (unsigned long)in[i].fw.blocks);
@@ -454,19 +561,25 @@ static int is_adsp(Input *in)
            ng_adsp_check(in->data, in->size, &in->adsp, err, (int)sizeof err);
 }
 
-static int cmd_install(int argc, char **argv)
+static int cmd_install(int argc, char **argv, int require_main)
 {
-    Input in[MAX_INPUTS], adsp;
+    Input in[MAX_INPUTS], adsp, rom;
     char err[160], **names = NULL;
-    int i, n = 0, code = 1, fw = 0, have_adsp = 0;
+    int i, n = 0, code = 1, fw = 0, have_adsp = 0, have_rom = 0;
     SDL_PathInfo pi;
+    NgRomInfo ri;
 
     memset(&adsp, 0, sizeof adsp);
+    memset(&rom, 0, sizeof rom);
     if (argc == 1 && SDL_GetPathInfo(argv[0], &pi) && pi.type == SDL_PATHTYPE_DIRECTORY) {
         /* A folder: take the firmware files and the audio DSP image in it. */
         int count = 0;
         names = SDL_GlobDirectory(argv[0], NULL, 0, &count);
-        for (i = 0; names && i < count; i++) {
+        if (!names) {
+            fprintf(stderr, "cannot read firmware folder %s: %s\n", argv[0], SDL_GetError());
+            goto done;
+        }
+        for (i = 0; i < count; i++) {
             char *path = NULL;
             SDL_asprintf(&path, "%s/%s", argv[0], names[i]);
             if (!path || !SDL_GetPathInfo(path, &pi) || pi.type != SDL_PATHTYPE_FILE ||
@@ -479,6 +592,12 @@ static int cmd_install(int argc, char **argv)
                 have_adsp = 1;
                 continue;
             }
+            if (!have_rom && !SDL_strcasecmp(names[i], ROM_FILE) &&
+                ng_rom_parse(in[n - 1].data, in[n - 1].size, &ri, err, sizeof err)) {
+                rom = in[--n];
+                have_rom = 1;
+                continue;
+            }
             if (in[n - 1].data[0] != 0xA2 ||
                 !ng_fw_check(in[n - 1].data, in[n - 1].size, &in[n - 1].fw, err, (int)sizeof err)) {
                 n--;
@@ -486,8 +605,15 @@ static int cmd_install(int argc, char **argv)
                 SDL_free(path);
             }
         }
-        if (!n && !have_adsp) {
-            fprintf(stderr, "%s holds no Nokia firmware files\n", argv[0]);
+        if (!n && have_rom) {
+            code = install_sym_rom(&rom);
+            if (!code && have_adsp) {
+                code = install_adsp(&adsp);
+            }
+            goto done;
+        }
+        if (!n && (!have_adsp || require_main)) {
+            fprintf(stderr, "%s holds no main firmware files\n", argv[0]);
             goto done;
         }
         fw = 1;
@@ -542,10 +668,70 @@ done:
         if (have_adsp) {
             SDL_free((void *)adsp.path);
         }
+        if (have_rom) {
+            SDL_free((void *)rom.path);
+        }
         SDL_free(names);
     }
     free_inputs(in, n);
     SDL_free(adsp.data);
+    SDL_free(rom.data);
+    return code;
+}
+
+typedef struct FirmwareDialog
+{
+    SDL_AtomicInt done;
+    char *folder;
+    char error[256];
+} FirmwareDialog;
+
+static void SDLCALL firmware_folder_selected(void *userdata, const char *const *files, int filter)
+{
+    FirmwareDialog *dialog = (FirmwareDialog *)userdata;
+    (void)filter;
+    if (!files) {
+        const char *error = SDL_GetError();
+        SDL_strlcpy(dialog->error, *error ? error : "the folder dialog failed", sizeof dialog->error);
+    } else if (files[0]) {
+        dialog->folder = SDL_strdup(files[0]);
+        if (!dialog->folder) {
+            SDL_strlcpy(dialog->error, "out of memory", sizeof dialog->error);
+        }
+    }
+    SDL_SetAtomicInt(&dialog->done, 1);
+}
+
+static int prompt_for_firmware(void)
+{
+    FirmwareDialog dialog = {0};
+    int code;
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        fprintf(stderr, "cannot open firmware folder dialog: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_ShowOpenFolderDialog(firmware_folder_selected, &dialog, NULL, NULL, false);
+    while (!SDL_GetAtomicInt(&dialog.done)) {
+        SDL_PumpEvents();
+        SDL_Delay(20);
+    }
+    if (!dialog.folder) {
+        if (dialog.error[0]) {
+            fprintf(stderr, "cannot select firmware folder: %s\n", dialog.error);
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Firmware setup", dialog.error, NULL);
+        } else {
+            fprintf(stderr, "firmware selection cancelled\n");
+        }
+        SDL_Quit();
+        return 1;
+    }
+    code = cmd_install(1, &dialog.folder, 1);
+    SDL_free(dialog.folder);
+    if (code) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Firmware setup",
+                                 "Firmware installation failed. Check the console for details.", NULL);
+    }
+    SDL_Quit();
     return code;
 }
 
@@ -993,12 +1179,12 @@ static int cmd_run(int argc, char **argv)
             app_dir = argv[i];
         }
     }
-    if (!app_dir && !app) {
-        usage();
-        return 1;
-    }
     if (app && writable) {
         fprintf(stderr, "--app cannot be combined with --mmc-writable\n");
+        return 1;
+    }
+    if (!app_dir && writable) {
+        fprintf(stderr, "--mmc-writable requires a card folder\n");
         return 1;
     }
     if (opt.gdb_wait == 2) {
@@ -1026,6 +1212,12 @@ static int cmd_run(int argc, char **argv)
     if (recognizer && !app) {
         fprintf(stderr, "--recognizer requires --app\n");
         return 1;
+    }
+    if (!opt.headless) {
+        int installed = has_installed_firmware();
+        if (installed < 0 || (!installed && prompt_for_firmware())) {
+            return 1;
+        }
     }
     if (imei_arg) {
         if (!ng_imei_parse(imei_arg, imei, err, (int)sizeof err)) {
@@ -1126,6 +1318,7 @@ static int cmd_run(int argc, char **argv)
     }
     flash = load_installed_flash(&from_rom);
     if (!flash) {
+        ng_card_free(&card);
         return 1;
     }
 
@@ -1235,7 +1428,7 @@ int main(int argc, char **argv)
         return 1;
     }
     if (!strcmp(argv[1], "install") && argc >= 3) {
-        return cmd_install(argc - 2, argv + 2);
+        return cmd_install(argc - 2, argv + 2, 0);
     }
     if (!strcmp(argv[1], "info") && argc == 2) {
         return cmd_info();

@@ -1,0 +1,163 @@
+/* First-run setup and firmware replacement, with an isolated data directory. */
+#include <SDL3/SDL.h>
+#include <stdio.h>
+#include <string.h>
+
+static char *test_pref;
+static const char *selected_folder;
+static int dialogs;
+
+static char *test_pref_path(const char *org, const char *app)
+{
+    (void)org;
+    (void)app;
+    return SDL_strdup(test_pref);
+}
+
+static bool test_init(SDL_InitFlags flags)
+{
+    (void)flags;
+    return true;
+}
+
+static void test_quit(void) {}
+
+static void test_folder_dialog(SDL_DialogFileCallback callback, void *userdata, SDL_Window *window,
+                               const char *location, bool many)
+{
+    const char *files[2] = {selected_folder, NULL};
+    (void)window;
+    (void)location;
+    (void)many;
+    dialogs++;
+    callback(userdata, files, -1);
+}
+
+static bool test_message_box(SDL_MessageBoxFlags flags, const char *title, const char *message, SDL_Window *window)
+{
+    (void)flags;
+    (void)title;
+    (void)message;
+    (void)window;
+    return true;
+}
+
+#define SDL_MAIN_HANDLED
+#define SDL_GetPrefPath test_pref_path
+#define SDL_Init test_init
+#define SDL_Quit test_quit
+#define SDL_ShowOpenFolderDialog test_folder_dialog
+#define SDL_ShowSimpleMessageBox test_message_box
+#define main ngage_program_main
+#include "main.c"
+#undef main
+
+static int failures;
+
+#define CHECK(name, condition) do { \
+    if (!(condition)) { fprintf(stderr, "FAIL: %s\n", name); failures++; } \
+} while (0)
+
+static int exists(const char *path)
+{
+    SDL_PathInfo pi;
+    return SDL_GetPathInfo(path, &pi);
+}
+
+int main(void)
+{
+    char root[1024], pref[1100], input[1100], rom_path[1200], installed_rom[1200];
+    char flash[1200], changes[1200], adsp[1200], imei[1200], missing[1200];
+    char *headless[] = {"--headless", "--fresh", "--cycles", "1"};
+    char *graphical[] = {missing};
+    char *writable[] = {"--headless", "--mmc-writable"};
+    char *folder[] = {input};
+    u8 rom[256] = {0};
+    Input audio = {0};
+    size_t size;
+    void *data;
+
+    SDL_snprintf(root, sizeof root, "%sngage-setup-test-%llu", SDL_GetBasePath(),
+                 (unsigned long long)SDL_GetTicksNS());
+    if (exists(root) || !SDL_CreateDirectory(root)) {
+        fprintf(stderr, "cannot create isolated test directory: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_snprintf(pref, sizeof pref, "%s/pref/", root);
+    SDL_snprintf(input, sizeof input, "%s/input/", root);
+    if (!SDL_CreateDirectory(pref) || !SDL_CreateDirectory(input)) {
+        fprintf(stderr, "cannot create test folders: %s\n", SDL_GetError());
+        return 1;
+    }
+    test_pref = pref;
+    SDL_snprintf(rom_path, sizeof rom_path, "%sSYM.ROM", input);
+    SDL_snprintf(installed_rom, sizeof installed_rom, "%sSYM.ROM", pref);
+    SDL_snprintf(flash, sizeof flash, "%sFLASH.BIN", pref);
+    SDL_snprintf(changes, sizeof changes, "%sFLASH-CHANGES.BIN", pref);
+    SDL_snprintf(adsp, sizeof adsp, "%sADSP.USB", pref);
+    SDL_snprintf(imei, sizeof imei, "%sIMEI.txt", pref);
+    SDL_snprintf(missing, sizeof missing, "%s/no-card", root);
+
+    CHECK("headless missing firmware fails", cmd_run(4, headless) == 1);
+    CHECK("headless does not show a dialog", dialogs == 0);
+    CHECK("temporary card cannot be written back", cmd_run(2, writable) == 1);
+    selected_folder = NULL;
+    CHECK("cancelled setup fails", cmd_run(0, NULL) == 1);
+    CHECK("cancel shows folder dialog", dialogs == 1);
+    CHECK("cancel does not install firmware", !has_installed_firmware());
+    selected_folder = input;
+    CHECK("empty folder fails", cmd_run(1, graphical) == 1);
+    CHECK("empty folder was selected", dialogs == 2);
+    CHECK("empty folder leaves no firmware", !has_installed_firmware());
+
+    ng_wr32le(rom, 0xEA000000u);
+    ng_wr32le(rom + 0x8c, NG_ROM_BASE_EKA1);
+    ng_wr32le(rom + 0x90, sizeof rom);
+    ng_wr32le(rom + 0x94, NG_ROM_BASE_EKA1);
+    ng_wr32le(rom + 0xa0, NG_ROM_BASE_EKA1);
+    CHECK("create ROM fixture", SDL_SaveFile(rom_path, rom, sizeof rom));
+    CHECK("setup proceeds to card validation", cmd_run(1, graphical) == 1);
+    CHECK("setup opens folder dialog", dialogs == 3);
+    CHECK("selected ROM is installed", exists(installed_rom));
+    CHECK("installed firmware does not reopen dialog", cmd_run(1, graphical) == 1 && dialogs == 3);
+    CHECK("headless boot uses an empty card", cmd_run(4, headless) == 0 && dialogs == 3);
+
+    CHECK("create old flash", SDL_SaveFile(flash, "old", 3));
+    CHECK("create old changes", SDL_SaveFile(changes, "old", 3));
+    CHECK("create old audio image", SDL_SaveFile(adsp, "old", 3));
+    CHECK("create kept IMEI", SDL_SaveFile(imei, "kept", 4));
+    CHECK("replace main firmware", cmd_install(1, folder, 0) == 0);
+    CHECK("old flash removed", !exists(flash));
+    CHECK("old changes removed", !exists(changes));
+    CHECK("old audio image removed", !exists(adsp));
+    CHECK("unrelated setting retained", exists(imei));
+    data = SDL_LoadFile(installed_rom, &size);
+    CHECK("new ROM installed", data && size == sizeof rom && !memcmp(data, rom, sizeof rom));
+    SDL_free(data);
+
+    CHECK("create saved changes", SDL_SaveFile(changes, "kept", 4));
+    CHECK("create audio image for replacement", SDL_SaveFile(adsp, "old", 3));
+    audio.path = "audio fixture";
+    audio.data = (u8 *)"new";
+    audio.size = 3;
+    CHECK("replace audio image", install_adsp(&audio) == 0);
+    data = SDL_LoadFile(adsp, &size);
+    CHECK("new audio image installed", data && size == 3 && !memcmp(data, "new", 3));
+    SDL_free(data);
+    CHECK("audio replacement retains saved changes", exists(changes));
+    CHECK("invalid replacement fails", SDL_SaveFile(rom_path, "bad", 3) && cmd_install(1, folder, 0) == 1);
+    data = SDL_LoadFile(installed_rom, &size);
+    CHECK("invalid replacement retains installed firmware", data && size == sizeof rom && !memcmp(data, rom, sizeof rom));
+    SDL_free(data);
+    CHECK("invalid replacement retains saved changes and audio", exists(changes) && exists(adsp));
+
+    SDL_RemovePath(rom_path);
+    SDL_RemovePath(installed_rom);
+    SDL_RemovePath(changes);
+    SDL_RemovePath(adsp);
+    SDL_RemovePath(imei);
+    SDL_RemovePath(input);
+    SDL_RemovePath(pref);
+    SDL_RemovePath(root);
+    return failures ? 1 : 0;
+}

@@ -76,6 +76,7 @@ ngage-emu adsp [--io] [--discover] # boots the audio DSP alone, shows where it s
 ngage-emu adsp --dump W N          # ...and prints N data words from word W when it stops
 ngage-emu adsp --disasm B N        # ...and lists N instructions from program byte B first
 ngage-emu adsp --send C HEX        # ...and sends it the bytes HEX over its link at cycle C
+ngage-emu run                      # boots with an empty temporary memory card
 ngage-emu run <folder|file.zip>    # boots with a memory card (E:) made from a folder or zip
 ngage-emu run <card.aaruf>         # ...or with a real card, from an AaruFormat image of it
 ngage-emu imei 490154203237518     # sets the virtual phone's IMEI (kept)
@@ -224,14 +225,19 @@ the MCU file and the language pack (for NEM-4 V4.03 `nem440.3c1` and
 writes the contents of the phone's three flash chips to the user data
 directory (on Windows `%APPDATA%\ngage-emu\FLASH.BIN`). A `SYM.ROM` dump
 is still accepted, but it fills only the first chip, so the boot stops
-early with it.
+early with it. If no firmware is installed, a graphical `run` opens a
+folder selector and installs the selected package before booting. A
+headless run instead reports how to install firmware from the command line.
 
 What the phone writes to its flash, its C: drive and its settings, is
 kept next to it in `FLASH-CHANGES.BIN` and used by the next run, like a
 real phone keeps it. `run --fresh` starts from the installed firmware and
-keeps nothing; installing firmware again deletes the file. On the first
-boot the phone formats its C: drive itself, which takes a while on the
-logo screen.
+keeps nothing; reinstalling main firmware warns and removes the old image,
+the saved flash changes and the old audio DSP image. Include the .USB file
+in the new installation to replace it. Installing an audio DSP image alone
+warns before replacing an existing one, but leaves the main firmware and
+its changes intact. On the first boot the phone formats its C: drive itself,
+which takes a while on the logo screen.
 
 Hardware facts from the NEM-4 service manual and the ROM: `docs/HARDWARE.md`.
 Problems seen when running the phone, waiting to be fixed: `docs/KNOWN-ISSUES.md`.
