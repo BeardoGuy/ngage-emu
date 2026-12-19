@@ -37,9 +37,24 @@ or, with Visual Studio's own generator, add `-T ClangCL` (and build with
 
 ### A faster build
 
-A profile-guided build is some 10% faster. The compiler arranges the
-code after a run that records which paths are taken; what the emulator
-computes stays the same. Train it on what should be fast, such as a game:
+A profile-guided build has been measured around 10% faster in a local run;
+the gain depends on the workload. The compiler arranges the code after a run
+that records which paths are taken; what the emulator computes stays the same.
+
+For Windows x64 with clang-cl, the repository includes an initial shared
+profile. From a developer prompt, build without training:
+
+```
+cmake --preset x64-release-pgo-shared
+cmake --build out/build/x64-release-pgo-shared
+```
+
+This profile was collected with clang-cl 22.1.3. See [profiles/README.md](profiles/README.md)
+for its limitations and how to refresh it. CI builds and tests with it; it does
+not train on or distribute firmware or games. A plain release remains available
+with the `x64-release` preset.
+
+Alternatively, train a profile for your own workload, such as a game:
 
 ```
 cmake -S . -B build -G Ninja -DNGEMU_PGO=generate
@@ -63,9 +78,13 @@ cmake --build out/build/x64-release-pgo
 
 With clang or clang-cl, each run of the training build leaves a profile
 in `build/pgo/`, and configuring with `use` merges them (delete the folder
-to start a new profile). With MSVC's `cl`, run these from a Visual Studio
-developer prompt: the training build needs the compiler's `pgort140.dll`.
-Configure with `-DNGEMU_PGO=` to go back to a plain build.
+to start a new profile). To use an already merged Clang profile instead,
+configure with `-DNGEMU_PGO=use -DNGEMU_PGO_PROFILE=<path-to-profdata>`;
+relative paths are resolved from the source directory. Use a compiler and
+target compatible with the profile. With MSVC's `cl`, run these from a
+Visual Studio developer prompt: the training build needs the compiler's
+`pgort140.dll`. Configure with `-DNGEMU_PGO= -DNGEMU_PGO_PROFILE=` to go
+back to a plain build.
 
 ## Use
 
