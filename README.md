@@ -142,9 +142,9 @@ follows the profile, by a guessed curve (3 dB a level).
 
 The IMEI is 15 digits; given 14, the check digit is added. Without one the
 phone has 000000000000000. `ngage-emu imei` shows the current one, and
-`--imei` overrides it for one run. The emulator does not model the phone's
-permanent memory yet, where the guest reads the IMEI from, so for now the
-setting is kept and logged but not yet visible to programs (\*#06#).
+`--imei` overrides it for one run. The guest's identity path is not yet
+modelled, so the setting is kept and logged but not visible to programs
+(\*#06#).
 
 The memory card: `run` takes a folder or a zip file and makes a FAT16 card
 of it in memory (32 MB to 2 GB, with at least 16 MB free), whose root is

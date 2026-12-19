@@ -1,10 +1,8 @@
 /* ngage-emu: the virtual phone's IMEI.
  *
  * An IMEI is 15 digits: an 8-digit type allocation code, a 6-digit serial
- * number and a check digit (Luhn, 3GPP TS 23.003 annex B). On the NEM-4 it
- * is stored in the phone's permanent memory in flash and checked against
- * the UEM; neither is modelled yet, so the machine only holds it until the
- * model that hands it to the guest exists. */
+ * number and a check digit (Luhn, 3GPP TS 23.003 annex B). The machine holds
+ * it, but the path that supplies it to the guest is not modelled yet. */
 #ifndef NG_IMEI_H
 #define NG_IMEI_H
 

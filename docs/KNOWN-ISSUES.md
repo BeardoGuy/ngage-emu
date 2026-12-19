@@ -9,11 +9,28 @@ is a guess that has not been checked against the ROM.
 Typing `*#06#` opens the IMEI note, but it shows question marks instead of the
 virtual phone's IMEI (set with `ngage-emu imei`).
 
-- [HYP] The phone does not read the IMEI from where the emulator stores it. On
-  this phone generation the IMEI is held in the cellular side's protected
-  memory and is fetched over PhoNet. Question marks mean that request got no
-  answer or a refusal. To fix this, find the request in the ROM and answer it
-  with `m->imei`.
+- The configured value is held in `m->imei`, but nothing currently supplies
+  it to the guest. The guest's identity source and the reason for the question
+  marks are not yet established. [HYP] The cellular side may supply it over
+  PhoNet; this has not been demonstrated.
+- [ROM, SDK] `Gsmbas.dll` export 78 (`RBasicGsmPhone::GetGsmPhoneId`, at
+  0x504B8DC8 in the captured ROM) packages a 432-byte result and issues ETel
+  IPC 1000, `EGsmPhoneGetGsmPhoneId`. `phonetsy.tsy` compares this IPC at
+  0x509309B4 and dispatches to 0x5093ABF0, which uses internal request 0xB2.
+  It calls 0x5094A0A8, which invokes `isimsg.dll` export 954 at 0x503583CC
+  to construct an 11-byte resource 0x1B message: byte 8 is a transaction
+  value, byte 9 is 0 and byte 10 is 0x41. The result layout, downstream
+  source and whether the IMEI note calls this API remain unknown. Resource
+  0x1B also has a handler in ENOS; the builder alone does not establish that
+  this message crosses the DSP mailbox.
+- [phone] After the IMEI note was opened, a single MDI shared-memory snapshot
+  contained later cellular traffic, not an identifiable identity exchange.
+  The rings are small and continually overwritten; this does not establish
+  whether the identity request uses them. An earlier ETel probe panicked
+  because it had no trap handler (`E32USER-CBase 69`). A corrected probe in
+  offline mode connected to ETel and opened the enumerated phone; after it
+  issued IPC 1000 the phone froze before a result was logged. The cause is
+  unknown. Do not repeat this probe without first understanding the failure.
 
 ## Ring tone volume is a guess
 
