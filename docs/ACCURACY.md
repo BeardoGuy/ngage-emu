@@ -146,12 +146,15 @@ the bootstrap region table at `0x50000830` contains the memory-controller row
 do not establish virtual aliases. The latest CP15 timing read returned TTB
 `0x0A074000`, with a maximum timing error of 29% of a step [DEV, tentative].
 A 4 KiB read at virtual `0x80074000` was mostly `0x55555555` (997 of 1024
-words), not a useful table view. A read at candidate RAM alias `0x30074000`
-stopped at its first access and dropped the phone connection; no data was
-returned. The phone reconnected, the six original ngpeek output files were
-restored and hash-verified, and no memory-controller register was touched.
-The usable controller alias remains unknown; do not retry `0x30074000` or
-`0x0A074000` without first decoding the active mapping.
+words), not a useful table view. If that address were the TTB alias, samples at
+`0x80075600` and `0x80076000` would cover entries for virtual `0x58000000` and
+`0x80000000`; instead, all four words at those addresses were respectively
+`0x55555555` and zero, so that alias hypothesis is unsupported. A read at
+candidate RAM alias `0x30074000` stopped at its first access and dropped the
+phone connection; no data was returned. The phone reconnected, and the six
+original ngpeek output files were restored and hash-verified; no controller
+register was touched. The usable controller alias remains unknown; do not
+retry `0x30074000` or `0x0A074000` without first decoding the active mapping.
 
 ## CPU (ARM920T)
 
