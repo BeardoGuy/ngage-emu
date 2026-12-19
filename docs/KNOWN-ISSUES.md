@@ -13,6 +13,9 @@ virtual phone's IMEI (set with `ngage-emu imei`).
   it to the guest. The guest's identity source and the reason for the question
   marks are not yet established. [HYP] The cellular side may supply it over
   PhoNet; this has not been demonstrated.
+- [ROM] `PhoneParser.dll` tests for the literal `*#06#` at 0x50C91308;
+  the matching path at 0x50C911A8 sets parser-result field +4 to 0x00040001.
+  The UI's consumer of that result has not yet been traced.
 - [ROM, SDK] `Gsmbas.dll` export 78 (`RBasicGsmPhone::GetGsmPhoneId`, at
   0x504B8DC8 in the captured ROM) packages a 432-byte result and issues ETel
   IPC 1000, `EGsmPhoneGetGsmPhoneId`. `phonetsy.tsy` compares this IPC at
