@@ -201,11 +201,13 @@ saved image. A raw scan of the 393 module-like files in that directory
 (8,994,172 bytes) found the literal `0x5032E684` only in `ekern.exe` (offset
 `0x27710`); no other returned file image contains it. This excludes direct
 literals in those files, not indirect dispatch or references in runtime
-DLL-reference tables [DEV/ROM]. The live `EUser.dll` header points to
-`iDllRefTable=0x503CC5B8`; its single reference identifies code at
-`0x50643164` (UID3 `0x100039E7`) and table `0x50644DE8`. The full
-`0x1C84`-byte image there also has no literal reference to the client. The
-public trigger remains unknown [DEV/ROM/HYP].
+DLL-reference tables [DEV/ROM]. A live `EUser.dll` ROM header points to
+`iDllRefTable=0x503CC5B8`; its single reference resolves to the `Econs.dll`
+image at code `0x50643164` (UID3 `0x100039E7`, table `0x50644DE8`). The SDK
+`econs.lib` names its sole export as `NewConsole`, and the phone image's single
+export entry is `0x50644721`. The full `0x1C84`-byte Econs code image contains
+no literal timer-client address. This is a console-library link, not an
+identified timer trigger; the public trigger remains unknown [DEV/ROM/SDK/HYP].
 
 A pending 86,400-second `RTimer::Inactivity` request added node `0x80456274`
 with delta `0x00546000` (86,400 x 64) to queue head `0x80006C1C` (object

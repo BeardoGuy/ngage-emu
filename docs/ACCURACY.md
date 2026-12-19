@@ -130,10 +130,12 @@ image by SHA-256. A raw scan of the 393 module-like files in that ROM directory
 file match is at offset `0x27710`. This rules out direct literals in those
 returned file images, not indirect dispatch or references in separate runtime
 DLL-reference tables [DEV/ROM]. A live `EUser.dll` ROM header points to
-`iDllRefTable=0x503CC5B8`; its single reference leads to code at `0x50643164`
-(UID3 `0x100039E7`) and table `0x50644DE8`. The full `0x1C84`-byte image at
-that code address also contains no literal reference to the client. The public
-trigger remains unidentified [DEV/ROM/HYP].
+`iDllRefTable=0x503CC5B8`; its single reference resolves to the `Econs.dll`
+image at code `0x50643164` (UID3 `0x100039E7`, table `0x50644DE8`). The SDK
+`econs.lib` names its sole export as `NewConsole`, and the phone image's single
+export entry is `0x50644721`. The full `0x1C84`-byte Econs code image contains
+no literal timer-client address. This is a console-library link, not an
+identified timer trigger; the public trigger remains unknown [DEV/ROM/SDK/HYP].
 
 The direct dumps confirm that full-page register reads can cross unsafe or
 unmapped areas and may restart the phone. Narrow, known-mapped ranges are
