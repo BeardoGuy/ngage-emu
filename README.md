@@ -1,5 +1,7 @@
 # ngage-emu
 
+[![Continuous Integration](https://github.com/ngagesdk/ngage-emu/actions/workflows/continuous-integration.yml/badge.svg)](https://github.com/ngagesdk/ngage-emu/actions/workflows/continuous-integration.yml)
+
 A dedicated Nokia N-Gage emulator (NEM-4 and RH-29, Symbian OS 6.1 /
 Series 60 v1) written in portable C99 with SDL3. Accuracy first: it boots
 the genuine system ROM on an emulated ARM9 (the N-Gage's TI ARM915T) and emulates the hardware
@@ -7,6 +9,22 @@ underneath, instead of reimplementing the operating system.
 
 Status: early. The CPU and MMU are complete and tested; the Nokia ASIC is
 being mapped from the ROM. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Download
+
+The [CI pre-release](https://github.com/ngagesdk/ngage-emu/releases/tag/continuous-integration)
+provides the latest successful Windows x64 profile-guided build from `main`.
+It is not an official release and contains no firmware or games. Extract the
+binary zip and run `ngage-emu.exe`; the
+[Visual C++ x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+may be needed.
+
+The accompanying source zip contains the exact project source and the patched
+AaruFormat source used by the build. To rebuild with that copy of AaruFormat,
+unpack the source zip and add
+`-DFETCHCONTENT_SOURCE_DIR_AARUFORMAT=<source-directory>/third-party/aaruformat`
+to the CMake configure command below. SDL3 and SDL3_net are fetched separately
+at the pinned versions.
 
 ## Build
 
@@ -270,3 +288,11 @@ which takes a while on the logo screen.
 
 Hardware facts from the NEM-4 service manual and the ROM: `docs/HARDWARE.md`.
 Problems seen when running the phone, waiting to be fixed: `docs/KNOWN-ISSUES.md`.
+
+## License
+
+Copyright 2026 Michael Fitzmayer. Released under the MIT license; see
+[LICENSE.md](LICENSE.md). Third-party components have their own licenses,
+including SDL3 and SDL3_net (zlib) and AaruFormat (LGPL 2.1).
+
+[![Co-created with AI](https://madebyhuman.iamjarl.com/badges/co-created-white.svg)](https://madebyhuman.iamjarl.com)

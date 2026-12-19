@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CI_RELEASE_TAG: continuous-integration
+
 jobs:
   windows-pgo:
     runs-on: windows-2022
@@ -41,8 +44,80 @@ jobs:
           if errorlevel 1 exit /b 1
           ctest --test-dir build --output-on-failure
           if errorlevel 1 exit /b 1
+      - name: Package executable and corresponding source
+        run: python tools/package-windows-pgo.py --build build --output dist
       - uses: actions/upload-artifact@v4
         with:
           name: ngage-emu-windows-x64-pgo
           path: build/ngage-emu.exe
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ngage-emu-windows-x64-pgo-release
+          path: |
+            dist/ngage-emu-windows-x64-pgo.zip
+            dist/ngage-emu-windows-x64-pgo-source.zip
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: windows-pgo
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: ci-release
+      cancel-in-progress: false
+    steps:
+      - name: Check latest main
+        id: latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$head_sha" = "$GITHUB_SHA" ]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'A newer commit is on main; leaving the existing CI release unchanged.'
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.latest.outputs.publish == 'true'
+        with:
+          name: ngage-emu-windows-x64-pgo-release
+          path: dist
+      - name: Publish rolling pre-release
+        if: steps.latest.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s dist/ngage-emu-windows-x64-pgo.zip
+          test -s dist/ngage-emu-windows-x64-pgo-source.zip
+          api_status() {
+            curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/$1"
+          }
+          status=$(api_status "releases/tags/$CI_RELEASE_TAG")
+          case "$status" in
+            200) gh release delete "$CI_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes ;;
+            404) ;;
+            *) echo "::error::Failed to check the existing CI release (HTTP $status)"; exit 1 ;;
+          esac
+          status=$(api_status "git/ref/tags/$CI_RELEASE_TAG")
+          case "$status" in
+            200) gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$CI_RELEASE_TAG" ;;
+            404) ;;
+            *) echo "::error::Failed to check the CI release tag (HTTP $status)"; exit 1 ;;
+          esac
+          printf '%s\n' \
+            '**Continuous Integration (CI) pre-release** - the latest successful PGO build from `main`; not an official release.' \
+            '' "Commit: $GITHUB_SHA" \
+            "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '' 'Download `ngage-emu-windows-x64-pgo.zip` for Windows x64.' \
+            'The source archive includes the corresponding patched AaruFormat source. Neither archive contains firmware or games.' \
+            > release-notes.md
+          gh release create "$CI_RELEASE_TAG" dist/ngage-emu-windows-x64-pgo.zip \
+            dist/ngage-emu-windows-x64-pgo-source.zip --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title 'Continuous Integration' --notes-file release-notes.md --prerelease
