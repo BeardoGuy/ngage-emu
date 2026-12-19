@@ -44,13 +44,15 @@ static void usage(void)
             "  ngage-emu install <files|dir>   install the phone's firmware (once): the two\n"
             "                                  service files (e.g. nem440.3c1 and nem440.326)\n"
             "                                  and the audio DSP's image (e.g. E403A400H450.USB),\n"
-            "                                  or the folder holding them\n"
+            "                                  or the folder holding them (without arguments, a\n"
+            "                                  folder dialog opens)\n"
             "  ngage-emu info                  show the installed firmware\n"
             "  ngage-emu adsp [--cycles N] [--trace] [--io] [--discover] [--dump W N]\n"
             "                   [--disasm B N] [--send C HEX]...\n"
             "                                  boot the audio DSP on its own and show where it stops\n"
             "  ngage-emu run [options] [card] boot with an optional memory card: a folder,\n"
-            "                                  zip file or AaruFormat image (.aaruf)\n"
+            "                                  zip file or AaruFormat image (.aaruf); \"run\" may be\n"
+            "                                  left out when a file or folder is given first\n"
             "  ngage-emu run --app FILE       use an empty temporary card for the application\n"
             "  ngage-emu keys                  show the keyboard and gamepad layout\n"
             "  ngage-emu imei [IMEI]           show or set the virtual phone's IMEI (kept)\n"
@@ -724,6 +726,27 @@ static int prompt_for_firmware(void)
         }
         SDL_Quit();
         return 1;
+    }
+    if (has_installed_firmware() > 0) {
+        static const SDL_MessageBoxButtonData buttons[] = {
+            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
+            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Replace"},
+        };
+        SDL_MessageBoxData box = {0};
+        int button = 0;
+        box.flags = SDL_MESSAGEBOX_WARNING;
+        box.title = "Firmware setup";
+        box.message = "Firmware is already installed. Replacing it removes the old firmware, "
+                      "the saved C: drive and phone settings, and the audio DSP image.\n\n"
+                      "Replace it?";
+        box.numbuttons = 2;
+        box.buttons = buttons;
+        if (!SDL_ShowMessageBox(&box, &button) || button != 1) {
+            fprintf(stderr, "firmware installation cancelled\n");
+            SDL_free(dialog.folder);
+            SDL_Quit();
+            return 1;
+        }
     }
     code = cmd_install(1, &dialog.folder, 1);
     SDL_free(dialog.folder);
@@ -1427,7 +1450,10 @@ int main(int argc, char **argv)
         usage();
         return 1;
     }
-    if (!strcmp(argv[1], "install") && argc >= 3) {
+    if (!strcmp(argv[1], "install")) {
+        if (argc == 2) {
+            return prompt_for_firmware();
+        }
         return cmd_install(argc - 2, argv + 2, 0);
     }
     if (!strcmp(argv[1], "info") && argc == 2) {
@@ -1448,6 +1474,12 @@ int main(int argc, char **argv)
     }
     if (!strcmp(argv[1], "cid") && argc <= 3) {
         return cmd_cid(argc == 3 ? argv[2] : NULL);
+    }
+    {
+        SDL_PathInfo pi;
+        if (SDL_GetPathInfo(argv[1], &pi) && (pi.type == SDL_PATHTYPE_FILE || pi.type == SDL_PATHTYPE_DIRECTORY)) {
+            return cmd_run(argc - 1, argv + 1);
+        }
     }
     usage();
     return 1;
