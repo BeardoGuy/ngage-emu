@@ -15,7 +15,13 @@ virtual phone's IMEI (set with `ngage-emu imei`).
   PhoNet; this has not been demonstrated.
 - [ROM] `PhoneParser.dll` tests for the literal `*#06#` at 0x50C91308;
   the matching path at 0x50C911A8 sets parser-result field +4 to 0x00040001.
-  The UI's consumer of that result has not yet been traced.
+  Its handler at 0x50C90A80 dispatches this value through a virtual callback;
+  the `Phone.app` implementation at 0x50CB8770 opens the note via 0x50CB5A0C.
+  The note gets its text from the phone model's virtual method at vtable
+  offset 0x2C. In the model constructed by `PhoneEngine.dll` this resolves to
+  0x50C9E52C, which calls `RBasicGsmPhone::GetGsmPhoneId` with a result
+  buffer at object offset 0x1F0 and returns the descriptor at offset 0x334
+  (0x1F0 + 0x144). It does not check the call's return value.
 - [ROM, SDK] `Gsmbas.dll` export 78 (`RBasicGsmPhone::GetGsmPhoneId`, at
   0x504B8DC8 in the captured ROM) packages a 432-byte result and issues ETel
   IPC 1000, `EGsmPhoneGetGsmPhoneId`. `phonetsy.tsy` compares this IPC at
@@ -25,11 +31,11 @@ virtual phone's IMEI (set with `ngage-emu imei`).
   value, byte 9 is 0 and byte 10 is 0x41. The TSY dispatches resource 0x1B,
   message 1 to 0x5094A0C4, which checks byte 10 for status. Its success path
   extracts 15 bytes starting at offset 4 of a sub-block (0x50358468) and
-  copies them into a 16-bit result descriptor at offset 0x144 (0x5093AD24).
-  The sub-block format, field meaning, downstream source and whether the IMEI
-  note calls this API remain unknown. Resource 0x1B also has a handler in
-  ENOS; the builder alone does not establish that this message crosses the
-  DSP mailbox.
+  copies them into a 16-bit result descriptor at offset 0x144 (0x5093AD24),
+  the same descriptor returned by the note's model. The sub-block format and
+  downstream identity source remain unknown. Resource 0x1B also has a
+  handler in ENOS; the builder alone does not establish that this message
+  crosses the DSP mailbox.
 - [phone] After the IMEI note was opened, a single MDI shared-memory snapshot
   contained later cellular traffic, not an identifiable identity exchange.
   The rings are small and continually overwritten; this does not establish
