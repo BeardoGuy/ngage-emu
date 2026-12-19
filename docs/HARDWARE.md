@@ -10,11 +10,11 @@ comes from; the ROM findings are also tagged in the source.
 | --- | --- | --- |
 | UPP_WD2 | Engine ASIC: ARM MCU, DSP and digital control logic. A PDA version of Nokia's DCT4 UPP. Runs Symbian and the GSM stack | manual |
 | UEM (D190, UEMK 4.4) | Power management, charging, RTC, 32 kHz sleep clock, watchdog, SIM, part of the external interfaces. Talks to UPP_WD2 over CBus | manual |
-| Flash D310, D311, D313 | AMD Am29N643GT70MVAI (marking N643G7MI): 64 Mbit (4M × 16), 1.8 V, burst, multiplexed address/data bus, top boot. Chip enables on UPP_WD2 MEMCONT(2), (7), (9); write-protect on GENIO 17, 18, 27 | schematics, board photo |
-| SDRAM D312 | Samsung K4M28163PD-JG1L, 128 Mbit (8M × 16), 1.8 V, 16-bit data bus, 14 address lines, on its own bus | schematics |
+| Flash D310, D311, D313 | AMD Am29N643GT70MVAI (marking N643G7MI): 64 Mbit (4M x 16), 1.8 V, burst, multiplexed address/data bus, top boot. Chip enables on UPP_WD2 MEMCONT(2), (7), (9); write-protect on GENIO 17, 18, 27 | schematics, board photo |
+| SDRAM D312 | Samsung K4M28163PD-JG1L, 128 Mbit (8M x 16), 1.8 V, 16-bit data bus, 14 address lines, on its own bus | schematics |
 | ADSP | TI TMS320DA250 audio DSP (C55x core): MP3/AAC, USB, MMC; its own 16 Mbit flash; 12 MHz clock. Its flash image is the Phoenix data package's AdspFile (4.03: E403A400H450.USB, version ENOS4.00-ADSP4.00-HH4.50), see below | manual, image |
 | Bluetooth N430 | LRB-2 module, clocked from the 26 MHz system clock and the 32 kHz sleep clock; has its own watchdog | manual |
-| Display | MD-TFD LCD, 176 × 208, 4096 colours, 4 white LEDs | manual |
+| Display | MD-TFD LCD, 176 x 208, 4096 colours, 4 white LEDs | manual |
 | Keypad | matrix on UPP_WD2 GPIO: rows 0-5 on GPIO 13, 12, 14, 15, 17, 18; columns 0-5 on GPIO 8, 9, 10, 11, 16, 30. Rocker on GENIO 1, 2, 10, 13, 11 (ROCKER1-5); music key on GENIO 28. 10 LEDs | troubleshooting test points |
 | FM radio | Nectar, controlled over I2C | manual |
 
@@ -248,7 +248,7 @@ values are exact):
 | --- | --- | --- |
 | 0x58000000-0x58003FFF, 0x58008000-0x5800BFFF | all ones | not readable as data; the kernel runs Thumb code at 0x58000CF4-0x58000F38: an on-chip ROM |
 | 0x58004000-0x58007FFF | one 2 KB block, repeated | the on-chip RAM; 0x5800C000-0x5800FFFF repeats it again |
-| Timer n at 0x58120A00 + 0x20n | live exact dumps: timer0 mode 2, counter 0x00062A0F, reload 0x000632EA; timer1 counter 0x0017C665; timer5 mode 1; timer5 counter 0xFFFA829E. Repeated in-run timer5 reads: 0xFFFE5226 → 0xFFFBC477 → 0xFFF926D8 over coarse-log spans of 5.109375 s and 5.218750 s (apparent rates 32,752 and 32,848 Hz, consistent with nominal 32768 Hz). Five timer0/timer5 paired intervals, using timer5's nominal rate, show Timer0 decrements modulo 406250 within 689 cycles of the 26 MHz prediction (less than one timer5 count, ~793 Timer0 cycles); this strongly supports a 26 MHz input and 64 Hz period at nominal rates. Earlier coarse-log estimate near 0.8 MHz was a timing artifact. Separate 5-second `RTimer::After` and `RTimer::At` probes left timer1 in mode 0. Their queues are distinct: `After` at 0x80006C24 had pending-node cumulative deltas 311 and 1911 ticks for 5-second and 30-second requests (a repeated 5-second capture gave 307); ROM converts these intervals to 64 Hz ticks. `At` at 0x80006C20 had node deltas 5 and 30 for those deadlines. The separate callback head at 0x80006628 stayed zero | timer0 mode-2 26 MHz rate and 64 Hz period strongly supported; identify the timer1 mode-1 activation path and its live rate |
+| Timer n at 0x58120A00 + 0x20n | live exact dumps: timer0 mode 2, counter 0x00062A0F, reload 0x000632EA; timer1 counter 0x0017C665; timer5 mode 1; timer5 counter 0xFFFA829E. Repeated in-run timer5 reads: 0xFFFE5226 -> 0xFFFBC477 -> 0xFFF926D8 over coarse-log spans of 5.109375 s and 5.218750 s (apparent rates 32,752 and 32,848 Hz, consistent with nominal 32768 Hz). Five timer0/timer5 paired intervals, using timer5's nominal rate, show Timer0 decrements modulo 406250 within 689 cycles of the 26 MHz prediction (less than one timer5 count, ~793 Timer0 cycles); this strongly supports a 26 MHz input and 64 Hz period at nominal rates. Earlier coarse-log estimate near 0.8 MHz was a timing artifact. Separate 5-second `RTimer::After` and `RTimer::At` probes left timer1 in mode 0. Their queues are distinct: `After` at 0x80006C24 had pending-node cumulative deltas 311 and 1911 ticks for 5-second and 30-second requests (a repeated 5-second capture gave 307); ROM converts these intervals to 64 Hz ticks. `At` at 0x80006C20 had node deltas 5 and 30 for those deadlines. The separate callback head at 0x80006628 stayed zero | timer0 mode-2 26 MHz rate and 64 Hz period strongly supported; identify the timer1 mode-1 activation path and its live rate |
 | 0x58120014, 0x58120018 | 0x2A118480, 0x2A118480 | live exact 32-bit dump of the clock-control pair |
 | 0x58120020, 0x58120024 | 0x3E103FF4, 0x00000001 | live exact 32-bit clock-status dump |
 | 0x58150112, 0x58150114, 0x58150116 | falling 0x9F..0, 0x9F, rising ~202 per second | a frame counter on a 32 kHz clock (160 ticks a frame) |
@@ -310,8 +310,9 @@ zero [DEV].
 
 ## Audio DSP flash image
 
-E403A400H450.USB (1,506,378 bytes), named by NEM_4.ini's `AdspFile`; not
-part of the MCU files. What it shows [IMG]:
+`E403A400H450.USB` (1,506,378 bytes), MD5
+`fdc81bed746245621f1e4cb677aac589`, named by NEM_4.ini's `AdspFile`; not part
+of the MCU files. What it shows [IMG]:
 
 | Offset | What |
 | --- | --- |

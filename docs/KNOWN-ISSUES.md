@@ -142,7 +142,7 @@ What is known of ENOS's layer 1 (the `Ph_*.c` files) [run with the phone]:
     nibble; 0x515E46CC).
   - With status 4 ENOS starts to camp (0x514D8C08): it starts the
     broadcast reader (`Ph_si.c`, 0x515E1100) and sends F0/0x02, a 52-byte
-    serving-cell set-up (`04 13 03 00 00 00 00 50 50 …`), then waits
+    serving-cell set-up (`04 13 03 00 00 00 00 50 50 ...`), then waits
     (trace 0x325) for F0/0x89 whose payload byte 0 bit 0 matches a toggle
     in the struct at 0x800CD748 (+6 = 1, +7 = the toggle; `89 01` is
     taken). After it, RM, MM and RR run (trace modules 0x7F, 0x82, 0x8F)
@@ -167,7 +167,7 @@ What is known of ENOS's layer 1 (the `Ph_*.c` files) [run with the phone]:
     message.
   - With SI1, SI2, SI3 and SI4 sent once each (frame numbers with TC 0-3
     and mod 51 = 2), `Ph_ctrl` reconfigures the cell: it sends a second
-    F0/0x02 (`04 13 03 09 00 00 00 10 60 …`) and enters state 0x25, where
+    F0/0x02 (`04 13 03 09 00 00 00 10 60 ...`) and enters state 0x25, where
     it waits for F0/0x89 again, with the toggle flipped (`89 00`). An
     experiment broadcasting SI1-SI4 by TC and empty paging blocks (Paging
     Request type 1, no identity) every 51-multiframe, and answering each
@@ -175,10 +175,10 @@ What is known of ENOS's layer 1 (the `Ph_*.c` files) [run with the phone]:
     ends (state 5 -> 8), ENOS sends F0/0x46 (`32 10 32 10 00 01 FF FF`),
     F0/0x0F (the neighbour list, `84 00` then 0xFF fill) and more
     set-ups, RR, RM and MM run their procedures (MM traces 0x138-0x1AF),
-    and RR starts a random access: F0/0x1F (`00 04 05 FF …`) and F0/0x0C
-    (`00 00 00 6A …`, likely the access burst), after which `Ph_ctrl`
+    and RR starts a random access: F0/0x1F (`00 04 05 FF ...`) and F0/0x0C
+    (`00 00 00 6A ...`, likely the access burst), after which `Ph_ctrl`
     waits for DSP id 0x84 (0x514C965C). Answering 0x84 makes ENOS send a
-    second burst (`00 01 09 02 00 37 …`) and, with no reply on the access
+    second burst (`00 01 09 02 00 37 ...`) and, with no reply on the access
     grant channel, RR gives up the access (traces 0x8F0090-0x8F009F) and
     goes back to idle. F0/0x1F gives the random access value's fixed
     bits and the number of random bits; F0/0x0C's byte 3 is a random

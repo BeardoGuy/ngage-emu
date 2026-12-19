@@ -1,0 +1,158 @@
+# Usage guide
+
+## Firmware installation
+
+Install the two official firmware files or their containing folder:
+
+```sh
+ngage-emu install <folder-or-firmware-files>
+ngage-emu info
+```
+
+For NEM-4 V4.03, use these firmware files:
+
+| File | Role | MD5 |
+|---|---|---|
+| `nem440.3c1` | MCU firmware | `90c1f921fd833c45a3c8434dd4fbd14b` |
+| `nem440.326` | Language pack | `ca1d2e809b2eced4fb2ebfabdc006563` |
+| `E403A400H450.USB` | Optional audio DSP firmware | `fdc81bed746245621f1e4cb677aac589` |
+
+Calculate a file's MD5 checksum with PowerShell:
+
+```powershell
+Get-FileHash .\nem440.3c1 -Algorithm MD5
+Get-FileHash .\nem440.326 -Algorithm MD5
+Get-FileHash .\E403A400H450.USB -Algorithm MD5
+```
+
+Compare each result with the MD5 value in the table above. These checksums identify the NEM-4 V4.03 firmware package files.
+
+The emulator writes the installed flash image to:
+
+- Windows: `%APPDATA%\ngage-emu\FLASH.BIN`
+- Other platforms: the application data directory
+
+A `SYM.ROM` dump is accepted, but it normally represents only the first flash chip and boot may stop early.
+
+With no firmware installed, a graphical run opens a folder selector. A headless run prints installation instructions.
+
+## Commands
+
+```text
+ngage-emu install <folder>         # install firmware
+ngage-emu info                     # show installed firmware
+ngage-emu adsp [--io] [--discover]
+ngage-emu adsp --dump W N
+ngage-emu adsp --disasm B N
+ngage-emu adsp --send C HEX
+ngage-emu run
+ngage-emu run <folder|file.zip>
+ngage-emu run <card.aaruf>
+ngage-emu imei 490154203237518
+ngage-emu cid 02544D4E47414745311012345678378D
+ngage-emu keys
+```
+
+## Run options
+
+Common options include:
+
+```text
+--headless
+--cycles N
+--scale N
+--fullscreen
+--imei IMEI
+--cid CID
+--mmc-writable
+--fresh
+--screenshot FILE.bmp
+--verbose
+--trace
+--lenient
+--adsp-firmware
+--no-idle-skip
+--profile
+--trace-mmcif
+```
+
+Use `--headless --press C KEY` to hold a key from the emulated CPU cycle C for 100 ms. Repeat `--press` up to 32 times. Run `ngage-emu keys` to list key names.
+
+Use `--wav FILE.wav` to record 16-bit mono 48 kHz phone audio.
+
+## Memory cards
+
+A folder or zip supplies the root of an in-memory FAT16 E: card. Cards range from 32 MB to 2 GB and leave at least 16 MB free. The card is read-only to the host unless `--mmc-writable` is used.
+
+When `--mmc-writable` is used with a folder, changed and new files are written back when the run ends and phone-deleted files are removed. It cannot update a zip file.
+
+A card image accepted by `run` must be an AaruFormat image. Changes to card images are discarded when the run ends.
+
+The IMEI and memory-card CID are preserved between runs. Use `ngage-emu imei` or `ngage-emu cid` to inspect the current values. A 14-digit IMEI receives a check digit automatically.
+
+## Application launch
+
+Stage an `.exe` or `.app` on a temporary card:
+
+```sh
+ngage-emu run --app FILE --recognizer FILE.mdl
+```
+
+Build the recognizer with `ngage-setup --ngage-link-only`. If `NGAGESDK` identifies the toolchain, `--recognizer` defaults to `lib/ngagelink/ngagelink.mdl`.
+
+For `.app` files, matching `.rsc`, `_caption.rsc`, `.aif`, and `.mbm` resources alongside the app are staged too. A card folder or zip may supply additional files. Application launch is not an official production-ready feature; launch failures appear in the guest log and window.
+
+A real card image cannot be combined with `--app` or `--mmc-writable`.
+
+## Debugging
+
+For a debug-built SDK `.exe`, stop at application startup:
+
+```sh
+ngage-emu run --gdb-app --app FILE
+```
+
+The executable must contain the current SDK debug stub. Rebuild it after updating the SDK. `.app` debugging is not supported.
+
+Start a GDB remote server:
+
+```sh
+ngage-emu run --gdb [PORT]
+```
+
+The default port is 2345. Connect from GDB with:
+
+```text
+target remote :2345
+```
+
+Use `--gdb-wait [PORT]` to stop at boot until GDB connects. The debugger controls the whole phone, with virtual addresses through the current MMU. Thread-aware debugging is not supported.
+
+## Controls
+
+Press F11 to toggle fullscreen. The window uses the largest whole-number integer scale that fits. Fullscreen fits the game screen and may clip the surrounding bezel when necessary.
+
+| N-Gage | Keyboard | Gamepad |
+|---|---|---|
+| Navigation | W A S D, arrow keys | D-pad, left stick |
+| Rocker press | Space, Enter | Cross/Square, left stick click |
+| 1-9, 0 | Phone keypad layout on the number pad and number row | Face and right-stick buttons |
+| * and # | Numpad / and * | Left and right triggers |
+| Left / right softkey | Q / E, F1 / F2 | Left / right shoulder |
+| Green / red | F3 / F4, Escape | |
+| Menu, C, pencil | Tab, Backspace, Shift | Guide, Back |
+| Power | F12 | |
+
+## Flash and state
+
+Phone writes are stored next to the installed firmware in `FLASH-CHANGES.BIN` and restored on the next run. `run --fresh` discards those changes and starts from the installed firmware.
+
+Reinstalling main firmware replaces the saved flash image, flash changes, and old audio DSP image after a warning. An audio DSP image can be installed alone without removing main firmware or flash changes.
+
+## Profiling
+
+`--profile` prints emulation timing, idle time, host timing, slow-path frequency, device register activity, and sampled hot code when the run ends. It is useful for diagnosing slow games.
+
+`--verbose` enables additional device logs. `--trace` enables general trace output. `--trace-mmcif` logs memory-card interface requests and replies.
+
+If the emulator crashes, it reports the CPU address, mode, cycle count, and memory-card command and state on stderr.

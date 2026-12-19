@@ -41,7 +41,7 @@ value is passed, together with the identifier `0x00149000`,
 to an imported kernel function; the memory settings go with identifiers
 `0x00120014` / `0x00120018`. Pulse also swaps a kernel data pointer at
 `0x800004AC` for its own handler while a preset is active, and scans kernel
-data `0x80400000-0x8041FFF8` for a timing structure (period 15625 µs, 8, 16).
+data `0x80400000-0x8041FFF8` for a timing structure (period 15625 us, 8, 16).
 
 ## Consequences for the emulator
 
