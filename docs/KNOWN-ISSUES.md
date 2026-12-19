@@ -19,10 +19,14 @@ virtual phone's IMEI (set with `ngage-emu imei`).
   0x509309B4 and dispatches to 0x5093ABF0, which uses internal request 0xB2.
   It calls 0x5094A0A8, which invokes `isimsg.dll` export 954 at 0x503583CC
   to construct an 11-byte resource 0x1B message: byte 8 is a transaction
-  value, byte 9 is 0 and byte 10 is 0x41. The result layout, downstream
-  source and whether the IMEI note calls this API remain unknown. Resource
-  0x1B also has a handler in ENOS; the builder alone does not establish that
-  this message crosses the DSP mailbox.
+  value, byte 9 is 0 and byte 10 is 0x41. The TSY dispatches resource 0x1B,
+  message 1 to 0x5094A0C4, which checks byte 10 for status. Its success path
+  extracts 15 bytes starting at offset 4 of a sub-block (0x50358468) and
+  copies them into a 16-bit result descriptor at offset 0x144 (0x5093AD24).
+  The sub-block format, field meaning, downstream source and whether the IMEI
+  note calls this API remain unknown. Resource 0x1B also has a handler in
+  ENOS; the builder alone does not establish that this message crosses the
+  DSP mailbox.
 - [phone] After the IMEI note was opened, a single MDI shared-memory snapshot
   contained later cellular traffic, not an identifiable identity exchange.
   The rings are small and continually overwritten; this does not establish
