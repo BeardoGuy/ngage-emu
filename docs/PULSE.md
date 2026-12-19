@@ -32,11 +32,12 @@ frequency in kHz, two scaling ratios, and two memory-controller settings:
 | 0x2BF0 | 149500 | 0x08020000 |
 | 0x2C70 | 156000 | 0x08020000 |
 
-The values decode as a DPLL setting on the 13 MHz reference:
-`f = 6.5 MHz x M`, with `M = (value >> 7) & 0x1F` (16 gives the stock
-104 MHz), and bit 5 *clear* adding a factor 4/3 (so 0x28D0 = 17 x 6.5 x 4/3
-= 147.33 MHz). This decoding fits all nine presets but is inferred, not
-documented. The value is passed, together with the identifier `0x00149000`,
+The values fit this DPLL calculation from the 26 MHz VCXO reference:
+`f = 26 MHz x M / D`, with `M = (value >> 7) & 0x1F` and
+`D = ((value >> 5) & 3) + 1`. For example, 0x2970 has M 18 and D 4,
+giving 117 MHz; 0x28D0 has M 17 and D 3, giving 147.33 MHz. This decoding
+fits all nine presets but is inferred from the values, not documented. The
+value is passed, together with the identifier `0x00149000`,
 to an imported kernel function; the memory settings go with identifiers
 `0x00120014` / `0x00120018`. Pulse also swaps a kernel data pointer at
 `0x800004AC` for its own handler while a preset is active, and scans kernel
@@ -53,8 +54,8 @@ data `0x80400000-0x8041FFF8` for a timing structure (period 15625 µs, 8, 16).
    documented multiplier/divider fields. At a DPLL transition it accounts for
    elapsed cycles using the old rate and preserves fractional timer/frame
    phase. Timer input rates remain fixed in the current model; whether the
-   timer hardware itself changes rate under Pulse overclocking still needs a
-   controlled measurement on a real phone.
+   timer hardware itself changes rate under Pulse overclocking is not yet
+   established on a real phone.
 3. Memory wait states must come from the memory-controller registers, so a
    preset that changes them changes memory timing.
 4. Pulse's path into supervisor mode (loading `pld01.ldd`, which jumps
@@ -84,6 +85,9 @@ So Pulse's register numbers 0x00120014 and 0x00120018 are offsets in the
 peripheral window: physical 0x0C120014 / 0x0C120018, the pair the kernel
 also writes together. With interrupts held off, Pulse rewrites them and
 then rescales the ASIC timers (counter and post-scaler), so that system
-time keeps running at the right rate at the new clock. This indicates the timers are
-clocked from the changed clock, so the emulator should derive
-both the CPU and the timer rates from these two registers.
+time keeps running at the right rate at the new clock. This is ROM behaviour
+consistent with timer inputs changing or with software intentionally
+preserving wall-clock periods; it does not by itself establish the physical
+timer clock source. The emulator should first derive the CPU and timer phases
+from the clock transition and leave timer-input verification to real-hardware
+measurement.
