@@ -158,10 +158,12 @@ memory-controller row at `0x50000920` as `0x33400023, 0, 0x08000000, 0x1000`
 and the SDRAM row at `0x50000930` as
 `0x30000023, 0, 0x0A000000, 0x01000000`. The leading fields are not decoded;
 these row contents do not prove virtual aliases. The live TTB read again gave
-`0x0A074000` (29% maximum timing error). At virtual `0x80074000`, 997 of 1024
-words in a 4 KiB read were `0x55555555`. If that were the TTB alias, addresses
-`0x80075600` and `0x80076000` would hold the entries for virtual
-`0x58000000` and `0x80000000`; their four words were instead all
+`0x0A074000` (29% maximum timing error). A 4 KiB read of known kernel data at
+`0x80000000` contained none of the aligned words `0x0A074000`, `0x08000000`,
+`0x30000000` or `0x33400000`; it revealed no alternate alias. At virtual
+`0x80074000`, 997 of 1024 words in a 4 KiB read were `0x55555555`. If that were
+the TTB alias, addresses `0x80075600` and `0x80076000` would hold the entries
+for virtual `0x58000000` and `0x80000000`; their four words were instead all
 `0x55555555` and all zero, respectively, so this hypothesis is unsupported. A
 read at candidate RAM alias `0x30074000` stopped at its first access and dropped
 the phone connection; no data was returned. The connection recovered, the six
