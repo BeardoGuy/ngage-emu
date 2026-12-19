@@ -256,14 +256,13 @@
  *              An output pin reads back its own level [HYP]; inputs read
  *              gpio_in, 0 until the chip on the other end is modelled,
  *              except pin 0, the audio DSP's answer (see gpio_levels).
- *              Pin 9 is the USB cable [ROM: adspctrl.ldd samples it every
- *              millisecond (0x510E9DFC, "IrqGPIO9High"/"Low"), takes 50
- *              equal samples as its level and answers control 7 with 0
- *              while it is high (0x510E99E8); adspserver.exe then sets
- *              the System Agent state 0x101F5CE1 to 1 (0x510EAFC8), which
- *              shows the USB icon and leaves the memory card to the USB
- *              side, unmounted] [SCH: VBUS drives "WD2 USB detect" high,
- *              pulled down without a cable]. No cable is modelled: low.
+ *              Pin 9 is treated as cable state by ROM: adspctrl.ldd samples
+ *              it every millisecond (0x510E9DFC), debounces 50 equal samples,
+ *              and reports USB state through control 7 (0x510E99E8); the
+ *              server then shows the USB icon and unmounts the card.
+ *              Schematic sheet A-14 routes VBUS-derived "WD2 USB detect"
+ *              to UPP GPIO(37:0) bit 20 [SCH]; its mapping to this
+ *              register's bit 9 is unresolved. No cable is modelled: low.
  *     +14B000 (16 bit)       read: 0082 on a phone [DEV]; the kernel
  *                            (flash 0xBF3E4) compares it with 107F to
  *                            pick a hardware variant: [HYP] a chip

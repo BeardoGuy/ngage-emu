@@ -152,8 +152,17 @@ which supports the timing-channel readings.
 | CPSR in a driver's factory function | 0x8000001B | undefined-instruction mode, interrupts enabled |
 | Vectors at virtual 0 | `ldr pc, [pc, #0x28]` for the first seven, `ldr r8, [pc, #0x2C]` for FIQ | |
 | 0x58120014, 0x58120018 | 0x2A118480 both | the clock pair, at stock speed |
-| GPIO virtual 0x58120C04 / 0x58120C14 / 0x58120C18 | five identical exact samples over about 7.9 s: 0x00820008 / 0x00800B01 / 0x0775F2FC | levels, direction, and configuration; configured inputs were 0, 8, 9, 11, 23, with pin 23 high and the others low |
+| GPIO virtual 0x58120C04 / 0x58120C14 / 0x58120C18 | five identical exact samples over about 7.9 s: 0x00820008 / 0x00800B01 / 0x0775F2FC | levels, direction, and configuration; configured inputs were 0, 8, 9, 11, 23, with pin 23 high and the others low; pin 24 was an output with its level bit low |
 | On-chip RAM 0x58004758 onwards | the flash routines the bootstrap copied there, including the AMD burst set-up (AA, 55, C0 = set configuration register) | |
+
+The UPP_WD2 pinout on schematic sheet A-3 separates `GPIO(37:0)` from
+`GENIO(28:0)`: GENIO23 and GENIO24 connect to `FM RADIO SCL` and `FM RADIO
+SDA`, while UPP GPIO23 is package ball R9. Sheet A-14 routes the VBUS-derived
+`WD2 USB detect` net to GPIO(37:0) bit 20 [SCH]. The correspondence between
+this UPP vector and the sampled 0x0C120C register bits has not been traced;
+in the captured direction mask bit 20 is an output, while ROM `adspctrl.ldd`
+polls bit 9 as cable state. Do not equate these numbering schemes until the
+register-to-pad mapping is established.
 
 A read-only dump of the bootstrap region table at `0x50000830` captured the
 memory-controller row at `0x50000920` as `0x33400023, 0, 0x08000000, 0x1000`
