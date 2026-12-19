@@ -42,8 +42,10 @@ virtual phone's IMEI (set with `ngage-emu imei`).
   cycle 7,354,104,410. No resource 0x1B DSP frame was logged before the reset;
   a breakpoint at the information-server proxy entry was not reached. A
   separate fresh boot without the probe ran to 8 billion cycles without a
-  reset. The abort's cause and any relationship to the real phone's freeze
-  are unknown; this probe's raw result buffer may itself be invalid.
+  reset. In this run the descriptor at 0x85914128 was readable in the TSY
+  context, but not when the NOS driver's kernel call dereferenced it. The
+  abort's cause and any relationship to the real phone's freeze are unknown;
+  this probe's raw result buffer may itself be invalid.
 - [phone] After the IMEI note was opened, a single MDI shared-memory snapshot
   contained later cellular traffic, not an identifiable identity exchange.
   The rings are small and continually overwritten; this does not establish
