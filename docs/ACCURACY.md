@@ -139,13 +139,19 @@ identified timer trigger; the public trigger remains unknown [DEV/ROM/SDK/HYP].
 
 The direct dumps confirm that full-page register reads can cross unsafe or
 unmapped areas and may restart the phone. Narrow, known-mapped ranges are
-therefore the preferred ngpeek path for undocumented registers. During memory-
-controller mapping work, virtual `0x80074000` returned repeated `0x55555555`,
-but this is not confirmed as the active TTB alias; reading virtual
-`0x0A074000` restarted the phone before any data was returned. Neither probe
-establishes a usable memory-controller alias, so no controller register has
-yet been experimentally read. Values from failed or restarted probes are not
-recorded as hardware measurements.
+therefore the preferred ngpeek path for undocumented registers. A live dump of
+the bootstrap region table at `0x50000830` contains the memory-controller row
+`0x33400023, 0, 0x08000000, 0x1000` and SDRAM row
+`0x30000023, 0, 0x0A000000, 0x01000000`; the leading fields are not decoded and
+do not establish virtual aliases. The latest CP15 timing read returned TTB
+`0x0A074000`, with a maximum timing error of 29% of a step [DEV, tentative].
+A 4 KiB read at virtual `0x80074000` was mostly `0x55555555` (997 of 1024
+words), not a useful table view. A read at candidate RAM alias `0x30074000`
+stopped at its first access and dropped the phone connection; no data was
+returned. The phone reconnected, the six original ngpeek output files were
+restored and hash-verified, and no memory-controller register was touched.
+The usable controller alias remains unknown; do not retry `0x30074000` or
+`0x0A074000` without first decoding the active mapping.
 
 ## CPU (ARM920T)
 
@@ -182,7 +188,7 @@ recorded as hardware measurements.
 | Flash chip identification | [ROM] the bootstrap accepts 257E/2502/2500 or 267E/2602/2600 with word 03 bit 0 clear for the NEM-4 layout; the emulator answers 257E/2502/2500, 0010 [HYP] | read the chip IDs on a real NEM-4 |
 | On-chip RAM | [HYP] 64 KB at 0x0C000000; the bootstrap runs its memory-retuning code from 0x0C004748 | confirm the size on the device |
 | Flash / SDRAM / on-chip RAM wait states | 4/2, 4/1, 1/1 cycles, placeholders | from the memory-controller registers the bootstrap writes |
-| Memory controller | [ROM] registers +00 +04 +08 +10..+1C stored; their effect on wait states not modelled. The kernel also reads +40 (a reset-cause value: ekern export 0x50321CE8 keeps bits 1 and 7-9, EStart asks for it), reads and clears +44, and writes four 6-bit fields to +50. [HYP] All read 0 (no reset cause, as after a plain power-on) | first establish the controller's mapped virtual address, then safely read +00..+1C, +40, +44 and +50; current guessed TTB aliases are unverified |
+| Memory controller | [ROM] registers +00 +04 +08 +10..+1C stored; their effect on wait states not modelled. The kernel also reads +40 (a reset-cause value: ekern export 0x50321CE8 keeps bits 1 and 7-9, EStart asks for it), reads and clears +44, and writes four 6-bit fields to +50. [HYP] All read 0 (no reset cause, as after a plain power-on) | decode the active MMU mapping first: 0x30074000 faulted, 0x80074000 is mostly 0x55555555, and 0x0A074000 is not directly readable; then use narrow reads of +00..+1C, +40, +44 and +50 |
 | Interrupt controller | [ROM] 3 banks of 32 sources at 0x0C120100 (IRQ) and 0x0C1201C0 (FIQ): +08 enable (write 1s), +0C disable, +10 pending, +14 lowest pending + 1; drives the CPU's IRQ/FIQ lines. Reading +14 acknowledges a timer source; a source held by an interrupt group stays until the group's handler clears it [HYP], because ENOS's idle loop polls +14 with interrupts masked [ROM] | source numbering, acknowledge, priorities |
 | Interrupt groups | [ROM] 7 groups of 16 lines (pending, disable, enable registers at 0x0C1500xx/0x0C1501xx). Groups 0 and 1 hold FIQ source 26, groups 2 to 6 hold source 25 [HYP: from the kernel bindings ENOS makes]. Live ngpeek pending snapshot for groups 0-6: 1002, 0800, 0220, 0001, 0002, 2011, 0400 [DEV]. Group 2 bits 12, 13 and 14 (ids 0x403, 0x402, 0x401) are ENOS's software interrupts for deferred calls [ROM: ENOS enables the bit to request one, its handler disables it again] and read as always pending [HYP]. Bit 12 carries the Symbian helper driver's requests to ENOS (EStart's start-up query) | correlate pending-bit changes with individual sources and confirm group-to-INTC wiring and acknowledgement |
 | Interrupt numbering | [ROM] bank 0 sources follow the kernel's interrupt name list (ekern 0x5032366C): Timer0-5 = 0-5, DMA0-7 = 6-13, FlashCopyRdy 14, LCDBuffer 15, Ir4M 16-20, MMCDataIdle 21, MMCDataRdy 22, MMCCmdIdle 23, MMCCmdRdy 24, CTSI_IRQ 25, CTSI_FIQ 26, APIIOAbort 27, APIMissAlign 28, GPIO0Low 29 onwards. Kernel interrupt ids are 93 + source for IRQs (dispatch 0x5032287C) | none needed |

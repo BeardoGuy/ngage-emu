@@ -140,7 +140,7 @@ contents decode to sensible ARM code, which supports the readings).
 
 | What | Value | Meaning |
 | --- | --- | --- |
-| TTB (second run) | 0x0A074000 | the same as the emulator's bootstrap builds |
+| TTB (second and latest runs) | 0x0A074000 | matches the emulator's bootstrap page-table base; the latest timing-channel read had 29% maximum error, so treat it as tentative |
 | CP15 ID | 0x54029152 | TI ARM915T, revision 2: the CPU is not an ARM920T |
 | CP15 cache type | 0x05109149 | 16 KB instruction cache, 8 KB data cache, both 2-way, 16-byte lines, write-back |
 | CP15 control | 0x0000127F | MMU, alignment checks, both caches, write buffer and R (ROM protection) on; V off, so the vectors are at virtual 0 |
@@ -152,6 +152,18 @@ contents decode to sensible ARM code, which supports the readings).
 | Vectors at virtual 0 | `ldr pc, [pc, #0x28]` for the first seven, `ldr r8, [pc, #0x2C]` for FIQ | |
 | 0x58120014, 0x58120018 | 0x2A118480 both | the clock pair, at stock speed |
 | On-chip RAM 0x58004758 onwards | the flash routines the bootstrap copied there, including the AMD burst set-up (AA, 55, C0 = set configuration register) | |
+
+A read-only dump of the bootstrap region table at `0x50000830` captured the
+memory-controller row at `0x50000920` as `0x33400023, 0, 0x08000000, 0x1000`
+and the SDRAM row at `0x50000930` as
+`0x30000023, 0, 0x0A000000, 0x01000000`. The leading fields are not decoded;
+these row contents do not prove virtual aliases. The live TTB read again gave
+`0x0A074000` (29% maximum timing error). At virtual `0x80074000`, 997 of 1024
+words in a 4 KiB read were `0x55555555`. A read at candidate RAM alias
+`0x30074000` stopped at its first access and dropped the phone connection; no
+data was returned. The connection recovered, the six pre-existing ngpeek files
+were restored and hash-verified, and no controller register was accessed. The
+controller's usable virtual alias remains unknown.
 
 Later dumps with `dump` lines (memory copied with interrupts off, so the
 values are exact):
