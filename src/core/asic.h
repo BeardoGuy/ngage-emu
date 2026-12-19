@@ -18,9 +18,9 @@
 #include "simcard.h"
 #include "tone.h"
 
-/* [ROM] Physical windows, from the bootstrap's memory-map table. The
- * kernel maps the peripheral window at virtual 0x58000000 (its register
- * accessors add their offset to 0x58000000). */
+/* [ROM] Physical windows, from the bootstrap's memory-map table. The kernel
+ * uses virtual 0x59E00000 for the memory controller and 0x58000000 for the
+ * peripheral window (its accessors add offsets to that base). */
 #define NG_MEMCTL_PA   0x08000000u
 #define NG_MEMCTL_SIZE 0x00001000u
 #define NG_PERIPH_PA   0x0C000000u

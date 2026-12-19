@@ -3,7 +3,7 @@
  * Register map, as established from the NEM-4 ROM (kernel variant code
  * around 0x50313000 and the bootstrap at 0x798):
  *
- *   Memory controller, PA 0x08000000
+ *   Memory controller, PA 0x08000000 (kernel VA 0x59E00000)
  *     +00 +04 +08 +10..+1C   written once by the bootstrap      [ROM]
  *
  *   Peripheral window, PA 0x0C000000 (virtual 0x58000000)
@@ -2547,12 +2547,13 @@ static void dma_write(NgAsic *a, u32 off, u32 v)
 
 /* --- memory controller ------------------------------------------------ */
 
-/* [ROM] Besides the chip-select setup at 0x00-0x1C the kernel uses three
- * more words: it reads 0x40 (0x50324E1C; ekern export 0x50321CE8 keeps
- * bits 1 and 7-9 of it, a reset-cause style value EStart asks for), reads
- * 0x44 and clears it with 0 (0x50324E24/0x50324E2C), and writes four
- * 6-bit fields minus one to 0x50 (0x50324E38). [HYP] All read 0 after
- * reset: no reset cause flagged, as after a plain power-on. */
+/* [ROM] Bootstrap routine 0x50000B6C writes +00, +04, +08, +10, +14, and
+ * +18; later setup helpers rewrite +00/+04/+08 (values in docs/HARDWARE.md).
+ * The kernel reads +40 and masks its reset-cause bits (read wrapper
+ * 0x50324E20), reads +44 (0x50324E28) and clears it with 0 (write wrapper
+ * 0x50324E30), and writes four 6-bit fields minus one to +50 (routine
+ * 0x50324E3C). Its helpers use kernel VA 0x59E00000 (read 0x5032464C, write
+ * 0x5032465C). [DEV] Live read-only values are in docs/HARDWARE.md. */
 static int memctl_known(u32 off)
 {
     return off == 0x00 || off == 0x04 || off == 0x08 || (off >= 0x10 && off <= 0x1C) ||

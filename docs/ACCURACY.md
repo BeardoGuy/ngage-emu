@@ -143,18 +143,39 @@ therefore the preferred ngpeek path for undocumented registers. A live dump of
 the bootstrap region table at `0x50000830` contains the memory-controller row
 `0x33400023, 0, 0x08000000, 0x1000` and SDRAM row
 `0x30000023, 0, 0x0A000000, 0x01000000`; the leading fields are not decoded and
-do not establish virtual aliases. The latest CP15 timing read returned TTB
-`0x0A074000`, with a maximum timing error of 29% of a step [DEV, tentative].
+do not establish aliases by themselves. The latest CP15 timing read returned
+TTB `0x0A074000`, with a maximum timing error of 29% of a step [DEV, tentative].
 A 4 KiB read at virtual `0x80074000` was mostly `0x55555555` (997 of 1024
 words), not a useful table view. If that address were the TTB alias, samples at
 `0x80075600` and `0x80076000` would cover entries for virtual `0x58000000` and
 `0x80000000`; instead, all four words at those addresses were respectively
 `0x55555555` and zero, so that alias hypothesis is unsupported. A read at
 candidate RAM alias `0x30074000` stopped at its first access and dropped the
-phone connection; no data was returned. The phone reconnected, and the six
-original ngpeek output files were restored and hash-verified; no controller
-register was touched. The usable controller alias remains unknown; do not
-retry `0x30074000` or `0x0A074000` without first decoding the active mapping.
+phone connection; no data was returned.
+
+Static analysis of the saved, hash-matched `ekern.exe` identifies the kernel's
+memory-controller alias: the read helper at `0x5032464C` loads `0x59E00000`
+from its literal at `0x50324658` and reads `[base + offset]`; the write helper
+at `0x5032465C` uses the same base. The reset-cause path reads offset `0x40`
+[ROM]. The bootstrap table identifies the corresponding physical window as
+`0x08000000`. A read-only live dump through virtual `0x59E00000` returned
+`+00=0x70371040`, `+04=0xBAAA0589`, `+08=0x00000037`,
+`+10=0x10222132`, `+14=0x00022132`, `+18=0x00222132`,
+`+1C=0x00202112`, `+40=0x00000000`, `+44=0x00000000`, and
+`+50=0x00000000` [DEV]. Disassembly of a read-only live-ROM capture shows the
+bootstrap routine at `0x50000B6C` contains writes of `+00=0x7037F800`,
+`+04=0xB2950489`, `+08=0x37`, and `+10/+14/+18=0x20202112`. A later setup
+call chain at `0x500039C0` contains further writes: `0x500036DC` writes
+`+00=0x7037F800`, `+04=0x00050245`, `+08=0x27`; `0x50003920` writes
+`+04=0xBA800649`, `+08=0x37`; and `0x50003978` writes `+04=0xBAAA07C9`
+before read/modify/write operations [ROM]. These are ROM-coded values, not a
+live trace of the writes or decoded field meanings; the values read by ngpeek
+differ at several offsets. The first routine writes +10, +14, and +18, not +1C.
+No registers were written; reading `+50` does not establish that it is normally
+readable. All nine pre-existing ngpeek files, including the phone-side
+executable, were restored and SHA-256 verified. The TTB/RAM page-table aliases
+remain unresolved; do not retry `0x30074000` or `0x0A074000` without first
+establishing their mappings.
 
 ## CPU (ARM920T)
 
@@ -189,9 +210,9 @@ retry `0x30074000` or `0x0A074000` without first decoding the active mapping.
 | Physical map | [ROM] from the firmware files and the bootstrap's region table for the three-chip layout: flash chips at 0x00000000, 0x02000000, 0x04000000; SDRAM 16 MB at 0x0A000000; memory controller 0x08000000; peripheral window 0x0C000000 (2 MB, kernel virtual 0x58000000) | 0x06000000 (probed, no chip) and 0x0D000000 not identified yet |
 | Flash | all three chips filled from the Nokia firmware files, AMD command interface (reset, autoselect, word program, chip and 64 KB sector erase [HYP sector size]) and the Intel lock/status commands the Symbian driver uses. A sector erase takes the data sheet's typical 0.4 s [DS]; while it runs, its bank (2 MB [DS]) reads the status bits medint.pdd polls (DQ7 0, DQ6 and DQ2 toggling, DQ3 1), and erase suspend (0xB0) and resume (0x30) work. The phone's writes are kept between runs: blocks that differ from the installed firmware go to FLASH-CHANGES.BIN (`--fresh` ignores and keeps nothing; installing firmware deletes it). Burst mode not yet Erase Suspend (B0) and Erase Resume (30) are ignored when no erase is running or suspended [DS]; the Symbian driver suspends an erase that has just finished (0x50384D58) [ROM]. | measure erase and program times; the real sector map (the C: driver uses 16 KB blocks in the top 64 KB of chip 1); [HYP] the 50 µs erase-start window (DQ3 0) |
 | Flash chip identification | [ROM] the bootstrap accepts 257E/2502/2500 or 267E/2602/2600 with word 03 bit 0 clear for the NEM-4 layout; the emulator answers 257E/2502/2500, 0010 [HYP] | read the chip IDs on a real NEM-4 |
-| On-chip RAM | [HYP] 64 KB at 0x0C000000; the bootstrap runs its memory-retuning code from 0x0C004748 | confirm the size on the device |
-| Flash / SDRAM / on-chip RAM wait states | 4/2, 4/1, 1/1 cycles, placeholders | from the memory-controller registers the bootstrap writes |
-| Memory controller | [ROM] registers +00 +04 +08 +10..+1C stored; their effect on wait states not modelled. The kernel also reads +40 (a reset-cause value: ekern export 0x50321CE8 keeps bits 1 and 7-9, EStart asks for it), reads and clears +44, and writes four 6-bit fields to +50. [HYP] All read 0 (no reset cause, as after a plain power-on) | decode the active MMU mapping first: 0x30074000 faulted, 0x80074000 is mostly 0x55555555, and 0x0A074000 is not directly readable; then use narrow reads of +00..+1C, +40, +44 and +50 |
+| On-chip RAM | [DEV] one 2 KB block at 0x0C004000 repeats through 0x0C007FFF and again at 0x0C00C000-0x0C00FFFF; bootstrap code runs at 0x0C004748 [ROM] | characterize retuning code; a 2 KiB read at 0x58004700 yielded no local dump after a temporary link loss [DEV] |
+| Flash / SDRAM / on-chip RAM wait states | 4/2, 4/1, 1/1 cycles, placeholders | decode the measured controller fields and verify the resulting bus timing on hardware |
+| Memory controller | [ROM] PA 0x08000000, kernel VA 0x59E00000; initial bootstrap writes +00=0x7037F800, +04=0xB2950489, +08=0x37, +10/+14/+18=0x20202112; later setup phases rewrite +00/+04/+08 (see HARDWARE.md). The kernel reads +40 and masks reset-cause bits 1 and 7-9, reads +44 and clears it with 0, and writes four 6-bit fields minus one to +50. [DEV] read-only live values: +00=0x70371040, +04=0xBAAA0589, +08=0x00000037, +10=0x10222132, +14=0x00022132, +18=0x00222132, +1C=0x00202112, +40=0, +44=0, +50=0; the +50 read does not establish that it is normally readable | decode +00..+1C fields and wait-state effects; establish +44 clear/read semantics and +50 read behavior |
 | Interrupt controller | [ROM] 3 banks of 32 sources at 0x0C120100 (IRQ) and 0x0C1201C0 (FIQ): +08 enable (write 1s), +0C disable, +10 pending, +14 lowest pending + 1; drives the CPU's IRQ/FIQ lines. Reading +14 acknowledges a timer source; a source held by an interrupt group stays until the group's handler clears it [HYP], because ENOS's idle loop polls +14 with interrupts masked [ROM] | source numbering, acknowledge, priorities |
 | Interrupt groups | [ROM] 7 groups of 16 lines (pending, disable, enable registers at 0x0C1500xx/0x0C1501xx). Groups 0 and 1 hold FIQ source 26, groups 2 to 6 hold source 25 [HYP: from the kernel bindings ENOS makes]. Live ngpeek pending snapshot for groups 0-6: 1002, 0800, 0220, 0001, 0002, 2011, 0400 [DEV]. Group 2 bits 12, 13 and 14 (ids 0x403, 0x402, 0x401) are ENOS's software interrupts for deferred calls [ROM: ENOS enables the bit to request one, its handler disables it again] and read as always pending [HYP]. Bit 12 carries the Symbian helper driver's requests to ENOS (EStart's start-up query) | correlate pending-bit changes with individual sources and confirm group-to-INTC wiring and acknowledgement |
 | Interrupt numbering | [ROM] bank 0 sources follow the kernel's interrupt name list (ekern 0x5032366C): Timer0-5 = 0-5, DMA0-7 = 6-13, FlashCopyRdy 14, LCDBuffer 15, Ir4M 16-20, MMCDataIdle 21, MMCDataRdy 22, MMCCmdIdle 23, MMCCmdRdy 24, CTSI_IRQ 25, CTSI_FIQ 26, APIIOAbort 27, APIMissAlign 28, GPIO0Low 29 onwards. Kernel interrupt ids are 93 + source for IRQs (dispatch 0x5032287C) | none needed |

@@ -45,7 +45,7 @@ board (V4.03 flash 0x830, chosen by the flash ID, see below):
 | 0x02000000 | 8 MB | flash chip: ROM image 7-11 MB in its first 4 MB; 0x02400000 is a separate region (the C: drive's flash file system, not in the firmware files) |
 | 0x04000000 | 8 MB | flash chip: rest of the ROM image to 0x046B5000, language pack 0x04730000-0x047FFFFF |
 | 0x06000000 | | probed by the bootstrap, no chip fitted |
-| 0x08000000 | 4 KB | memory controller |
+| 0x08000000 | 4 KB | memory controller, kernel virtual alias 0x59E00000 [ROM] |
 | 0x0A000000 | 16 MB | SDRAM |
 | 0x0C000000 | 2 MB | peripheral window, kernel virtual 0x58000000 |
 | 0x0C000000 | 16 KB | on-chip ROM the kernel calls into (+0CF4-+0F38); data reads give all ones, contents unknown |
@@ -157,18 +157,42 @@ A read-only dump of the bootstrap region table at `0x50000830` captured the
 memory-controller row at `0x50000920` as `0x33400023, 0, 0x08000000, 0x1000`
 and the SDRAM row at `0x50000930` as
 `0x30000023, 0, 0x0A000000, 0x01000000`. The leading fields are not decoded;
-these row contents do not prove virtual aliases. The live TTB read again gave
+they do not prove aliases by themselves. The live TTB read again gave
 `0x0A074000` (29% maximum timing error). A 4 KiB read of known kernel data at
 `0x80000000` contained none of the aligned words `0x0A074000`, `0x08000000`,
-`0x30000000` or `0x33400000`; it revealed no alternate alias. At virtual
+`0x30000000` or `0x33400000`; it revealed no alternate TTB alias. At virtual
 `0x80074000`, 997 of 1024 words in a 4 KiB read were `0x55555555`. If that were
 the TTB alias, addresses `0x80075600` and `0x80076000` would hold the entries
 for virtual `0x58000000` and `0x80000000`; their four words were instead all
 `0x55555555` and all zero, respectively, so this hypothesis is unsupported. A
 read at candidate RAM alias `0x30074000` stopped at its first access and dropped
-the phone connection; no data was returned. The connection recovered, the six
-pre-existing ngpeek files were restored and hash-verified, and no controller
-register was accessed. The controller's usable virtual alias remains unknown.
+the phone connection; no data was returned.
+
+Static analysis of the hash-matched live `ekern.exe` shows the kernel's generic
+read helper at `0x5032464C` loading virtual base `0x59E00000` from `0x50324658`
+and reading `[base + offset]`; the write helper at `0x5032465C` uses the same
+base. The reset-cause path reads offset `0x40` [ROM]. A read-only `ngpeek`
+capture through virtual `0x59E00000` returned `+00=0x70371040`,
+`+04=0xBAAA0589`, `+08=0x00000037`, `+10=0x10222132`,
+`+14=0x00022132`, `+18=0x00222132`, `+1C=0x00202112`, and zero at
+`+40`, `+44`, and `+50` [DEV].
+
+Static disassembly of a read-only capture of the live bootstrap ROM adds
+write-side evidence. Routine `0x50000B6C` writes `+00=0x7037F800`,
+`+04=0xB2950489`, `+08=0x37`, and `+10/+14/+18=0x20202112`. The setup path
+at `0x500039C0` calls helpers that later write `+00=0x7037F800`,
+`+04=0x00050245`, `+08=0x27` (`0x500036DC`), then `+04=0xBA800649`,
+`+08=0x37` (`0x50003920`), and `+04=0xBAAA07C9` (`0x50003978`) before
+additional read/modify/write operations. This is code and control flow, not a
+live trace of writes; the written constants do not decode the fields or explain
+the different live readback values. The first routine writes +10, +14, and +18,
+not +1C.
+
+No controller registers were written; the `+50` read does not establish that it
+is normally readable. All nine pre-existing ngpeek files, including the
+phone-side executable, were restored and SHA-256 verified. The controller
+alias is established, but the TTB/RAM page-table alias is still unknown; do not
+retry `0x30074000` or `0x0A074000` without establishing their mappings.
 
 Later dumps with `dump` lines (memory copied with interrupts off, so the
 values are exact):
@@ -183,6 +207,12 @@ values are exact):
 | 0x58150112, 0x58150114, 0x58150116 | falling 0x9F..0, 0x9F, rising ~202 per second | a frame counter on a 32 kHz clock (160 ticks a frame) |
 | 0x5814B000 | 0x0082 | chip revision (the kernel compares it with 0x107F) |
 | 0x58148000, 0x58149000, 0x5814A000 | 0x2492, 0x2213, 0x2C02 | the three DPLL controls; 0x2213 = locked, x4 = 104 MHz |
+
+A read-only attempt to dump `0x58004700` for `0x800` bytes returned no local
+capture: after `ngpeek` exited, the link was lost before its output could be
+fetched. The phone was reachable again on the next status check, and all nine
+pre-existing ngpeek files were restored and SHA-256 verified. The cause of the
+interruption is unknown; the range was not retried [DEV].
 
 ROM tracing of synchronous `User::After` (SWI `0xC000005E`) leads through
 `0x5034217C` and `0x50343BC0` to the `0x80006C24` queue via `0x50342FB8`.
