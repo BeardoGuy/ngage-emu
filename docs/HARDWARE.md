@@ -184,9 +184,21 @@ at `0x500039C0` calls helpers that later write `+00=0x7037F800`,
 `+04=0x00050245`, `+08=0x27` (`0x500036DC`), then `+04=0xBA800649`,
 `+08=0x37` (`0x50003920`), and `+04=0xBAAA07C9` (`0x50003978`) before
 additional read/modify/write operations. This is code and control flow, not a
-live trace of writes; the written constants do not decode the fields or explain
-the different live readback values. The first routine writes +10, +14, and +18,
-not +1C.
+live trace of writes; the written constants do not by themselves decode field
+meanings or explain the different live readback values.
+
+ROM routine `0x50005D74` then writes per-chip-select configuration words to
+`0x08000010 + 4*n` for `n=2,1,0`, using a 16-entry lookup indexed by the
+bootstrap's flash-ID classifier. Mapped selectors: 0, 4, 5, and 6 ->
+`0x10202132`; 8 -> `0x30203122`; 9 -> `0x20202112`; 11 -> `0x20202132`;
+14 and 15 -> `0x10202122`. Helper `0x5000551C` computes both
+flash base `n * 0x02000000` and controller address `0x08000010 + 4*n`,
+confirming that `+10`, `+14`, and `+18` correspond to the three fitted flash
+selects. `+1C` is the fourth slot, corresponding to `0x06000000`, which the
+region table identifies as unpopulated. Flash-mode helpers temporarily alter
+bits 16-17 and 20-21 of a selected word while executing copied code from
+on-chip RAM; the field meanings and resulting wait-state cycles remain
+undecoded [ROM].
 
 No controller registers were written; the `+50` read does not establish that it
 is normally readable. All nine pre-existing ngpeek files, including the

@@ -2548,12 +2548,13 @@ static void dma_write(NgAsic *a, u32 off, u32 v)
 /* --- memory controller ------------------------------------------------ */
 
 /* [ROM] Bootstrap routine 0x50000B6C writes +00, +04, +08, +10, +14, and
- * +18; later setup helpers rewrite +00/+04/+08 (values in docs/HARDWARE.md).
- * The kernel reads +40 and masks its reset-cause bits (read wrapper
- * 0x50324E20), reads +44 (0x50324E28) and clears it with 0 (write wrapper
- * 0x50324E30), and writes four 6-bit fields minus one to +50 (routine
- * 0x50324E3C). Its helpers use kernel VA 0x59E00000 (read 0x5032464C, write
- * 0x5032465C). [DEV] Live read-only values are in docs/HARDWARE.md. */
+ * +18; later helpers rewrite +00/+04/+08 and fill +10/+14/+18 from flash-ID
+ * profiles. Those words are per-chip-select settings; +1C is the empty 0x06000000
+ * slot. Field details are in docs/HARDWARE.md. The kernel reads +40 and masks
+ * reset-cause bits (wrapper 0x50324E20), reads +44 (0x50324E28) and clears it
+ * with 0 (wrapper 0x50324E30), and writes four 6-bit fields minus one to +50
+ * (routine 0x50324E3C). Helpers use kernel VA 0x59E00000 (read 0x5032464C,
+ * write 0x5032465C). [DEV] Live read-only values are in docs/HARDWARE.md. */
 static int memctl_known(u32 off)
 {
     return off == 0x00 || off == 0x04 || off == 0x08 || (off >= 0x10 && off <= 0x1C) ||

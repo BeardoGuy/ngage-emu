@@ -168,12 +168,17 @@ bootstrap routine at `0x50000B6C` contains writes of `+00=0x7037F800`,
 call chain at `0x500039C0` contains further writes: `0x500036DC` writes
 `+00=0x7037F800`, `+04=0x00050245`, `+08=0x27`; `0x50003920` writes
 `+04=0xBA800649`, `+08=0x37`; and `0x50003978` writes `+04=0xBAAA07C9`
-before read/modify/write operations [ROM]. These are ROM-coded values, not a
-live trace of the writes or decoded field meanings; the values read by ngpeek
-differ at several offsets. The first routine writes +10, +14, and +18, not +1C.
-No registers were written; reading `+50` does not establish that it is normally
-readable. All nine pre-existing ngpeek files, including the phone-side
-executable, were restored and SHA-256 verified. The TTB/RAM page-table aliases
+before read/modify/write operations [ROM]. Routine `0x50005D74` fills
+`+10/+14/+18` from a flash-ID-indexed profile table, and helper `0x5000551C`
+computes their address as `0x08000010 + 4*n` alongside flash base
+`n*0x02000000`. These are the three fitted chip-select windows; `+1C` is the
+slot for unpopulated `0x06000000`. The profile constants and flash-mode bit
+changes are documented in HARDWARE.md; their timing-field meanings remain
+unknown. These are ROM-coded values, not a live trace of the writes; live
+readbacks differ at several offsets. No registers were written; reading `+50`
+does not establish that it is normally readable. All nine pre-existing ngpeek
+files, including the phone-side executable, were restored and SHA-256 verified.
+The TTB/RAM page-table aliases
 remain unresolved; do not retry `0x30074000` or `0x0A074000` without first
 establishing their mappings.
 
@@ -212,7 +217,7 @@ establishing their mappings.
 | Flash chip identification | [ROM] the bootstrap accepts 257E/2502/2500 or 267E/2602/2600 with word 03 bit 0 clear for the NEM-4 layout; the emulator answers 257E/2502/2500, 0010 [HYP] | read the chip IDs on a real NEM-4 |
 | On-chip RAM | [DEV] one 2 KB block at 0x0C004000 repeats through 0x0C007FFF and again at 0x0C00C000-0x0C00FFFF; bootstrap code runs at 0x0C004748 [ROM] | characterize retuning code; a 2 KiB read at 0x58004700 yielded no local dump after a temporary link loss [DEV] |
 | Flash / SDRAM / on-chip RAM wait states | 4/2, 4/1, 1/1 cycles, placeholders | decode the measured controller fields and verify the resulting bus timing on hardware |
-| Memory controller | [ROM] PA 0x08000000, kernel VA 0x59E00000; initial bootstrap writes +00=0x7037F800, +04=0xB2950489, +08=0x37, +10/+14/+18=0x20202112; later setup phases rewrite +00/+04/+08 (see HARDWARE.md). The kernel reads +40 and masks reset-cause bits 1 and 7-9, reads +44 and clears it with 0, and writes four 6-bit fields minus one to +50. [DEV] read-only live values: +00=0x70371040, +04=0xBAAA0589, +08=0x00000037, +10=0x10222132, +14=0x00022132, +18=0x00222132, +1C=0x00202112, +40=0, +44=0, +50=0; the +50 read does not establish that it is normally readable | decode +00..+1C fields and wait-state effects; establish +44 clear/read semantics and +50 read behavior |
+| Memory controller | [ROM] PA 0x08000000, kernel VA 0x59E00000; initial bootstrap values and later flash-ID profiles are in HARDWARE.md. ROM maps +10/+14/+18 to the three fitted flash selects and +1C to the unpopulated 0x06000000 slot; field effects remain undecoded. The kernel reads +40 and masks reset-cause bits 1 and 7-9, reads +44 and clears it with 0, and writes four 6-bit fields minus one to +50. [DEV] read-only live values: +00=0x70371040, +04=0xBAAA0589, +08=0x00000037, +10=0x10222132, +14=0x00022132, +18=0x00222132, +1C=0x00202112, +40=0, +44=0, +50=0; the +50 read does not establish that it is normally readable | decode +00..+1C fields and wait-state effects; establish +44 clear/read semantics and +50 read behavior |
 | Interrupt controller | [ROM] 3 banks of 32 sources at 0x0C120100 (IRQ) and 0x0C1201C0 (FIQ): +08 enable (write 1s), +0C disable, +10 pending, +14 lowest pending + 1; drives the CPU's IRQ/FIQ lines. Reading +14 acknowledges a timer source; a source held by an interrupt group stays until the group's handler clears it [HYP], because ENOS's idle loop polls +14 with interrupts masked [ROM] | source numbering, acknowledge, priorities |
 | Interrupt groups | [ROM] 7 groups of 16 lines (pending, disable, enable registers at 0x0C1500xx/0x0C1501xx). Groups 0 and 1 hold FIQ source 26, groups 2 to 6 hold source 25 [HYP: from the kernel bindings ENOS makes]. Live ngpeek pending snapshot for groups 0-6: 1002, 0800, 0220, 0001, 0002, 2011, 0400 [DEV]. Group 2 bits 12, 13 and 14 (ids 0x403, 0x402, 0x401) are ENOS's software interrupts for deferred calls [ROM: ENOS enables the bit to request one, its handler disables it again] and read as always pending [HYP]. Bit 12 carries the Symbian helper driver's requests to ENOS (EStart's start-up query) | correlate pending-bit changes with individual sources and confirm group-to-INTC wiring and acknowledgement |
 | Interrupt numbering | [ROM] bank 0 sources follow the kernel's interrupt name list (ekern 0x5032366C): Timer0-5 = 0-5, DMA0-7 = 6-13, FlashCopyRdy 14, LCDBuffer 15, Ir4M 16-20, MMCDataIdle 21, MMCDataRdy 22, MMCCmdIdle 23, MMCCmdRdy 24, CTSI_IRQ 25, CTSI_FIQ 26, APIIOAbort 27, APIMissAlign 28, GPIO0Low 29 onwards. Kernel interrupt ids are 93 + source for IRQs (dispatch 0x5032287C) | none needed |
