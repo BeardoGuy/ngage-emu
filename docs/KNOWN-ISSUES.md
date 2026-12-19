@@ -32,9 +32,10 @@ virtual phone's IMEI (set with `ngage-emu imei`).
   The rings are small and continually overwritten; this does not establish
   whether the identity request uses them. An earlier ETel probe panicked
   because it had no trap handler (`E32USER-CBase 69`). A corrected probe in
-  offline mode connected to ETel and opened the enumerated phone; after it
-  issued IPC 1000 the phone froze before a result was logged. The cause is
-  unknown. Do not repeat this probe without first understanding the failure.
+  offline mode connected to ETel and opened the enumerated phone; the phone
+  froze before the next operation, an IPC 1000 request, logged a result. The
+  exact point and cause are unknown. Do not repeat this probe without first
+  understanding the failure.
 
 ## Ring tone volume is a guess
 
