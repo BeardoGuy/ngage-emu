@@ -12,12 +12,6 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - name: Verify shared profile
-        shell: pwsh
-        run: |
-          $actual = (Get-FileHash profiles/windows-clang-x64.profdata -Algorithm SHA256).Hash
-          $expected = 'EB64CDC66CA39C7705BD795E4BA0062097F4145C3C69FBCECB88F4EFC24C37B2'
-          if ($actual -ne $expected) { throw "Shared profile SHA-256 mismatch: $actual" }
       - name: Install pinned LLVM
         shell: pwsh
         run: |

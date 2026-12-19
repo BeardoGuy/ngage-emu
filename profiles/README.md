@@ -1,34 +1,45 @@
 # Shared PGO profile
 
-`windows-clang-x64.profdata` is an initial, best-effort profile for the
-Windows x64 clang-cl release build. It was generated with clang-cl 22.1.3
-from an existing instrumented emulator run on 18 December 2026. The exact
-source revision and workload were not recorded; the closest preceding commit
-was `32f849c311d33c7afc188c0ef4a6379824f2472a`. The current build reports
-outdated-profile warnings for some functions, whose counts are ignored. It is
-not evidence that the profile improves every game or the current revision.
-Do not include firmware, game files, save data, or raw profiles in this repository.
+`windows-clang-x64.profdata` is a profile for the Windows x64 clang-cl
+release build, generated with clang-cl 22.1.3 from one instrumented run on
+19 December 2026. The exact source revision and workload were not recorded.
+The profile has not been benchmarked across representative games; it may not
+improve every workload. Do not include firmware, game files, save data, or raw
+profiles in this repository.
 
-To refresh it, build the current revision with the training preset and run
-several representative games and scenarios, then quit normally after each
-run. From PowerShell, use the `llvm-profdata` that comes with the training
-compiler (put its directory on PATH):
+To refresh the Windows x64 shared profile, start with an empty
+`out/build/x64-release-pgo/pgo` directory, build the training preset, and run
+several representative games and scenarios. Quit normally after each run, then:
 
-```powershell
-$raw = Get-ChildItem out\build\x64-release-pgo\pgo\*.profraw | ForEach-Object { $_.FullName }
-if (-not $raw) { throw 'No training profiles found' }
-llvm-profdata merge -o profiles\windows-clang-x64.profdata $raw
-Get-FileHash profiles\windows-clang-x64.profdata -Algorithm SHA256
+```
+cmake --build --preset x64-release-pgo-update-shared
 ```
 
-Start with an empty `pgo` directory when collecting a new profile. Runs are
+In Visual Studio, select the training configuration, choose **Update shared
+profile** from the build-preset dropdown, and select **Build All**. Select
+**Build training executable** again before subsequent training builds.
+
+This explicit target replaces `windows-clang-x64.profdata`; it requires a
+Windows x64 training build with clang-cl 22.1.3, the version pinned in CI. It
+finds `llvm-profdata` using the training compiler and reports errors if there
+are no profiles or the merge fails. Review the profile for sensitive information
+before committing it. Record the source commit, compiler and version, target,
+workload mix, and collection date here. CI uses the profile from the checked-out
+commit, so no checksum needs updating.
+
+For other Clang platforms, the portable target below writes an indexed profile
+into the training build directory without changing the shared Windows profile:
+
+```
+cmake --build <training-build-directory> --target pgo-export
+```
+
+The result is `<training-build-directory>/pgo/ngage-emu.profdata`. Profiles are
+not guaranteed to be interchangeable between compilers or targets. Runs are
 weighted by their counts, so avoid allowing one long run to dominate;
-`llvm-profdata merge --weighted-input` can adjust weights. Inspect the resulting
-profile for sensitive information before sharing it. Record the source commit,
-compiler and version, target, workload mix, and collection date here. Compare
+`llvm-profdata merge --weighted-input` can adjust weights if needed. Compare
 the profile-guided and plain release builds on representative workloads not
 used for training, and record results before claiming a performance improvement.
-Update the SHA-256 in the CI workflow with the profile.
 
 Raw profiles have no LLVM version compatibility guarantee. The indexed
 `.profdata` format is more portable, but compiler versions, target and source

@@ -142,7 +142,7 @@ target_compile_options(ngage-emu PRIVATE ${NGEMU_WARN})
 set(NGEMU_PGO "" CACHE STRING "Profile-guided optimisation: generate, use, or empty for none")
 set(NGEMU_PGO_PROFILE "" CACHE FILEPATH "Pre-merged Clang profile for NGEMU_PGO=use (empty for local training)")
 set(NGEMU_PGO_DIR "${CMAKE_BINARY_DIR}/pgo")
-if(NGEMU_PGO_PROFILE AND (NOT NGEMU_PGO STREQUAL "use" OR NOT CMAKE_C_COMPILER_ID STREQUAL "Clang"))
+if(NGEMU_PGO_PROFILE AND (NOT NGEMU_PGO STREQUAL "use" OR NOT CMAKE_C_COMPILER_ID MATCHES "^(AppleClang|Clang)$"))
   message(FATAL_ERROR "NGEMU_PGO_PROFILE requires NGEMU_PGO=use and Clang or clang-cl")
 endif()
 if(NGEMU_PGO)
@@ -160,13 +160,26 @@ if(NGEMU_PGO)
     endif()
     target_compile_options(ngcore PRIVATE ${NGEMU_PGO_FLAGS})
     target_compile_options(ngage-emu PRIVATE ${NGEMU_PGO_FLAGS})
-  elseif(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+  elseif(CMAKE_C_COMPILER_ID MATCHES "^(AppleClang|Clang)$")
     # clang and clang-cl: each run writes a .profraw file into pgo/; the
     # use step merges them with llvm-profdata when it is configured.
     get_filename_component(NGEMU_CLANG_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
     file(MAKE_DIRECTORY "${NGEMU_PGO_DIR}")
+    set(NGEMU_PGO_MERGE_ARGS "-DPGO_DIR=${NGEMU_PGO_DIR}"
+        "-DPGO_COMPILER=${CMAKE_C_COMPILER}"
+        "-DPGO_COMPILER_VERSION=${CMAKE_C_COMPILER_VERSION}"
+        -P "${CMAKE_SOURCE_DIR}/cmake/merge-clang-pgo.cmake")
     if(NGEMU_PGO STREQUAL "generate")
       set(NGEMU_PGO_FLAGS "-fprofile-instr-generate=${NGEMU_PGO_DIR}/ngage-emu-%p.profraw")
+      add_custom_target(pgo-export
+        COMMAND "${CMAKE_COMMAND}" "-DPGO_OUTPUT=${NGEMU_PGO_DIR}/ngage-emu.profdata" ${NGEMU_PGO_MERGE_ARGS}
+        VERBATIM)
+      if(WIN32 AND MSVC AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        add_custom_target(pgo-update-shared
+          COMMAND "${CMAKE_COMMAND}" "-DPGO_OUTPUT=${CMAKE_SOURCE_DIR}/profiles/windows-clang-x64.profdata"
+                  "-DPGO_REQUIRED_COMPILER_VERSION=22.1.3" ${NGEMU_PGO_MERGE_ARGS}
+          VERBATIM)
+      endif()
       if(MSVC)
         # clang-cl links through lld-link, which does not add the
         # profiling runtime by itself.
@@ -188,24 +201,11 @@ if(NGEMU_PGO)
         endif()
         message(STATUS "Using Clang profile: ${NGEMU_CLANG_PROFILE}")
       else()
-        # Use the compiler's own llvm-profdata to merge local training runs.
-        get_filename_component(NGEMU_CLANG_REAL "${CMAKE_C_COMPILER}" REALPATH)
-        get_filename_component(NGEMU_CLANG_REAL "${NGEMU_CLANG_REAL}" DIRECTORY)
-        string(REGEX MATCH "^[0-9]+" NGEMU_CLANG_MAJOR "${CMAKE_C_COMPILER_VERSION}")
-        find_program(NGEMU_LLVM_PROFDATA NAMES llvm-profdata llvm-profdata-${NGEMU_CLANG_MAJOR}
-                     HINTS "${NGEMU_CLANG_REAL}" "${NGEMU_CLANG_BIN}")
-        file(GLOB NGEMU_PROFRAW "${NGEMU_PGO_DIR}/*.profraw")
-        if(NOT NGEMU_LLVM_PROFDATA)
-          message(FATAL_ERROR "NGEMU_PGO=use: llvm-profdata not found next to ${CMAKE_C_COMPILER}")
-        endif()
-        if(NOT NGEMU_PROFRAW)
-          message(FATAL_ERROR "NGEMU_PGO=use: no profile in ${NGEMU_PGO_DIR}: build with NGEMU_PGO=generate and run the emulator first")
-        endif()
         set(NGEMU_CLANG_PROFILE "${NGEMU_PGO_DIR}/ngage-emu.profdata")
-        execute_process(COMMAND "${NGEMU_LLVM_PROFDATA}" merge -o "${NGEMU_CLANG_PROFILE}" ${NGEMU_PROFRAW}
+        execute_process(COMMAND "${CMAKE_COMMAND}" "-DPGO_OUTPUT=${NGEMU_CLANG_PROFILE}" ${NGEMU_PGO_MERGE_ARGS}
                         RESULT_VARIABLE NGEMU_MERGE_RESULT)
-        if(NOT NGEMU_MERGE_RESULT EQUAL 0)
-          message(FATAL_ERROR "NGEMU_PGO=use: llvm-profdata could not merge the profile")
+        if(NOT NGEMU_MERGE_RESULT STREQUAL "0")
+          message(FATAL_ERROR "NGEMU_PGO=use: profile merge failed")
         endif()
       endif()
       set(NGEMU_PGO_FLAGS "-fprofile-instr-use=${NGEMU_CLANG_PROFILE}" -Wno-profile-instr-unprofiled)

@@ -10,9 +10,9 @@ being mapped from the ROM. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Build
 
-Needs CMake 3.16+, a C99 compiler and git. SDL3 and libaaruformat (for
-memory card images, see Use; LGPL 2.1) are fetched and linked statically
-by CMake; `-DNGEMU_AARUFORMAT=OFF` builds without libaaruformat.
+Needs CMake 3.16+, a C99 compiler and git. The CMake presets require 3.21+.
+SDL3 and libaaruformat (for memory card images, see Use; LGPL 2.1) are fetched
+and linked statically by CMake; `-DNGEMU_AARUFORMAT=OFF` builds without libaaruformat.
 
 ```
 cmake -S . -B build -G Ninja
@@ -64,21 +64,30 @@ cmake -DNGEMU_PGO=use build
 cmake --build build
 ```
 
-On Windows, CMakePresets.json has both steps as presets (clang-cl, one
-build folder, `out/build/x64-release-pgo`), also for Visual Studio's
-configuration list:
+On Windows, the Visual Studio configuration list has two PGO options: train
+the shared profile, or build optimised with the shared profile. To update the
+shared profile from a developer prompt:
 
 ```
 cmake --preset x64-release-pgo-generate
-cmake --build out/build/x64-release-pgo
+cmake --build --preset x64-release-pgo-train
 out\build\x64-release-pgo\ngage-emu.exe run game.zip
-cmake --preset x64-release-pgo-use
-cmake --build out/build/x64-release-pgo
+cmake --build --preset x64-release-pgo-update-shared
 ```
 
+In Visual Studio, select the training configuration and the **Build training
+executable** build preset. After the runs, select **Update shared profile** in
+the build-preset dropdown and choose **Build All**. Switch back to **Build
+training executable** for further training builds.
+
+The update step replaces the shared profile; train representative workloads and
+review the profile before sharing it, as described in [profiles/README.md](profiles/README.md).
 With clang or clang-cl, each run of the training build leaves a profile
 in `build/pgo/`, and configuring with `use` merges them (delete the folder
-to start a new profile). To use an already merged Clang profile instead,
+to start a new profile). While still configured for training, run
+`cmake --build build --target pgo-export` to merge the runs into
+`build/pgo/ngage-emu.profdata` for sharing. See [profiles/README.md](profiles/README.md)
+for updating the shared Windows profile. To use an already merged Clang profile,
 configure with `-DNGEMU_PGO=use -DNGEMU_PGO_PROFILE=<path-to-profdata>`;
 relative paths are resolved from the source directory. Use a compiler and
 target compatible with the profile. With MSVC's `cl`, run these from a
