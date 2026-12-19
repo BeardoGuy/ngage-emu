@@ -134,9 +134,10 @@ follows it (register details in `src/core/asic.c`):
 
 ## Measured on a device
 
-Read with `device/ngpeek` on a NEM-4 in supervisor mode (the values come
-back through a timing channel, so single nibbles can be off; the on-chip RAM
-contents decode to sensible ARM code, which supports the readings).
+Read with `device/ngpeek` on a NEM-4 in supervisor mode. Most values below
+came through a timing channel, so single nibbles can be off; exact dumps are
+identified in the table. The on-chip RAM contents decode to sensible ARM code,
+which supports the timing-channel readings.
 
 | What | Value | Meaning |
 | --- | --- | --- |
@@ -151,6 +152,7 @@ contents decode to sensible ARM code, which supports the readings).
 | CPSR in a driver's factory function | 0x8000001B | undefined-instruction mode, interrupts enabled |
 | Vectors at virtual 0 | `ldr pc, [pc, #0x28]` for the first seven, `ldr r8, [pc, #0x2C]` for FIQ | |
 | 0x58120014, 0x58120018 | 0x2A118480 both | the clock pair, at stock speed |
+| GPIO virtual 0x58120C04 / 0x58120C14 / 0x58120C18 | exact: 0x00820008 / 0x00800B01 / 0x0775F2FC | level, direction, and configuration snapshot; configured inputs were 0, 8, 9, 11, 23, with pin 23 high and the others low |
 | On-chip RAM 0x58004758 onwards | the flash routines the bootstrap copied there, including the AMD burst set-up (AA, 55, C0 = set configuration register) | |
 
 A read-only dump of the bootstrap region table at `0x50000830` captured the
