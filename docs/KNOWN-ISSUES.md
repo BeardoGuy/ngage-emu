@@ -36,6 +36,11 @@ virtual phone's IMEI (set with `ngage-emu imei`).
   downstream identity source remain unknown. Resource 0x1B also has a
   handler in ENOS; the builder alone does not establish that this message
   crosses the DSP mailbox.
+- [emulator] In a separate `--fresh` boot with an empty card, entering
+  `*#06#` through the guest UI reproduced the question-mark note. The
+  resource 0x1B response delivered to the TSY contained 15 ASCII question
+  marks in the identity field, and `GetGsmPhoneId` returned success. This
+  observation does not establish the response's identity source.
 - [emulator] An isolated `--fresh` boot with a temporary IPC 1000 probe reached
   0x5094A0A8 and built the request, but then took a data abort at 0x503416DC
   while ENOS's NOS driver was on the stack, followed by reset reason 26 at
