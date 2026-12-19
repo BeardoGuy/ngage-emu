@@ -66,8 +66,14 @@ static int exists(const char *path)
 
 int main(void)
 {
+    static const u8 nested_firmware[] = {
+        0xA2, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x01, 0xC3, 0x05, 0x54, 0x45, 0x53,
+        0x54, 0x00, 0x25, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x04, 0xFB, 0x4C, 0x4F, 0x41, 0x44, 0x14,
+        0x02, 0x00, 0x00, 0x10, 0xEB, 0x00, 0x00, 0x06, 0xFC, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06
+    };
     char root[1024], pref[1100], input[1100], rom_path[1200], installed_rom[1200];
-    char flash[1200], changes[1200], adsp[1200], imei[1200], missing[1200];
+    char nested[1200], nested_path[1300], flash[1200], changes[1200], adsp[1200], imei[1200], missing[1200];
     char *headless[] = {"--headless", "--fresh", "--cycles", "1"};
     char *graphical[] = {missing};
     char *writable[] = {"--headless", "--mmc-writable"};
@@ -110,6 +116,10 @@ int main(void)
     CHECK("empty folder was selected", dialogs == 2);
     CHECK("empty folder leaves no firmware", !has_installed_firmware());
 
+    SDL_snprintf(nested, sizeof nested, "%s/subfolder", input);
+    SDL_snprintf(nested_path, sizeof nested_path, "%s/other.3c1", nested);
+    CHECK("create nested directory", SDL_CreateDirectory(nested));
+    CHECK("create unrelated nested firmware", SDL_SaveFile(nested_path, nested_firmware, sizeof nested_firmware));
     ng_wr32le(rom, 0xEA000000u);
     ng_wr32le(rom + 0x8c, NG_ROM_BASE_EKA1);
     ng_wr32le(rom + 0x90, sizeof rom);
@@ -153,9 +163,12 @@ int main(void)
 
     SDL_RemovePath(rom_path);
     SDL_RemovePath(installed_rom);
+    SDL_RemovePath(flash);
     SDL_RemovePath(changes);
     SDL_RemovePath(adsp);
     SDL_RemovePath(imei);
+    SDL_RemovePath(nested_path);
+    SDL_RemovePath(nested);
     SDL_RemovePath(input);
     SDL_RemovePath(pref);
     SDL_RemovePath(root);

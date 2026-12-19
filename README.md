@@ -226,7 +226,8 @@ writes the contents of the phone's three flash chips to the user data
 directory (on Windows `%APPDATA%\ngage-emu\FLASH.BIN`). A `SYM.ROM` dump
 is still accepted, but it fills only the first chip, so the boot stops
 early with it. If no firmware is installed, a graphical `run` opens a
-folder selector and installs the selected package before booting. A
+folder selector and installs the selected package before booting. Select the
+folder containing the files themselves; subfolders are not searched. A
 headless run instead reports how to install firmware from the command line.
 
 What the phone writes to its flash, its C: drive and its settings, is

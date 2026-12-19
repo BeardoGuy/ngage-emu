@@ -574,7 +574,7 @@ static int cmd_install(int argc, char **argv, int require_main)
     if (argc == 1 && SDL_GetPathInfo(argv[0], &pi) && pi.type == SDL_PATHTYPE_DIRECTORY) {
         /* A folder: take the firmware files and the audio DSP image in it. */
         int count = 0;
-        names = SDL_GlobDirectory(argv[0], NULL, 0, &count);
+        names = SDL_GlobDirectory(argv[0], "*", 0, &count);
         if (!names) {
             fprintf(stderr, "cannot read firmware folder %s: %s\n", argv[0], SDL_GetError());
             goto done;
