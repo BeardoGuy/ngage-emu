@@ -40,16 +40,23 @@
 
 #define FLASH_PART_SIZE 0x00800000u
 
-/* [DS] The sectors a sector erase (0x30) clears: the Am29BDS643G has 126
+/* The sectors a sector erase (0x30) clears. [DS] The Am29BDS643G has 126
  * sectors of 32 Kwords (64 KB) and eight boot sectors of 8 Kwords (16 KB);
- * The NEM-4's chips are top-boot parts (marking N643GT7MI on all three, a
- * board photo), so the boot sectors are the top 128 KB of each chip.
- * [ROM] ENOS keeps its settings in 16 KB sectors at 0x7F0000-0x7FFFFF and
- * erases the next one before moving its records there (0x7F4000 after
- * 0x7F0000); clearing 64 KB there took the settings it was moving from. */
+ * the NEM-4's chips are top-boot parts (marking N643GT7MI on all three, a
+ * board photo). [ROM] But the C: drive's flash driver erases 0x7E0000 as
+ * one 64 KB sector and then programs all of 0x7E0000-0x7EFFFF, and erases
+ * 0x7F0000, 0x7F4000, 0x7F8000 and 0x7FC000 one by one (a full C:, logged
+ * from the emulator); ENOS keeps its settings in 16 KB sectors at
+ * 0x7F0000-0x7FFFFF and erases the next one before moving its records there
+ * (0x7F4000 after 0x7F0000), so clearing 64 KB there took the settings it
+ * was moving from. Nokia's chips answer their own device IDs (see
+ * HARDWARE.md), and both drivers agree on four 16 KB boot sectors in the
+ * top 64 KB, so that is the layout here. With the data sheet's eight, a
+ * C: that filled up programmed over the old data in 0x7E4000-0x7EFFFF and
+ * the phone hung in the driver's FIQ handler. */
 #define FLASH_SECTOR      0x00010000u
 #define FLASH_BOOT_SECTOR 0x00004000u
-#define FLASH_BOOT_START  (FLASH_PART_SIZE - 8u * FLASH_BOOT_SECTOR)
+#define FLASH_BOOT_START  (FLASH_PART_SIZE - 4u * FLASH_BOOT_SECTOR)
 
 /* [DS] Sector erase time, typical (data sheet "Erase and Programming
  * Performance": 0.4 s typical, 5 s maximum, per 32 Kword sector). */

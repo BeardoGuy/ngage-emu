@@ -31,8 +31,9 @@ static void erase(NgBus *bus, u32 addr)
     ng_bus_write(bus, addr, 0x30, 2, NULL);
 }
 
-/* The top 128 KB are eight 16 KB boot sectors, the rest 64 KB sectors:
- * ENOS's settings store moves between neighbouring 16 KB sectors. */
+/* The top 64 KB are four 16 KB boot sectors, the rest 64 KB sectors:
+ * ENOS's settings store moves between neighbouring 16 KB sectors, and the
+ * C: drive's driver erases 0x7E0000-0x7EFFFF as one sector. */
 static void test_flash_sectors(void)
 {
     const u32 size = 0x00800000u;
@@ -55,7 +56,10 @@ static void test_flash_sectors(void)
     erase(&bus, 0x7D2000);
     CHECK_EQ("64 KB sector erased", ng_bus_read(&bus, 0x7D0000, 2, NULL), 0xFFFFu);
     CHECK_EQ("64 KB sector end erased", ng_bus_read(&bus, 0x7DFFFE, 2, NULL), 0xFFFFu);
-    CHECK_EQ("first boot sector kept", ng_bus_read(&bus, 0x7E0000, 2, NULL), 0u);
+    CHECK_EQ("first boot sector kept", ng_bus_read(&bus, 0x7F0000, 2, NULL), 0u);
+    erase(&bus, 0x7E0000);
+    CHECK_EQ("0x7E0000 is a 64 KB sector", ng_bus_read(&bus, 0x7EFFFE, 2, NULL), 0xFFFFu);
+    CHECK_EQ("the boot sectors start at 0x7F0000", ng_bus_read(&bus, 0x7F0000, 2, NULL), 0u);
     ng_flash_free(&f);
     free(big);
 }
