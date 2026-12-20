@@ -3389,7 +3389,7 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
             dsp_release(a);
         }
         if (off == RESET_CTRL && (v & RESET_REQ)) {
-            ng_log(NG_LOG_WARN, "the phone's software resets the phone: %04X written to %08X at %08X, reason %u",
+            ng_log(NG_LOG_INFO, "the phone's software resets the phone: %04X written to %08X at %08X, reason %u",
                    (unsigned)v, (unsigned)(NG_PERIPH_PA + off), (unsigned)a->cpu->pc,
                    (unsigned)a->sram[RESET_REASON & (NG_SRAM_SIZE - 1u)]);
             a->cpu->stop = ARM_STOP_RESET;

@@ -420,8 +420,6 @@ static const char *stop_name(ArmStop s)
         return "guest used a feature that is not modelled yet";
     case ARM_STOP_BREAK:
         return "breakpoint";
-    case ARM_STOP_RESET:
-        return "the phone's software reset the phone (resets are not modelled yet)";
     default:
         return "stopped";
     }
