@@ -592,7 +592,7 @@ up by 8 with 0xF0 below (0x85F0 for 0x85).
 | 0x04 | 0x85 | 0 |
 | 0x06 | 0x03 | 0xFF |
 | 0x07 | 0xFF | 0xFF |
-| 0x0B, 0x0D, 0x0F, 0x10 | 0 | 0xA1, 0x1B, 0x0F, 0x60 |
+| 0x0B, 0x0D, 0x0F, 0x10 | 0 | 0, now (were 0xA1, 0x1B, 0x0F, 0x60) |
 | 0x11-0x13 (RTC seconds, minutes, hours) | the time | the emulated time |
 | 0x16 | 0xCC27 | 0xDC27 |
 | 0x1A (ADC result, 16-bit frame) | 0x2200 | 0 |
@@ -600,9 +600,13 @@ up by 8 with 0xF0 below (0x85F0 for 0x85).
 | the rest | 0 | 0 |
 
 The emulator keeps what was last written in each register; the phone
-evidently does not for some (0x01, 0x0B, 0x0D, 0x0F, 0x10 read 0 although
-the drivers write them) and returns state of its own in others. Which bits
-are readable is not known yet, so the emulator's values stay as they are.
+does not for some and returns state of its own in others. 0x0B, 0x0D, 0x0F
+and 0x10 read 0 although the drivers write them, so the emulator now treats
+them as write-only; it still boots, and Glimmerati still starts [run]. 0x01
+is the RTC's day counter and 0x1B-0x1C the IMEI, which differ by state, not
+by kind. Which bits of 0x04, 0x06 and 0x16 are the UEM's own state is not
+known; finding out would take writing to a power-management chip, which
+these tests avoid.
 
 ### More instruction forms (round 9)
 

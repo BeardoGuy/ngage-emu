@@ -754,6 +754,8 @@ static void sbus_start(NgAsic *a)
     a->sbus_busy = a->cpu->cycles + ns * a->cpu_hz / 1000000000u;
 }
 
+#define UEM_ADSP 0x10u /* UEM register of the audio DSP, see adsp_power */
+
 static void sbus_command(NgAsic *a, u16 cmd)
 {
     if (cmd & SBUS_READ) {
@@ -777,6 +779,14 @@ static void sbus_command(NgAsic *a, u16 cmd)
             v = ZOCUS_SAMPLE_VAL;
         }
         switch (sbus_index(cmd)) {
+        case UEM_REG(0x0B):
+        case UEM_REG(0x0D):
+        case UEM_REG(0x0F):
+        case UEM_REG(UEM_ADSP):
+            /* [DEV] read 0 on a phone although the drivers write them
+             * (device/ngbench/tests/uem.txt): write-only here */
+            v = 0;
+            break;
         case UEM_RTC_SEC:
             v = (u32)(rtc_seconds(a) % 60u);
             break;
@@ -804,7 +814,6 @@ static void sbus_command(NgAsic *a, u16 cmd)
 
 static void sim_uem(NgAsic *a, u32 v);
 static void adsp_power(NgAsic *a);
-#define UEM_ADSP     0x10u /* UEM register of the audio DSP, see adsp_power */
 #define UEM_ADSP_RUN 0x0020u
 
 static void sbus_write_data(NgAsic *a, u16 lo)
