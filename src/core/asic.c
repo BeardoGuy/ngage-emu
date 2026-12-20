@@ -2722,6 +2722,24 @@ static u32 periph_read(void *ctx, u32 off, int size)
         if (off >= INTC_IRQ && off < INTC_IRQ + NG_INTC_BANKS * INTC_STEP && (off & 0x3F) == 0x04) {
             return a->irq_enable[(off - INTC_IRQ) / INTC_STEP];
         }
+        /* [DEV] the other words of the IRQ and FIQ banks, as a phone
+         * reads them: +00 0x20 (the bank's 32 sources [HYP]); +1C a value
+         * per bank, the same in its IRQ and FIQ halves (0xA0AB3FF4,
+         * 0x2AAAAAB2, 0x3082B2AB: [HYP] a setting, two bits a source,
+         * kept as written); +18 and +20 to +2C 0. */
+        if (off >= INTC_IRQ && off < INTC_FIQ + NG_INTC_BANKS * INTC_STEP) {
+            u32 r = (off - INTC_IRQ) % INTC_STEP;
+            int b = (int)(((off - INTC_IRQ) / INTC_STEP) % NG_INTC_BANKS);
+            if (r == 0x00) {
+                return 0x20u;
+            }
+            if (r == 0x1C) {
+                return a->intc_1c[b];
+            }
+            if (r == 0x18 || (r >= 0x20 && r <= 0x2C)) {
+                return 0;
+            }
+        }
         if (off >= INTC_FIQ && off < INTC_FIQ + NG_INTC_BANKS * INTC_STEP && (off & 0x3F) == 0x04) {
             return a->fiq_enable[(off - INTC_FIQ) / INTC_STEP];
         }
@@ -3209,6 +3227,11 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
             dma_write(a, off - DMA_BASE, v);
             return;
         }
+        if (off >= INTC_IRQ && off < INTC_FIQ + NG_INTC_BANKS * INTC_STEP &&
+            (off - INTC_IRQ) % INTC_STEP == 0x1C) {
+            a->intc_1c[((off - INTC_IRQ) / INTC_STEP) % NG_INTC_BANKS] = v; /* [HYP] */
+            return;
+        }
         if (off >= INTC_IRQ && off < INTC_IRQ + NG_INTC_BANKS * INTC_STEP) {
             int b = (int)((off - INTC_IRQ) / INTC_STEP);
             u32 r = off & 0x3F;
@@ -3486,6 +3509,9 @@ void ng_asic_reset(NgAsic *a)
     /* [DEV] GPIO pin 23, an input, reads high on a running phone (no
      * cable or charger); [HYP] pulled up */
     a->gpio_in = GPIO_PIN23;
+    a->intc_1c[0] = 0xA0AB3FF4u; /* [DEV] read on a phone */
+    a->intc_1c[1] = 0x2AAAAAB2u;
+    a->intc_1c[2] = 0x3082B2ABu;
     ng_simcard_init(&a->sim, NULL, NULL);
     ng_mmc_reset(&a->mmc);
     mmc_lines(a);

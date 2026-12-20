@@ -466,6 +466,26 @@ emulator (the emulator's in brackets where they differ): MCU DPLL
 pair's `0x2A118480` as its reset value, and pin 23 high. The rest are
 interrupt and DSP state of the moment.
 
+### Interrupt controller (ngbench)
+
+`device/ngbench/tests/intc.txt` read every word of the three IRQ banks
+(0x0C120100 + 0x40 n) and the three FIQ banks (0x0C1201C0 + 0x40 n) but
++14, which acknowledges [DEV]:
+
+| Word | IRQ banks 0, 1, 2 | FIQ banks 0, 1, 2 |
+| --- | --- | --- |
+| +00 | 0x20 | 0x20 |
+| +04 enable mask | 0x02000001, 0x00114000, 0x00000800 | 0x0C000000, 0, 0 |
+| +08, +0C, +10, +18, +20 to +2C | 0 | 0 |
+| +1C | 0xA0AB3FF4, 0x2AAAAAB2, 0x3082B2AB | the same as the IRQ bank |
+
+[HYP] +00 is the number of sources in a bank. +1C is one register per
+bank, seen from both halves: two bits a source, perhaps edge or level, or a
+priority. The emulator now reads all of these as the phone does and keeps
++1C as written. Its enable masks match the phone's, except for IRQ source 51
+(bank 1 bit 19), which the emulator has enabled at that moment and the
+phone not.
+
 ### More instruction forms (round 9)
 
 `device/ngbench/tests/cpu9.txt` timed the forms the first rounds left out
