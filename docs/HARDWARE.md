@@ -88,7 +88,16 @@ answers are not IDs:
 | 2 (0x50B00000, cached ROM) | 0001 in every word | 0001 |
 | 1 (0x59800000, the C: mapping) | 0000 0000 0040 0A0E 0000 0000 | 00F0 |
 
-The emulator gives 0001 257E 2502 2500 0010 0000 for all three. [HYP] The
+The emulator gives 0001 257E 2502 2500 0010 0000 for all three.
+
+The chips' marking, N643GT7MI, is the package marking of the
+Am29BDS643GT7MVAI (data sheet 25692A2, ordering information: top boot, 70
+ns, 54 MHz burst with handshaking, industrial). That data sheet gives the
+ID 0001 227E 2202 2200 and handshaking word 43h. The emulator was booted
+with exactly those answers: the bootstrap stops at 0x60C and the phone
+never starts, so the real chips answer something else, one of the pairs the
+bootstrap accepts [run]. Nokia's parts evidently carry their own device
+IDs; which of 257E/2502/2500 and 267E/2602/2600 still needs a read. [HYP] The
 cached reads are line fills, which the chips answer in burst mode, and a
 burst in autoselect repeats word 00 (the manufacturer, 0001 = AMD) at
 every address; the reset then did not reach the chip before the next
