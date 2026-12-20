@@ -1,14 +1,14 @@
 // ngfill.exe: fills the phone's internal memory (C:) with files, to model
 // the white screen a real N-Gage shows when C: is full.
 //
-// It writes C:\ngfill\fillNNNN.bin in 64 KB steps, then smaller ones, until
-// the file server answers KErrDiskFull, and reports C:'s free space before
-// and after with RDebug::Print ("ngfill: ...") and in E:\ngfill\log.txt.
-// If E:\ngfill\leave.txt holds a decimal number, it stops that many bytes
-// short of full instead. If E:\ngfill\small.txt holds one, it first fills
-// C: with files of that many bytes, 64 to a folder (C:\ngfill\dNNN\), as
-// a phone's own messages and settings do, before the large files take the
-// rest. Deleting C:\ngfill frees the space again.
+// With no settings it fills C: completely on its own: first with files of
+// 2048 bytes, 64 to a folder (C:\ngfill\dNNN\), as a phone's own messages
+// and settings fill it, then C:\ngfill\fillNNNN.bin in 64 KB steps and
+// smaller ones until the file server answers KErrDiskFull. It reports C:'s
+// free space before and after with RDebug::Print ("ngfill: ...") and in
+// E:\ngfill\log.txt. A decimal number in E:\ngfill\leave.txt makes it stop
+// that many bytes short of full; one in E:\ngfill\small.txt sets the small
+// files' size (0: large files only). Deleting C:\ngfill frees the space.
 #include <e32base.h>
 #include <e32std.h>
 #include <e32svr.h>
@@ -18,6 +18,7 @@ _LIT(KLogDir, "E:\\ngfill\\");
 _LIT(KLogFile, "E:\\ngfill\\log.txt");
 _LIT(KLeaveFile, "E:\\ngfill\\leave.txt");
 _LIT(KSmallFile, "E:\\ngfill\\small.txt");
+static const TInt KSmallDefault = 2048; // many small files restart the phone
 _LIT(KFillDir, "C:\\ngfill\\");
 
 static RFs gFs;
@@ -52,11 +53,12 @@ static TInt FreeC()
     return (TInt)vi.iFree.Low();
 }
 
-static TInt ReadNumber(const TDesC &aFile)
+// The number in aFile, or aDefault when there is no such file.
+static TInt ReadNumber(const TDesC &aFile, TInt aDefault)
 {
     RFile f;
     if (f.Open(gFs, aFile, EFileRead | EFileShareAny) != KErrNone) {
-        return 0;
+        return aDefault;
     }
     TBuf8<16> b;
     f.Read(b);
@@ -174,8 +176,8 @@ GLDEF_C TInt E32Main()
     }
     gFs.MkDirAll(KLogDir);
     gHaveLog = gLog.Replace(gFs, KLogFile, EFileWrite | EFileShareAny) == KErrNone;
-    TInt leave = ReadNumber(KLeaveFile);
-    TInt small = ReadNumber(KSmallFile);
+    TInt leave = ReadNumber(KLeaveFile, 0);
+    TInt small = ReadNumber(KSmallFile, KSmallDefault);
     TInt before = FreeC();
     Log(_L("C: free before %d bytes, leaving %d"), before, leave);
     gFs.MkDirAll(KFillDir);
