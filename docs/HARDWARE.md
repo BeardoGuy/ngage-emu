@@ -672,7 +672,10 @@ runs on. [HYP] The fault is electrical: the sensor sits on the system
 connector sheet with the battery current sense and on the UEM's serial bus
 (schematics, page A-16), so a shorted part that drags the supply down or
 holds the bus makes the UEM's own protection or watchdog cut the power,
-which no code can prevent and the emulator does not model. Replacing the
+which no code can prevent. The emulator models the watchdog's time-out
+[HYP], but not a bus that stops writes as well (the test above only
+zeroed reads, and the watchdog is kicked by writes) nor a supply that
+collapses. Replacing the
 part should cure it; removing it probably too, as the start-up never needs
 it, unless charging uses the current reading, which is untested until
 charging is modelled.
