@@ -342,6 +342,13 @@
 #define DMA_STEP        0x40u
 #define DMA_SRC0        6    /* bank 0 interrupt source of channel 0 */
 #define DMA_WORD_NS     150u /* [HYP] time per 32-bit word moved */
+/* The card's bus clock: 8.66 MHz [DOC: NEM-4 service manual, baseband,
+ * "MMC interface"], 26 MHz / 3. [DEV] The accessory DPLL (0x0C14A000)
+ * reads 0x2C02 on a phone, which is bypass: the 26 MHz system clock. The
+ * card has one data line (CLK, CMD and DAT0 [DOC]), so a block of n bytes
+ * takes a start bit, 8n data bits, a 16-bit CRC and an end bit on it. */
+#define MMC_CLK_HZ   (SYSCLK_HZ / 3u)
+#define MMC_BLK_BITS 18u /* start bit, CRC and end bit */
 static void dma_finish(NgAsic *a, int ch);
 #define CHIP_REV       0x14B000u
 #define CHIP_REV_VALUE 0x0082u
@@ -822,11 +829,14 @@ static void adsp_power(NgAsic *a);
 /* The UEM's watchdog. [ROM] From 2.9 s after power-on the phone writes 0x20
  * to UEM register 0x12 every 2.9 s (through cbus.dll's write at 0x503822BC),
  * in a normal boot and with a full C: alike, and writes nothing else there.
- * [HYP] The value is the time-out in seconds (6 bits, 0x20 = 32 s, also the
- * time-out from power-on), each write starts it again, and when it runs out
- * the UEM switches the phone's supplies off: a phone that hangs then goes
- * dark, its display fading as the supply falls. A write of 0 switches the
- * phone off at once. */
+ * [DOC: NEM-4 service manual, baseband "Watchdogs" and "Controlled
+ * powering off", troubleshooting "Device does not stay on"] The time-out
+ * is 32 s from reset, it cannot be disabled, a register sets it, and when
+ * it runs out the UEM pulls PURX low and switches every regulator off; the
+ * phone switches itself off by setting the time to zero. [HYP] The value
+ * is in seconds (6 bits, 0x20 = 32 s) and each write starts it again. The
+ * UEM's power key watchdog (it switches off a hung phone while the key is
+ * held, set up by software) is not modelled: its register is not known. */
 #define UEM_WATCHDOG         0x12u
 #define UEM_WATCHDOG_RESET_S 32u
 #define UEM_WATCHDOG_MASK    0x3Fu
@@ -2600,6 +2610,21 @@ static u32 dma_words(const NgAsic *a, int ch)
     return r[11] + 1u;
 }
 
+/* The CPU cycles channel ch takes to move what it was set up for: a card
+ * transfer is held to the card's bus (MMC_CLK_HZ), anything else moves at
+ * DMA_WORD_NS a word. */
+static u64 dma_cycles(const NgAsic *a, int ch)
+{
+    const u32 *r = a->dma_reg[ch];
+    u64 words = dma_words(a, ch), ns = words * DMA_WORD_NS * a->cpu_hz / 1000000000u;
+    if (dma_card_port(r[5]) || dma_card_port(r[8])) {
+        u64 bits = (u64)(r[11] + 1u) * 8u + MMC_BLK_BITS;
+        u64 card = (bits * a->cpu_hz + MMC_CLK_HZ - 1u) / MMC_CLK_HZ;
+        return card > ns ? card : ns;
+    }
+    return ns;
+}
+
 static void dma_finish(NgAsic *a, int ch)
 {
     u32 *r = a->dma_reg[ch];
@@ -2645,7 +2670,7 @@ static void dma_card_wake(NgAsic *a)
              (dma_card_port(r[8]) && ng_mmc_data_ready(&a->mmc, NG_MMC_WRITE)))) {
             u64 t = a->now > a->cpu->cycles ? a->now : a->cpu->cycles;
             a->dma_card_wait[ch] = 0;
-            a->dma_done_at[ch] = t + 1u;
+            a->dma_done_at[ch] = t + 1u + dma_cycles(a, ch);
         }
     }
 }
@@ -2659,8 +2684,7 @@ static void dma_write(NgAsic *a, u32 off, u32 v)
     }
     a->dma_card_wait[ch] = 0;
     if (v == 2u) {
-        u64 words = dma_words(a, ch);
-        a->dma_done_at[ch] = a->cpu->cycles + 1u + words * DMA_WORD_NS * a->cpu_hz / 1000000000u;
+        a->dma_done_at[ch] = a->cpu->cycles + 1u + dma_cycles(a, ch);
     } else if (v == 0u) {
         a->dma_done_at[ch] = 0;
     }

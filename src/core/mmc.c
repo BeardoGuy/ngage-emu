@@ -36,9 +36,13 @@
 #define ST_TIMEOUT   0x040u
 #define ST_RESP      0x100u
 
-/* [HYP] How long a command takes, start to response, in CPU cycles. On a
- * real bus it is about 100 card clocks (command, turn-round, response);
- * the card clock set-up in +0C/+10/+14 is not understood yet. */
+/* [HYP] How long a command takes, start to response, in CPU cycles. On the
+ * bus it is a 48-bit command, 2 to 64 clocks of turn-round (Ncr) and a
+ * 48-bit response: 98 to 160 clocks of the 8.66 MHz card clock [DOC],
+ * 1180 to 1920 cycles at 104 MHz. [DEV] The ROM writes 0x001DC130 to +0C
+ * and +10 and 0x280 to +14, and a phone reads the same; [HYP] time-outs.
+ * Data blocks are timed by the DMA channel that moves them (asic.c,
+ * MMC_CLK_HZ). */
 #define CMD_CYCLES 2000u
 
 /* [HYP] An R2 (136 bits) is readable word by word as it arrives: response
@@ -76,6 +80,9 @@ enum
 void ng_mmc_reset(NgMmc *m)
 {
     memset(m, 0, sizeof *m);
+    /* [DEV] A phone reads +00 as 0x00A500A5 (ngpeek); nothing in the ROM
+     * writes it. [HYP] An identification word, read-only. */
+    m->reg[0] = 0x00A500A5u;
     m->ocr = 0x80FF8000u; /* powered up, 2.7-3.6 V */
 }
 

@@ -1,7 +1,8 @@
 # NEM-4 hardware facts
 
 From the Nokia NEM-4 service manual (baseband, parts list, troubleshooting
-chapters, issue 1 09/2003) and from the NEM-4 ROM. Each fact says where it
+chapters, issue 1 09/2003; baseband, troubleshooting and schematics, issue 2
+09/2004, see "Service manual issue 2 cross-check") and from the NEM-4 ROM. Each fact says where it
 comes from; the ROM findings are also tagged in the source.
 
 ## Chips
@@ -17,7 +18,7 @@ comes from; the ROM findings are also tagged in the source.
 | Audio codec | TI TLV320AIC23B (marking AIC23BG), next to the ADSP, on the codec I2C bus | schematics, board photo |
 | RF | Infineon PMB3346 (marking MJOLNER, Nokia 4370867), the "Mjoelner" RF chip; a Renesas module 08125B beside it, [HYP] the power amplifier | schematics, board photo |
 | Display | MD-TFD LCD, 176 x 208, 4096 colours, 4 white LEDs | manual |
-| Keypad | matrix on UPP_WD2 GPIO: rows 0-5 on GPIO 13, 12, 14, 15, 17, 18; columns 0-5 on GPIO 8, 9, 10, 11, 16, 30. Rocker on GENIO 1, 2, 10, 13, 11 (ROCKER1-5); music key on GENIO 28. 10 LEDs | troubleshooting test points |
+| Keypad | matrix on UPP_WD2 GPIO: rows 0-5 on GPIO 12, 13, 14, 15, 17, 18; columns 0-5 on GPIO 8, 9, 10, 11, 16, 30. Rocker on GENIO 1, 2, 10, 13, 11 (ROCKER1-5: up, right, down, left, select); music key on GENIO 28. 10 LEDs | schematics A-13 (issue 1's test point list had rows 0 and 1 swapped) |
 | FM radio | Nectar, controlled over I2C | manual |
 
 ## Clocks
@@ -31,10 +32,63 @@ comes from; the ROM findings are also tagged in the source.
 | Flash interface | 104 / 3 MHz, burst | manual |
 | MMC | 8.66 MHz | manual |
 | SIM | 3.25 MHz | manual |
-| Sleep clock | 32.768 kHz from UEM, to UPP_WD2, Bluetooth and the current sensor | manual |
+| Sleep clock | 32.768 kHz from UEM, to UPP_WD2, Bluetooth, the current sensor and the FM radio chip | manual |
+| Accessory DPLL (0x0C14A000) | reads 0x2C02 on a phone: bypass, so 26 MHz; the MMC clock is a third of it | device |
 
 The emulator starts the ARM at 26 MHz and paces it by `cpu_hz`, which the
 guest's DPLL programming will set once that register is decoded.
+
+## Service manual issue 2 cross-check
+
+Michael supplied issue 2 (09/2004) of the baseband and troubleshooting
+chapters and the schematics. Each statement was checked against the
+emulator, the ROM and the phone.
+
+Agrees with the emulator:
+
+| Statement | Emulator |
+| --- | --- |
+| 26 MHz system clock; MCU up to 104 MHz; DSP up to 117 MHz | MCU DPLL 0x2213 gives 104 MHz. DPLL 0x0C148000 reads 0x2492 on a phone: x9, 234 MHz, [HYP] halved for the DSP's 117 MHz |
+| SDRAM 128 Mbit at 104 MHz, 16-bit data, 14 address lines; flash 3 x 64 Mbit, burst, multiplexed, at 104 / 3 MHz | memory map and timing as measured |
+| UEM watchdog: 32 s from reset, cannot be disabled, a register sets it; switching off is the power key's interrupt, then software sets the time to zero; the phone also switches itself off that way below the last battery cut-off | UEM register 0x12, a write of 0 switches off at once |
+| "Device does not stay on": the most likely cause is the UEM watchdog after about 32 s | the same model |
+| A shorted BSI line boots TEST or LOCAL mode | BSI ADC 5-93 puts ENOS in LOCAL mode [ROM] |
+| UEM ADC: 10 bits, 11 channels, ends with an interrupt | readings are 10-bit |
+| SIM clock 3.25 MHz, 372 clocks a character time by default | SIM_CLK_HZ |
+| Keypad matrix, rocker and music key wiring (page A-13) | ekeyb.dll's matrix (see ACCURACY.md, Keypad) |
+| Flash D310, D311, D313: CLK MEMCONT(6), AVD (5), CE (2) / (7) / (9), RESET (3), OE (1), WE (0), PS (4), RDY (8); WP on GENIO 17, 18, 27 (page A-10) | not modelled as pins |
+
+Corrected in the emulator:
+
+| Statement | Before | Now |
+| --- | --- | --- |
+| MMC: CLK, CMD and DAT0 only, 8.66 MHz | a card block moved at 150 ns a word, about 25 times faster than the bus allows | a block takes its bits on one line at 26 MHz / 3: 475 us for 512 bytes |
+| (phone) MMC controller +00 reads 0x00A500A5 | read 0 | reads 0x00A500A5 |
+
+Found on the phone with the help of the schematics: GENIO port B's latch
+reads 0x0007, so GENIO 17 and 18 (write protect of two flash chips) are
+high and GENIO 27 (the third chip's) is low. On the AMD part a low WP#
+protects the two outermost boot sectors. [HYP] One chip's top boot sectors
+are write-protected on a running phone; which chip select is which
+physical chip is not known, so the emulator does not model it.
+
+Errors and inconsistencies in the manual itself:
+
+- The baseband chapter calls the SDRAM "128Mbits (4M x 16)"; 4M x 16 is
+  64 Mbit. The schematics' K4M28163PD is 8M x 16, 128 Mbit.
+- The troubleshooting chapter writes the sleep clock as "32.678kHz" once;
+  it is 32.768 kHz everywhere else.
+- The baseband chapter feeds the sleep clock to UPP_WD2, Bluetooth and
+  ZOCUS; the troubleshooting chapter to UPP_WD2, Bluetooth and the FM
+  radio chip. Both are listed above.
+- The keypad schematic has an "FM radio" key (S134) at row 1, column 1;
+  ekeyb.dll knows it as key code 0xB6. [HYP] The N-Gage's keymat has no
+  such key.
+
+Not modelled, from the manual: the power key watchdog (its register is
+unknown), charging (planned, see ACCURACY.md), the backup battery (the RTC
+keeps time about 7 hours without the main battery), battery removal and
+the 2.8 V hardware cut-off.
 
 ## Physical memory map (UPP_WD2)
 
