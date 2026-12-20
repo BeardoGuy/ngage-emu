@@ -1,0 +1,47 @@
+# ngbench round 3: Thumb, coprocessor operations, more uncached reads
+# (see cpu.txt for the format).
+
+# ---- Thumb: enter at +8, leave with bx pc from a word boundary ----
+t_ldmia_first 1 0 r1=B+40 r12=B+40 r8=11111111 r9=22222222 r10=33333333 r11=44444444 :: stmia r12, {r8-r11} :: add r3, pc, #1; bx r3; .thumb; .hword 0xC906; nop; bx pc; nop; .arm
+t_ldmia_last 1 0 r2=B+40 r12=B+40 r8=11111111 r9=22222222 r10=33333333 r11=44444444 :: stmia r12, {r8-r11} :: add r3, pc, #1; bx r3; .thumb; .hword 0xCA06; nop; bx pc; nop; .arm
+t_ldmia_only 1 0 r1=B+40 r12=B+40 r8=11111111 r9=22222222 r10=33333333 r11=44444444 :: stmia r12, {r8-r11} :: add r3, pc, #1; bx r3; .thumb; .hword 0xC902; nop; bx pc; nop; .arm
+t_stmia_second 1 0 r1=11 r2=B+40 :: :: mov r7, r2; add r3, pc, #1; bx r3; .thumb; .hword 0xC206; nop; bx pc; nop; .arm; ldr r5, [r7]; ldr r6, [r7, #4]
+t_nops 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; mov r8, r8; .endr; bx pc; nop; .arm
+# Thumb MUL Rd, Rm (Rd = Rm x Rd): which one sets the early termination?
+t_mul_1 1 500 r4=0 r5=1 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; muls r4, r5, r4; .endr; bx pc; nop; .arm
+t_mul_rd_ffff 1 500 r4=FFFF r5=1 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; muls r4, r5, r4; .endr; bx pc; nop; .arm
+t_mul_rm_ffff 1 500 r4=0 r5=FFFF :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; muls r4, r5, r4; .endr; bx pc; nop; .arm
+t_ldr_use 1 500 r0=B+0 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; ldr r1, [r0]; adds r2, r1, r1; .endr; bx pc; nop; .arm
+t_ldrb_use 1 500 r0=B+0 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; ldrb r1, [r0]; adds r2, r1, r1; .endr; bx pc; nop; .arm
+t_ldmia2 1 500 r0=B+0 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; adds r4, r0, #0; ldmia r4!, {r1, r2}; .endr; bx pc; nop; .arm
+t_b 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; b 1f; 1:; .endr; bx pc; nop; .arm
+t_bl 1 500 :: :: mov r12, lr; add r3, pc, #1; bx r3; .thumb; .rept 8; .hword 0xF000; .hword 0xF800; .endr; bx pc; nop; .arm; mov lr, r12
+t_add_hi_pc 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; mov r8, r8; .endr; bx pc; nop; .arm
+t_lsl_reg 1 500 r1=3 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; lsls r2, r1; .endr; bx pc; nop; .arm
+t_ldr_pc_rel 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; ldr r1, [pc, #0]; .endr; bx pc; nop; .arm
+
+# ---- coprocessor operations ----
+mcr_inv_icache 16 500 :: :: mcr p15, 0, r1, c7, c5, 0
+mcr_clean_dentry 16 500 r1=B+0 :: :: mcr p15, 0, r1, c7, c10, 1
+mcr_inv_tlb 16 500 :: :: mcr p15, 0, r1, c8, c7, 0
+mrc_mrc_gap 16 500 :: :: mrc p15, 0, r1, c0, c0, 0; mov r0, r0
+mrc_dfsr 16 500 :: :: mrc p15, 0, r1, c5, c0, 0
+mrc_ttb 16 500 :: :: mrc p15, 0, r1, c2, c0, 0
+mcr_mcr_gap 16 500 r1=FFFFFFFF :: :: mcr p15, 0, r1, c3, c0, 0; .rept 8; mov r0, r0; .endr
+
+# ---- uncached reads (addresses ngpeek has read before) ----
+onchip_ldm4 16 100 r0=58004000 :: :: ldmia r0, {r1-r4}
+clock_ldr 16 200 r0=58120014 :: :: ldr r1, [r0]
+gpio_ldr 16 200 r0=58120C04 :: :: ldr r1, [r0]
+dpll0_ldrh 16 200 r0=58148000 :: :: ldrh r1, [r0]
+chiprev_ldrh 16 200 r0=5814B000 :: :: ldrh r1, [r0]
+groups_ldrh 16 200 r0=58150100 :: :: ldrh r1, [r0]
+groups_b8_ldrh 16 200 r0=581500B8 :: :: ldrh r1, [r0]
+p115_ldr 16 200 r0=58115000 :: :: ldr r1, [r0]
+timer_ldrh 16 200 r0=58120A10 :: :: ldrh r1, [r0]
+timer_ldm4 16 100 r0=58120A00 :: :: ldmia r0, {r1-r4}
+memctl_ldr_10 16 200 r0=59E00010 :: :: ldr r1, [r0]
+onchip_use 16 200 r0=58004000 :: :: ldr r1, [r0]; add r2, r1, r1
+onchip_ldr_nop 16 200 r0=58004000 :: :: ldr r1, [r0]; .rept 8; mov r0, r0; .endr
+onchip_after_str 16 200 r0=58004000 r4=B+0 :: :: str r1, [r4]; ldr r1, [r0]
+timer_after_8str 1 200 r0=58120A10 r4=B+0 :: :: .rept 8; str r1, [r4]; .endr; ldr r1, [r0]

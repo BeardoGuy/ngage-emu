@@ -1,0 +1,451 @@
+// ngbench.exe: measures instruction timings and checks instruction results
+// on a real N-Gage, in supervisor mode with interrupts off, for ngage-emu.
+//
+//   ngage-link put bench.txt E:\ngbench\bench.txt
+//   ngage-link run out/build/ngage-release/ngbench.exe
+//   ngage-link get E:\ngbench\results.txt
+//
+// Each line of E:\ngbench\bench.txt is one test:
+//
+//   name copies iters [rN=value ...] [setup=word,word,...] body=word,word,...
+//
+// (hex numbers; a value B+offset is an address in a 128 KB scratch buffer,
+// L+offset one in the loop below; iters 0 runs the test once, with one
+// iteration, for code that changes itself).
+// The program builds this code in a global chunk:
+//
+//   stmfd sp!, {r0, r4-r11, lr}
+//   ldr   lr, [r0, #52]          ; iterations
+//   ldmia r0, {r0-r12}           ; the rN values (0 if not given)
+//   setup words, then nops up to a 32-byte boundary
+// loop:
+//   body words, `copies` times
+//   subs  lr, lr, #1
+//   bne   loop
+//   ldr   lr, [sp]
+//   add   lr, lr, #64
+//   stmia lr, {r0-r12}           ; registers after the last iteration
+//   mrs   r0, cpsr
+//   str   r0, [lr, #52]
+//   ldmfd sp!, {r0, r4-r11, pc}
+//
+// so the body may use r0-r12 but not sp or lr. The driver (ngbench_k.c)
+// runs each test with `iters` and with 2 x `iters` iterations, three times
+// each, interleaved, timing every run with timer 0 (26 MHz), and finally once
+// with 1 iteration for the registers. One iteration of the loop takes
+//   (min ticks(2 iters) - min ticks(iters)) / iters
+// timer ticks; with the CPU at 104 MHz a tick is 4 cycles. results.txt has,
+// for each test, the six tick counts and the registers and CPSR after the
+// single iteration.
+#include <e32base.h>
+#include <e32std.h>
+#include <f32file.h>
+
+extern "C" {
+#include "ngbench_shared.h"
+}
+#include "ngbench_dll_image.h"
+#include "ngbench_ldd_image.h"
+
+_LIT(KDir, "E:\\ngbench\\");
+_LIT(KLogFile, "E:\\ngbench\\results.txt");
+_LIT(KBenchFile, "E:\\ngbench\\bench.txt");
+_LIT(KLddDir, "C:\\System\\Libs\\");
+_LIT(KLddFile, "C:\\System\\Libs\\NGBENCH.LDD");
+_LIT(KLddName, "NGBENCH");
+_LIT(KDllFile, "C:\\System\\Libs\\NGBENCHK.DLL");
+_LIT(KChunkName, "NGBENCHCHUNK");
+
+static const TInt KMaxWords = 512; // setup or body words per test
+static const TInt KJobsPerTest = 7;
+
+static RFs gFs;
+static RFile gLog;
+
+static void Log(TRefByValue<const TDesC8> aFmt, ...)
+{
+    VA_LIST list;
+    VA_START(list, aFmt);
+    TBuf8<512> b;
+    b.FormatList(aFmt, list);
+    b.Append(_L8("\r\n"));
+    gLog.Write(b);
+    gLog.Flush();
+}
+
+static TUint32 Rd32(const TUint8 *p)
+{
+    return p[0] | (p[1] << 8) | (p[2] << 16) | ((TUint32)p[3] << 24);
+}
+
+static void Wr32(TUint8 *p, TUint32 v)
+{
+    p[0] = (TUint8)v;
+    p[1] = (TUint8)(v >> 8);
+    p[2] = (TUint8)(v >> 16);
+    p[3] = (TUint8)(v >> 24);
+}
+
+struct TTest
+{
+    TBuf8<32> iName;
+    TUint32 iCopies;
+    TUint32 iIters;
+    TUint32 iReg[13];
+    TBool iRegLoop[13]; // the value is an offset from the loop's first word
+    TUint32 iSetup[KMaxWords];
+    TInt iNSetup;
+    TUint32 iBody[KMaxWords];
+    TInt iNBody;
+};
+
+// Reads hex words separated by commas.
+static TInt ParseWords(TLex8 &aLex, TUint32 *aOut)
+{
+    TInt n = 0;
+    for (;;) {
+        TUint32 v;
+        if (n >= KMaxWords || aLex.Val(v, EHex) != KErrNone) {
+            break;
+        }
+        aOut[n++] = v;
+        if (aLex.Peek() != ',') {
+            break;
+        }
+        aLex.Inc();
+    }
+    return n;
+}
+
+// Parses one line; returns ETrue for a test.
+static TBool ParseLine(const TDesC8 &aLine, TTest &aT, TUint32 aBuf)
+{
+    TLex8 lex(aLine);
+    lex.SkipSpace();
+    if (lex.Eos() || lex.Peek() == '#') {
+        return EFalse;
+    }
+    aT.iName = lex.NextToken().Left(32);
+    lex.SkipSpace();
+    if (lex.Val(aT.iCopies, EHex) != KErrNone) {
+        return EFalse;
+    }
+    lex.SkipSpace();
+    if (lex.Val(aT.iIters, EHex) != KErrNone) {
+        return EFalse;
+    }
+    Mem::FillZ(aT.iReg, sizeof aT.iReg);
+    Mem::FillZ(aT.iRegLoop, sizeof aT.iRegLoop);
+    aT.iNSetup = 0;
+    aT.iNBody = 0;
+    for (;;) {
+        lex.SkipSpace();
+        if (lex.Eos() || lex.Peek() == '#') {
+            break;
+        }
+        if (lex.Peek() == 'r') {
+            lex.Inc();
+            TUint r;
+            if (lex.Val(r, EDecimal) != KErrNone || r > 12 || lex.Peek() != '=') {
+                return EFalse;
+            }
+            lex.Inc();
+            TUint32 base = 0;
+            if (lex.Peek() == 'L') {
+                lex.Inc();
+                if (lex.Peek() == '+') {
+                    lex.Inc();
+                }
+                aT.iRegLoop[r] = ETrue;
+            } else if (lex.Peek() == 'B') {
+                lex.Inc();
+                if (lex.Peek() == '+') {
+                    lex.Inc();
+                }
+                base = aBuf;
+            }
+            TUint32 v = 0;
+            if (lex.Val(v, EHex) != KErrNone) {
+                return EFalse;
+            }
+            aT.iReg[r] = base + v;
+        } else if (lex.Peek() == 's') {
+            while (!lex.Eos() && lex.Peek() != '=') {
+                lex.Inc();
+            }
+            lex.Inc();
+            aT.iNSetup = ParseWords(lex, aT.iSetup);
+        } else if (lex.Peek() == 'b') {
+            while (!lex.Eos() && lex.Peek() != '=') {
+                lex.Inc();
+            }
+            lex.Inc();
+            aT.iNBody = ParseWords(lex, aT.iBody);
+        } else {
+            return EFalse;
+        }
+    }
+    return aT.iNBody > 0 && aT.iCopies > 0;
+}
+
+// Writes the test's code at aCode; returns the words written, or 0 when it
+// does not fit before aEnd.
+static TInt Generate(const TTest &aT, TUint32 *aCode, TUint32 *aEnd, TUint32 *&aLoop)
+{
+    TUint32 *p = aCode;
+    TUint32 need = 3 + aT.iNSetup + 8 + aT.iCopies * aT.iNBody + 9;
+    if (aCode + need > aEnd) {
+        return 0;
+    }
+    *p++ = 0xE92D4FF1; // stmfd sp!, {r0, r4-r11, lr}
+    *p++ = 0xE590E034; // ldr lr, [r0, #52]
+    *p++ = 0xE8901FFF; // ldmia r0, {r0-r12}
+    for (TInt i = 0; i < aT.iNSetup; i++) {
+        *p++ = aT.iSetup[i];
+    }
+    while (((TUint32)p & 31) != 0) {
+        *p++ = 0xE1A00000; // nop
+    }
+    TUint32 *loop = p;
+    aLoop = loop;
+    for (TUint32 c = 0; c < aT.iCopies; c++) {
+        for (TInt i = 0; i < aT.iNBody; i++) {
+            *p++ = aT.iBody[i];
+        }
+    }
+    *p++ = 0xE25EE001; // subs lr, lr, #1
+    TInt off = (TInt)(loop - (p + 2));
+    *p++ = 0x1A000000 | ((TUint32)off & 0xFFFFFF); // bne loop
+    *p++ = 0xE59DE000;                             // ldr lr, [sp]
+    *p++ = 0xE28EE040;                             // add lr, lr, #64
+    *p++ = 0xE88E1FFF;                             // stmia lr, {r0-r12}
+    *p++ = 0xE10F0000;                             // mrs r0, cpsr
+    *p++ = 0xE58E0034;                             // str r0, [lr, #52]
+    *p++ = 0xE8BD8FF1;                             // ldmfd sp!, {r0, r4-r11, pc}
+    return p - aCode;
+}
+
+// Writes an image unless an identical copy is there already (a loaded DLL
+// cannot be replaced, and an unchanged one need not be).
+static TInt WriteImage(const TDesC &aPath, const TDesC8 &aImage)
+{
+    RFile f;
+    if (f.Open(gFs, aPath, EFileRead | EFileShareReadersOnly) == KErrNone) {
+        TInt size = 0;
+        f.Size(size);
+        TBool same = EFalse;
+        if (size == aImage.Length()) {
+            HBufC8 *old = HBufC8::New(size);
+            if (old) {
+                TPtr8 op = old->Des();
+                same = f.Read(op) == KErrNone && op == aImage;
+                delete old;
+            }
+        }
+        f.Close();
+        if (same) {
+            return KErrNone;
+        }
+    }
+    gFs.MkDirAll(KLddDir);
+    TInt r = f.Replace(gFs, aPath, EFileWrite);
+    if (r == KErrNone) {
+        r = f.Write(aImage);
+        f.Close();
+    }
+    return r;
+}
+
+// Loads the driver once with the request; KErrNone when it declined as it should.
+static TInt RunJobs(TUint32 aHeader, TUint32 aFirst, TUint32 aCount)
+{
+    HBufC8 *ldd = HBufC8::New(sizeof ngbench_ldd);
+    if (!ldd) {
+        return KErrNoMemory;
+    }
+    TPtr8 p = ldd->Des();
+    p.Copy(ngbench_ldd, sizeof ngbench_ldd);
+    TUint8 *d = (TUint8 *)p.Ptr();
+    TUint32 codeSize = Rd32(d + 0x30), codeOff = Rd32(d + 0x64), slot = 0;
+    for (TUint32 o = codeOff; o + sizeof(NgBenchRequest) <= codeOff + codeSize; o += 4) {
+        if (Rd32(d + o) == NGBENCH_SLOT_MAGIC) {
+            slot = o;
+            break;
+        }
+    }
+    if (!slot) {
+        delete ldd;
+        return KErrCorrupt;
+    }
+    Wr32(d + slot + 4, aHeader);
+    Wr32(d + slot + 8, aFirst);
+    Wr32(d + slot + 12, aCount);
+    TUint32 sum = 0; // iCheckSumCode: sum of code words
+    for (TUint32 o = codeOff; o + 4 <= codeOff + codeSize; o += 4) {
+        sum += Rd32(d + o);
+    }
+    Wr32(d + 0x18, sum);
+    TInt r = WriteImage(KLddFile, p);
+    delete ldd;
+    if (r != KErrNone) {
+        return r;
+    }
+    r = User::LoadLogicalDevice(KLddFile);
+    if (r == KErrNone) {
+        User::FreeLogicalDevice(KLddName);
+        return KErrGeneral;
+    }
+    return r == KErrNoMemory ? KErrNone : r;
+}
+
+static TUint32 Ticks(TUint32 aT0, TUint32 aT1, TUint32 aPeriod)
+{
+    return aT0 >= aT1 ? aT0 - aT1 : aT0 + aPeriod - aT1;
+}
+
+static TInt Run()
+{
+    RFile f;
+    TInt r = f.Open(gFs, KBenchFile, EFileRead | EFileShareAny);
+    if (r != KErrNone) {
+        Log(_L8("no E:\\ngbench\\bench.txt: %d"), r);
+        return r;
+    }
+    TInt size = 0;
+    f.Size(size);
+    HBufC8 *text = HBufC8::New(size);
+    if (!text) {
+        f.Close();
+        return KErrNoMemory;
+    }
+    TPtr8 tp = text->Des();
+    f.Read(tp);
+    f.Close();
+
+    r = WriteImage(KDllFile, TPtrC8(ngbench_dll, sizeof ngbench_dll));
+    if (r != KErrNone) {
+        Log(_L8("writing the driver DLL: %d"), r);
+        delete text;
+        return r;
+    }
+
+    RChunk c;
+    r = c.CreateGlobal(KChunkName, NGBENCH_CHUNK_SIZE, NGBENCH_CHUNK_SIZE);
+    if (r != KErrNone) {
+        Log(_L8("chunk: %d"), r);
+        delete text;
+        return r;
+    }
+    TUint8 *base = c.Base();
+    Mem::FillZ(base, NGBENCH_CODE);
+    NgBenchHeader *h = (NgBenchHeader *)base;
+    NgBenchJob *jobs = (NgBenchJob *)(base + NGBENCH_JOBS);
+    NgBenchCtx *ctxs = (NgBenchCtx *)(base + NGBENCH_CTX);
+    TUint32 *code = (TUint32 *)(base + NGBENCH_CODE);
+    TUint32 *codeEnd = (TUint32 *)(base + NGBENCH_CODE_END);
+    h->magic = NGBENCH_MAGIC;
+    Log(_L8("ngbench 1, chunk at %08x"), (TUint32)base);
+
+    TTest *t = new TTest;
+    if (!t) {
+        c.Close();
+        delete text;
+        return KErrNoMemory;
+    }
+    TLex8 all(tp);
+    TInt tests = 0;
+    while (!all.Eos() && tests < (TInt)NGBENCH_MAX_TESTS) {
+        all.Mark();
+        while (!all.Eos() && all.Peek() != '\n') {
+            all.Inc();
+        }
+        TPtrC8 line = all.MarkedToken();
+        if (!all.Eos()) {
+            all.Inc();
+        }
+        if (!ParseLine(line, *t, (TUint32)(base + NGBENCH_BUF))) {
+            continue;
+        }
+        TUint32 *loop = 0;
+        TInt words = Generate(*t, code, codeEnd, loop);
+        if (!words) {
+            Log(_L8("%S: no room for the code"), &t->iName);
+            break;
+        }
+        User::IMB_Range(code, code + words);
+        NgBenchCtx *ctx = &ctxs[tests];
+        Mem::FillZ(ctx, sizeof *ctx);
+        Mem::Copy(ctx->in, t->iReg, sizeof ctx->in);
+        for (TInt i = 0; i < 13; i++) {
+            if (t->iRegLoop[i]) {
+                ctx->in[i] += (TUint32)loop;
+            }
+        }
+        // iters 0: a single run of one iteration (for code that changes itself)
+        TInt njobs = t->iIters ? KJobsPerTest : 1;
+        TUint32 first = tests * KJobsPerTest;
+        for (TInt j = 0; j < njobs; j++) {
+            NgBenchJob *jb = &jobs[first + j];
+            Mem::FillZ(jb, sizeof *jb);
+            jb->code = (TUint32)code;
+            jb->ctx = (TUint32)ctx;
+            jb->iters = j == njobs - 1 ? 1 : (j & 1) ? 2 * t->iIters
+                                                     : t->iIters;
+        }
+        h->count = first + njobs;
+        Log(_L8("running %S (%d copies, %d iterations; if the phone restarts now, this is the culprit)"),
+            &t->iName, t->iCopies, t->iIters);
+        r = RunJobs((TUint32)base, first, njobs);
+        if (r != KErrNone) {
+            Log(_L8("%S: driver load %d"), &t->iName, r);
+            break;
+        }
+        if (h->done != first + njobs) {
+            Log(_L8("%S: the driver ran %d jobs"), &t->iName, h->done);
+            r = KErrGeneral;
+            break;
+        }
+        TUint32 period = h->reload ? h->reload : 1;
+        TUint32 tk[KJobsPerTest];
+        for (TInt j = 0; j < KJobsPerTest; j++) {
+            tk[j] = j < njobs ? Ticks(jobs[first + j].t0, jobs[first + j].t1, period) : 0;
+        }
+        if (njobs == 1) {
+            tk[KJobsPerTest - 1] = tk[0];
+            tk[0] = 0;
+        }
+        if (tests == 0) {
+            Log(_L8("timer0 reload %08x, MCU DPLL %04x, CP15 control %08x, cpsr %08x"), h->reload, h->dpll,
+                h->control, h->cpsr);
+        }
+        Log(_L8("T %S %d %d ticks %d %d %d %d %d %d one %d"), &t->iName, t->iCopies, t->iIters, tk[0], tk[2],
+            tk[4], tk[1], tk[3], tk[5], tk[6]);
+        Log(_L8("R %S %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x cpsr %08x"), &t->iName,
+            ctx->out[0], ctx->out[1], ctx->out[2], ctx->out[3], ctx->out[4], ctx->out[5], ctx->out[6], ctx->out[7],
+            ctx->out[8], ctx->out[9], ctx->out[10], ctx->out[11], ctx->out[12], ctx->out_cpsr);
+        code += (words + 7) & ~7;
+        tests++;
+    }
+    delete t;
+    c.Close();
+    delete text;
+    Log(_L8("tests: %d"), tests);
+    return r;
+}
+
+GLDEF_C TInt E32Main()
+{
+    if (gFs.Connect() != KErrNone) {
+        return 1;
+    }
+    gFs.MkDirAll(KDir);
+    if (gLog.Replace(gFs, KLogFile, EFileWrite | EFileShareAny) != KErrNone) {
+        gFs.Close();
+        return 1;
+    }
+    TInt r = Run();
+    Log(_L8("result %d"), r);
+    gLog.Close();
+    gFs.Close();
+    return r == KErrNone ? 0 : 2;
+}

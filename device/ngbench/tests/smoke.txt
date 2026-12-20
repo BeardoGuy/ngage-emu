@@ -1,0 +1,4 @@
+# ngbench smoke test: a loop of nops (1 cycle each per the TRM) and MULS's flags
+nop 32 1000 :: :: mov r0, r0
+add 32 1000 :: :: add r1, r1, r2
+muls_c 1 1 r1=3 r2=5 :: msr cpsr_f, #0x20000000 :: muls r3, r1, r2

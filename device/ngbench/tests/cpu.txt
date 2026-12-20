@@ -1,0 +1,144 @@
+# ngbench: ARM920T (TI ARM915T) instruction timings and results.
+# name copies iters [rN=hex] :: setup :: body   (see mkbench.py)
+# The loop adds subs + bne (4 cycles) per iteration; r0 points at the
+# scratch buffer (cacheable chunk memory) in most tests.
+
+# ---- baselines ----
+nop 16 500 :: :: mov r0, r0
+dp 16 500 :: :: add r1, r1, r2
+dp_shift_imm 16 500 :: :: add r1, r1, r2, lsl #3
+dp_shift_reg 16 500 r3=3 :: :: add r1, r1, r2, lsl r3
+dp_flags 16 500 :: :: adds r1, r1, r2
+cond_fail 16 500 :: cmp r0, r0 :: addne r1, r1, r2
+dp_pc_write 16 500 :: :: add pc, pc, #0; mov r0, r0
+mov_pc 16 500 :: :: add r3, pc, #4; mov pc, r3; mov r0, r0
+b_next 16 500 :: :: b 1f; 1:
+# bl to the next instruction, by hand (llvm-mc leaves bl to a label to the linker)
+bl_next 16 500 :: :: mov r12, lr; .word 0xEBFFFFFF; mov lr, r12
+b_untaken 16 500 :: cmp r0, r0 :: bne 1f; 1:
+bx_arm 16 500 :: :: add r3, pc, #4; bx r3; mov r0, r0
+
+# ---- loads and stores (D-cache hits) ----
+ldr 16 500 r0=B+0 :: :: ldr r1, [r0]
+ldr_use 16 500 r0=B+0 :: :: ldr r1, [r0]; add r2, r1, r1
+ldr_use_gap 16 500 r0=B+0 :: :: ldr r1, [r0]; mov r0, r0; add r2, r1, r1
+ldrb_use 16 500 r0=B+0 :: :: ldrb r1, [r0]; add r2, r1, r1
+ldrb_use_gap 16 500 r0=B+0 :: :: ldrb r1, [r0]; mov r0, r0; add r2, r1, r1
+ldrh_use 16 500 r0=B+0 :: :: ldrh r1, [r0]; add r2, r1, r1
+ldr_addr_use 16 500 r0=B+0 r3=0 :: str r3, [r0] :: ldr r1, [r0]; ldr r2, [r1, r0]
+ldr_post 16 500 r0=B+0 r2=0 :: :: ldr r1, [r0], r2
+ldr_shift_off 16 500 r0=B+0 r2=0 :: :: ldr r1, [r0, r2, lsl #2]
+str 16 500 r0=B+0 :: :: str r1, [r0]
+strb 16 500 r0=B+0 :: :: strb r1, [r0]
+strh 16 500 r0=B+0 :: :: strh r1, [r0]
+str_ldr 16 500 r0=B+0 :: :: str r1, [r0]; ldr r2, [r0]
+ldr_pc_base 16 500 r0=B+0 :: :: add r3, pc, #4; str r3, [r0]; mov r0, r0
+ldr_pc 16 500 r0=B+0 :: :: add r3, pc, #4; str r3, [r0]; ldr pc, [r0]
+swp 16 500 r0=B+0 :: :: swp r1, r2, [r0]
+swpb 16 500 r0=B+0 :: :: swpb r1, r2, [r0]
+swp_use 16 500 r0=B+0 :: :: swp r1, r2, [r0]; add r3, r1, r1
+
+# ---- load / store multiple ----
+ldm1 16 500 r0=B+0 :: :: ldmia r0, {r1}
+ldm2 16 500 r0=B+0 :: :: ldmia r0, {r1-r2}
+ldm3 16 500 r0=B+0 :: :: ldmia r0, {r1-r3}
+ldm4 16 500 r0=B+0 :: :: ldmia r0, {r1-r4}
+ldm8 16 500 r0=B+0 :: :: ldmia r0, {r1-r8}
+ldm12 16 500 r0=B+0 :: :: ldmia r0, {r1-r12}
+ldm4_unaligned 16 500 r0=B+10 :: :: ldmia r0, {r1-r4}
+ldm1_use 16 500 r0=B+0 :: :: ldmia r0, {r1}; add r2, r1, r1
+ldm2_use_last 16 500 r0=B+0 :: :: ldmia r0, {r1-r2}; add r3, r2, r2
+ldm2_use_first 16 500 r0=B+0 :: :: ldmia r0, {r1-r2}; add r3, r1, r1
+stm1 16 500 r0=B+0 :: :: stmia r0, {r1}
+stm2 16 500 r0=B+0 :: :: stmia r0, {r1-r2}
+stm4 16 500 r0=B+0 :: :: stmia r0, {r1-r4}
+stm8 16 500 r0=B+0 :: :: stmia r0, {r1-r8}
+stm12 16 500 r0=B+0 :: :: stmia r0, {r1-r12}
+ldm_pc_base 16 500 r0=B+0 :: :: add r3, pc, #4; str r3, [r0]; mov r0, r0
+ldm_pc 16 500 r0=B+0 :: :: add r3, pc, #4; str r3, [r0]; ldmia r0, {pc}
+ldm_r1_pc 16 500 r0=B+0 :: :: add r3, pc, #4; str r3, [r0, #4]; ldmia r0, {r1, pc}
+
+# ---- multiplies (Rs is the second operand) ----
+mul_1 16 500 r1=1234 r2=1 :: :: mul r3, r1, r2
+mul_ff 16 500 r1=1234 r2=FF :: :: mul r3, r1, r2
+mul_100 16 500 r1=1234 r2=100 :: :: mul r3, r1, r2
+mul_ffff 16 500 r1=1234 r2=FFFF :: :: mul r3, r1, r2
+mul_10000 16 500 r1=1234 r2=10000 :: :: mul r3, r1, r2
+mul_ffffff 16 500 r1=1234 r2=FFFFFF :: :: mul r3, r1, r2
+mul_1000000 16 500 r1=1234 r2=1000000 :: :: mul r3, r1, r2
+mul_m1 16 500 r1=1234 r2=FFFFFFFF :: :: mul r3, r1, r2
+mul_m100 16 500 r1=1234 r2=FFFFFF00 :: :: mul r3, r1, r2
+mul_m101 16 500 r1=1234 r2=FFFFFEFF :: :: mul r3, r1, r2
+mul_80000000 16 500 r1=1234 r2=80000000 :: :: mul r3, r1, r2
+mul_big_rm 16 500 r1=FFFFFFFF r2=1 :: :: mul r3, r1, r2
+muls_1 16 500 r1=1234 r2=1 :: :: muls r3, r1, r2
+mla_1 16 500 r1=1234 r2=1 :: :: mla r3, r1, r2, r4
+mla_m1 16 500 r1=1234 r2=FFFFFFFF :: :: mla r3, r1, r2, r4
+mul_use 16 500 r1=1234 r2=1 :: :: mul r3, r1, r2; add r4, r3, r3
+mul_use_gap 16 500 r1=1234 r2=1 :: :: mul r3, r1, r2; mov r0, r0; add r4, r3, r3
+mul_acc_use 16 500 r1=1234 r2=1 :: :: mla r3, r1, r2, r3
+umull_1 16 500 r1=1234 r2=1 :: :: umull r3, r4, r1, r2
+umull_ff 16 500 r1=1234 r2=FF :: :: umull r3, r4, r1, r2
+umull_ffff 16 500 r1=1234 r2=FFFF :: :: umull r3, r4, r1, r2
+umull_ffffff 16 500 r1=1234 r2=FFFFFF :: :: umull r3, r4, r1, r2
+umull_m1 16 500 r1=1234 r2=FFFFFFFF :: :: umull r3, r4, r1, r2
+umull_m100 16 500 r1=1234 r2=FFFFFF00 :: :: umull r3, r4, r1, r2
+smull_1 16 500 r1=1234 r2=1 :: :: smull r3, r4, r1, r2
+smull_m1 16 500 r1=1234 r2=FFFFFFFF :: :: smull r3, r4, r1, r2
+smull_ffff 16 500 r1=1234 r2=FFFF :: :: smull r3, r4, r1, r2
+smull_10000 16 500 r1=1234 r2=10000 :: :: smull r3, r4, r1, r2
+smull_ffffff 16 500 r1=1234 r2=FFFFFF :: :: smull r3, r4, r1, r2
+smull_1000000 16 500 r1=1234 r2=1000000 :: :: smull r3, r4, r1, r2
+umlal_1 16 500 r1=1234 r2=1 :: :: umlal r3, r4, r1, r2
+smlal_m1 16 500 r1=1234 r2=FFFFFFFF :: :: smlal r3, r4, r1, r2
+umull_use_lo 16 500 r1=1234 r2=1 :: :: umull r3, r4, r1, r2; add r5, r3, r3
+umull_use_hi 16 500 r1=1234 r2=1 :: :: umull r3, r4, r1, r2; add r5, r4, r4
+
+# ---- status and coprocessor registers ----
+mrs 16 500 :: :: mrs r1, cpsr
+mrs_use 16 500 :: :: mrs r1, cpsr; add r2, r1, r1
+msr_f 16 500 :: :: msr cpsr_f, #0
+msr_f_reg 16 500 r1=0 :: :: msr cpsr_f, r1
+msr_c 16 500 :: :: msr cpsr_c, #0xDB
+msr_c_reg 16 500 r1=DB :: :: msr cpsr_c, r1
+msr_spsr 16 500 :: mrs r12, spsr :: msr spsr_f, r12
+mrs_spsr 16 500 :: :: mrs r1, spsr
+mrc_id 16 500 :: :: mrc p15, 0, r1, c0, c0, 0
+mrc_id_use 16 500 :: :: mrc p15, 0, r1, c0, c0, 0; add r2, r1, r1
+mrc_ctrl 16 500 :: :: mrc p15, 0, r1, c1, c0, 0
+mcr_dacr 16 500 r1=FFFFFFFF :: :: mcr p15, 0, r1, c3, c0, 0
+mcr_drain 16 500 :: :: mcr p15, 0, r1, c7, c10, 4
+
+# ---- Thumb ----
+thumb_nop 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 32; mov r8, r8; .endr; bx pc; nop; .arm
+thumb_entry 1 500 :: :: add r3, pc, #1; bx r3; .thumb; bx pc; nop; .arm
+
+# ---- results ----
+muls_c_set 1 0 r1=3 r2=5 :: msr cpsr_f, #0x20000000 :: muls r3, r1, r2; mrs r4, cpsr
+muls_c_clear 1 0 r1=3 r2=5 :: msr cpsr_f, #0 :: muls r3, r1, r2; mrs r4, cpsr
+muls_c_set_big 1 0 r1=FFFFFFFF r2=FFFFFFFF :: msr cpsr_f, #0x20000000 :: muls r3, r1, r2; mrs r4, cpsr
+muls_c_clear_big 1 0 r1=80000000 r2=FFFFFFFF :: msr cpsr_f, #0 :: muls r3, r1, r2; mrs r4, cpsr
+mlas_v_set 1 0 r1=3 r2=5 r5=7 :: msr cpsr_f, #0x30000000 :: mlas r3, r1, r2, r5; mrs r4, cpsr
+umulls_cv_set 1 0 r1=FFFFFFFF r2=FFFFFFFF :: msr cpsr_f, #0x30000000 :: umulls r3, r6, r1, r2; mrs r4, cpsr
+umulls_cv_clear 1 0 r1=FFFFFFFF r2=FFFFFFFF :: msr cpsr_f, #0 :: umulls r3, r6, r1, r2; mrs r4, cpsr
+smlals_cv_set 1 0 r1=7 r2=9 :: msr cpsr_f, #0x30000000 :: smlals r3, r6, r1, r2; mrs r4, cpsr
+str_pc 1 0 r0=B+0 :: :: str pc, [r0]; mov r6, pc; ldr r5, [r0]
+stm_pc 1 0 r0=B+0 :: :: stmia r0, {r1, pc}; mov r6, pc; ldr r5, [r0, #4]
+stm_base_first_wb 1 0 r1=B+40 r2=22 :: :: mov r7, r1; stmia r1!, {r1, r2}; ldr r5, [r7]; ldr r6, [r7, #4]
+stm_base_second_wb 1 0 r1=11 r2=B+40 :: :: mov r7, r2; stmia r2!, {r1, r2}; ldr r5, [r7]; ldr r6, [r7, #4]
+stm_base_second_db 1 0 r1=11 r2=B+48 :: :: mov r7, r2; stmdb r2!, {r1, r2}; ldr r5, [r7, #-8]; ldr r6, [r7, #-4]
+ldm_base_wb 1 0 r0=B+0 r1=B+40 r4=11111111 r5=22222222 :: stmia r1, {r4, r5} :: ldmia r1!, {r1, r2}
+ldm_base_last_wb 1 0 r0=B+0 r2=B+40 r4=11111111 r5=22222222 :: stmia r2, {r4, r5} :: ldmia r2!, {r1, r2}
+# alignment fault (CP15 control A is set): ldrh_unaligned 1 0 r0=B+0 r1=44332211 r2=88776655 :: stmia r0, {r1, r2} :: ldrh r5, [r0, #1]; ldrh r6, [r0, #3]; ldrsh r7, [r0, #3]; ldrh r8, [r0, #2]
+# alignment fault (CP15 control A is set): ldr_unaligned 1 0 r0=B+0 r1=44332211 r2=88776655 :: stmia r0, {r1, r2} :: ldr r5, [r0, #1]; ldr r6, [r0, #2]; ldr r7, [r0, #3]
+# alignment fault (CP15 control A is set): strh_unaligned 1 0 r0=B+0 r1=44332211 r2=88776655 r3=AABB :: stmia r0, {r1, r2} :: strh r3, [r0, #1]; str r3, [r0, #6]; ldr r5, [r0]; ldr r6, [r0, #4]
+# alignment fault (CP15 control A is set): ldm_unaligned 1 0 r0=B+0 r1=44332211 r2=88776655 :: stmia r0, {r1, r2}; add r3, r0, #2 :: ldmia r3, {r5, r6}
+ldr_pc_bit0 1 0 r0=B+0 :: :: movs r7, #0; adr r3, 1f; orr r3, r3, #1; str r3, [r0]; ldr pc, [r0]; 1: .word 0x46C02701; .word 0x46C04778; mrs r8, cpsr
+ldm_pc_bit0 1 0 r0=B+0 :: :: movs r7, #0; adr r3, 1f; orr r3, r3, #1; str r3, [r0]; ldmia r0, {pc}; 1: .word 0x46C02701; .word 0x46C04778; mrs r8, cpsr
+mov_pc_bit0 1 0 :: :: movs r7, #0; adr r3, 1f; orr r3, r3, #1; mov pc, r3; 1: .word 0x46C02701; .word 0x46C04778; mrs r8, cpsr
+mul_rd_eq_rm 1 0 r1=7 r2=9 :: :: mul r1, r1, r2
+mul_rd_eq_rm_acc 1 0 r1=7 r2=9 r3=100 :: :: mla r1, r1, r2, r3
+umull_lo_eq_hi 1 0 r1=12345678 r2=9ABCDEF :: :: .word 0xE0833291
+swp_same 1 0 r0=B+0 r1=1234 r2=5A5A5A5A :: str r2, [r0] :: swp r1, r1, [r0]; ldr r5, [r0]
+smc_same_line 1 0 r1=E3A05002 :: :: mov r5, #0; adr r0, 1f; str r1, [r0]; mov r0, r0; 1: mov r5, #1
+smc_far 1 0 r1=E3A05002 :: :: mov r5, #0; adr r0, 1f; str r1, [r0]; b 1f; .space 1016; 1: mov r5, #1

@@ -1,0 +1,71 @@
+# ngbench
+
+Measures instruction timings and checks instruction results **in supervisor
+mode, with interrupts off, on a real N-Gage**, so that ngage-emu's CPU and
+memory timing comes from the hardware. It uses ngpeek's way into the kernel
+(a stub logical device driver that imports a DLL; see `device/ngpeek`), but
+returns its results through a global chunk instead of a timing channel.
+
+## How it works
+
+1. `ngbench.exe` reads the tests from `E:\ngbench\bench.txt`. For each test
+   it writes a small function into a global chunk: it loads r0-r12 from the
+   test's values, runs the setup code, then loops the body (copied
+   `copies` times) `iters` times, and finally stores r0-r12 and the CPSR.
+   `User::IMB_Range` makes the code visible to instruction fetches.
+2. It loads the driver (`NGBENCH.LDD`, which imports `NGBENCHK.DLL`). The
+   kernel calls the driver's factory function in supervisor mode (it runs
+   in undefined mode, CPSR `0x1B`). For each job the DLL turns interrupts
+   off, opens every domain, reads timer 0's counter (26 MHz, counting
+   down), calls the test's function, reads the counter again and puts the
+   CPSR and the domain register back. The factory returns NULL, so the
+   load ends with `KErrNoMemory` and the kernel unloads the driver.
+3. Each test runs with `iters` and with `2 x iters` iterations, three times
+   each, interleaved, and finally once with one iteration for the
+   registers. `E:\ngbench\results.txt` gets, for each test, the six tick
+   counts (`T` lines) and the registers after the single iteration (`R`
+   lines).
+
+One loop iteration takes `(min ticks(2 iters) - min ticks(iters)) / iters`
+timer ticks, so the setup and the call cancel out. With the CPU at 104 MHz
+(MCU DPLL `0x2213`, which the log shows) a tick is 4 cycles; a loop of 32
+NOPs measures 36.00 cycles per iteration (32 + SUBS + a taken BNE).
+
+Nothing is written to hardware. The tests run in kernel mode with
+interrupts off: a test that faults (an unaligned access: CP15 control A is
+set), touches lr or sp, or runs for more than one timer period (15.6 ms)
+restarts the phone. The log names the test that was running.
+
+## Build and run
+
+```
+cmake --preset ngage-release
+cmake --build out/build/ngage-release
+python tests/mkbench.py tests/cpu.txt bench.txt
+ngage-link put bench.txt E:\ngbench\bench.txt
+ngage-link run out/build/ngage-release/ngbench.exe
+ngage-link get E:\ngbench\results.txt
+python tests/analyse.py results.txt
+```
+
+`NGAGESDK` must point at the ngage-toolchain checkout. `mkbench.py`
+assembles the tests with the toolchain's `llvm-mc`; a third argument starts
+the list at the named test (to go on after a test that restarted the
+phone).
+
+## Test files
+
+```
+name copies iters [rN=value ...] :: setup; setup :: body; body
+```
+
+`copies` and `iters` are decimal, register values hex. `B+offset` is an
+address in a 128 KB scratch buffer in the chunk (cacheable, write-back),
+`L+offset` one in the test's own loop (`L+4` is the loop's SUBS, for loads
+into PC). `iters` 0 runs the test once, with one iteration, for code that
+changes itself. The body may use r0-r12, not sp or lr. llvm-mc leaves a BL
+to a label for the linker, so write one as a `.word`; `mkbench.py` refuses
+code that needs relocating.
+
+`tests/cpu.txt`, `cpu2.txt` and `cpu3.txt` are the tests behind the
+measurements in docs/ACCURACY.md.
