@@ -21,7 +21,7 @@ It boots to the home screen and runs games from a memory card.
 | Audio DSP and sound | Works; ring tone volume is a guess |
 | SIM card | A made-up test card |
 | Phone network (cellular DSP) | Simulated cell: signal shows, no calls or SMS |
-| Bluetooth | Stand-in, no connections |
+| Bluetooth | Stand-in, or a host Bluetooth controller passed through; the module's own firmware is being brought up |
 | Battery, charger, power sensors | Fixed values |
 
 Details: [Accuracy and limitations](docs/ACCURACY.md) and [Known issues](docs/KNOWN-ISSUES.md).

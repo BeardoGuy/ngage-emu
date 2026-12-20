@@ -12,6 +12,7 @@
 #define NG_ASIC_H
 
 #include "arm920t.h"
+#include "btmod.h"
 #include "bus.h"
 #include "cell.h"
 #include "mmc.h"
@@ -164,11 +165,8 @@ typedef struct NgAsic
     u64 link_free_at;    /* cycle the serial line is free again */
     u8 adsp_dsp_in[300]; /* frame coming from it, for the log */
     u16 adsp_dsp_in_len;
-    /* Stand-in for the Bluetooth (LPRF) chip on serial bus device 5, see asic.c. */
-    u16 lprf_ctrl, lprf_status, lprf_reason, lprf_hdr;
-    u64 lprf_reset_at, lprf_wake_at;
-    u8 lprf_out[300], lprf_in[300];
-    u16 lprf_in_len, lprf_out_len, lprf_out_pos;
+    /* The Bluetooth module on serial bus device 5, see btmod.h. */
+    NgBtModule bt;
     /* Stand-in for the DSP's side of the MDI mailboxes, see asic.c. */
     u64 dsp_hello_at; /* cycle of the DSP's first message; 0: none due */
     u32 dsp_m2d_msgs; /* MCU-to-DSP messages taken */

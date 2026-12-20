@@ -1,0 +1,43 @@
+/* ngage-emu: the Bluetooth module's processor running its own firmware.
+ *
+ * The LRB-2 module (N430) carries Nokia's Bluetooth chip (BT102, marked
+ * Nokia 4370853), an Infineon radio and a 4 Mbit ST M28R400CB flash. Its
+ * firmware is the 0x25 block of the phone's MCU file (nokiafw.h): ARM
+ * code linked at 0x8010. What is known of the chip comes from that code
+ * alone; see btcpu.c for the memory map and the registers worked out so
+ * far, each marked [IMG] (read from the firmware) or [HYP]. */
+#ifndef NG_BTCPU_H
+#define NG_BTCPU_H
+
+#include "arm920t.h"
+#include "bus.h"
+
+#define NG_BTCPU_FLASH_SIZE 0x80000u /* M28R400CB: 4 Mbit */
+#define NG_BTCPU_APP_BASE   0x8010u  /* where the firmware is linked [IMG] */
+#define NG_BTCPU_RAM_BASE   0x40000u /* [IMG] */
+#define NG_BTCPU_RAM_SIZE   0x8000u  /* [IMG] the start-up code's limit, 0x48000 */
+#define NG_BTCPU_IO_BASE    0x60000u /* [IMG] */
+#define NG_BTCPU_IO_SIZE    0x1000u
+#define NG_BTCPU_HZ         13000000u /* [HYP] half the 26 MHz system clock */
+
+typedef struct NgBtCpu
+{
+    ArmCpu cpu;
+    NgBus bus;
+    u8 flash[NG_BTCPU_FLASH_SIZE];
+    u8 ram[NG_BTCPU_RAM_SIZE];
+    u16 io[NG_BTCPU_IO_SIZE / 2]; /* registers: what was last written [HYP] */
+    u32 io_reads[NG_BTCPU_IO_SIZE / 2], io_writes[NG_BTCPU_IO_SIZE / 2];
+    int log_io;    /* log every register access */
+    int fl_mode;   /* the flash's read mode, see btcpu.c */
+    u8 fl_cmd;     /* first cycle of a two-cycle command */
+    u16 fl_status; /* its status register */
+} NgBtCpu;
+
+/* Sets the module up with firmware fw (size bytes, linked at 0x8010) in
+ * its flash. Returns 0 when it does not fit. */
+int ng_btcpu_init(NgBtCpu *b, const u8 *fw, u32 size);
+void ng_btcpu_reset(NgBtCpu *b);
+ArmStop ng_btcpu_run(NgBtCpu *b, u64 cycles);
+
+#endif

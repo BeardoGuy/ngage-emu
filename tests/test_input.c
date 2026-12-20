@@ -9,6 +9,7 @@ static int failures, checks;
 
 void test_card(int *checks, int *failures);
 void test_modem(int *checks, int *failures);
+void test_bthost(int *checks, int *failures);
 
 #define CHECK(name, got, want)                                               \
     do {                                                                     \
@@ -108,6 +109,7 @@ int main(int argc, char **argv)
 
     test_card(&checks, &failures);
     test_modem(&checks, &failures);
+    test_bthost(&checks, &failures);
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

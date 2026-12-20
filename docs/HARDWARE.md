@@ -176,7 +176,7 @@ The service package's MCU file (`nem440.3c1`) and language pack
 | Part | Layout |
 | --- | --- |
 | File header | byte A2, big-endian u32 length, u32 count, then {tag, length, bytes} fields; C2 and C3 are names ("WD2 BT2", "STARSHIP & BT ALGORITHM", "WD2 ALGORITHM") |
-| Block 0x25 | MCU file only: the Bluetooth module's firmware, not flash contents of the main processor. 15-byte header with its total length at offset 6, then chunks {0x20, u32 length, 0xFF minus the sum of the length bytes, data}. V4.03 and V3.30 carry the same 0x2DD94 bytes [IMG]: ARM code linked at address 0, peripherals at 0x00060700, RAM and stacks at 0x00040000-0x00046F50 (not the UPP_WD2 map), with the strings bt_hw_specific/dev_flash.c, eeprom_emul/dev_eeemu.c, a flash part table naming STM28R400CB (the LRB-2 module's flash) and the version FLL_01_43_00. The N-Gage QD's MCU file carries the same kind of payload as a block 0x21. The header's other bytes are not a plain CRC-32 or byte sum of the data |
+| Block 0x25 | MCU file only: the Bluetooth module's firmware, not flash contents of the main processor. 15-byte header with its total length at offset 6, then chunks {0x20, u32 length, 0xFF minus the sum of the length bytes, data}. V4.03 and V3.30 carry the same 0x2DD94 bytes [IMG]: ARM code (ARM and Thumb) linked at 0x8010, peripherals at 0x00060000-0x000609FF, RAM 0x00040000-0x00047FFF (not the UPP_WD2 map), with the strings bt_hw_specific/dev_flash.c, eeprom_emul/dev_eeemu.c, a flash part table naming STM28R400CB (the LRB-2 module's flash), the version FLL_01_43_00 and the text "V 4_06 / 28-09-00 / LPRF / (c) NMP." The link address follows from the code: its exception handlers (0x81A8-0x81C0) and its table of 7 task stacks (0x35024) only line up at 0x8010. See "Bluetooth module" below. The N-Gage QD's MCU file carries the same kind of payload as a block 0x21. The header's other bytes are not a plain CRC-32 or byte sum of the data |
 | Block 0x14 | flash data: u32 physical address, two's complement of the data's byte sum, u24 length, 0xFF minus the sum of header bytes 1-8, data |
 
 Header fields, from the service package's loader and algorithm files
@@ -997,4 +997,24 @@ CE1", which reads a boot table from the flash. Whether the DA250's ROM
 reads the image's load table that way (TI's bootloader note, SPRA375, is
 not checked yet) and where it starts reading are not known, so the boot
 stays a hypothesis.
+
+## Bluetooth module
+
+The LRB-2 module (N430) runs its own firmware, block 0x25 of the MCU file.
+`ngage-emu btfw nem440.3c1` runs it on an ARM core of its own (btcpu.c);
+`--io` logs every register access, `--break ADDR` stops at an address.
+What the firmware shows of the module [IMG]:
+
+| Part | What the code shows |
+| --- | --- |
+| Memory | flash from 0, RAM 0x40000-0x47FFF; the start-up code copies its data from 0x3551C to 0x40040-0x408C8, clears up to 0x46FA0 and fills its stacks at 0x46F50-0x46FA0 with AAAAAAAA |
+| Boot block | flash 0x0000-0x7FFF is not in the MCU file: [HYP] the module's boot block. The firmware's own vectors branch to 0x40000 + 4 (n - 1), where it copies its vector table (ldr pc, with IRQ at 0x34CA8 and FIQ at 0x34DF4) |
+| Flash | the firmware tells its part by its signature: AMD unlock cycles with 90h, expecting 0020h/00A3h, then 98h expecting 0020h/882Bh, its ST part. Its EEPROM emulation keeps two blocks at flash 0x4000 and 0x6000, inside the boot block area: a block whose first word is F0F0h is valid; with both blocks erased, dev_flash.c line 470 asserts (ASSERT FALSE) and the firmware stops. The assert handler writes "ASSERT failed", the expression, file and line and calls the fatal-error routine (0xEFE0), which writes the code to RAM 0x46FC9, writes 20h to 0x60500 and loops at 0xF000 [HYP: until the module's watchdog restarts it] |
+| Interrupts | controller at 0x607C0: +12h pending IRQ sources, dispatched to handlers by bit mask (0xECF4); +00h pending (write to clear) and +02h mask in the second dispatcher (0xED24); 0x607DC bit 0 IRQ and bit 1 FIQ enables, checked first in the handlers |
+| Timers | 0x60760 (+16h count, +1Ch compare) and 0x60780 (+08h, +18h) take part in the second dispatcher |
+
+So the module's per-phone data (the EEPROM emulation blocks, with its
+Bluetooth address) is not in Nokia's files; the firmware cannot start
+from an erased area. A dump of the module's flash, or the block format
+worked out from dev_flash.c, is needed next.
 

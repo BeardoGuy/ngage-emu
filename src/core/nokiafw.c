@@ -32,7 +32,9 @@ long ng_flash_image_offset(u32 pa)
 }
 
 /* Walks the file; with image set, writes the data blocks into it. */
-static int walk(const u8 *f, size_t size, NgFwInfo *info, u8 *image, char *err, int errlen)
+/* With bt set, also copies the 0x25 block's data (the Bluetooth module's
+ * firmware) into it: at most NG_BT_FW_MAX bytes. */
+static int walk(const u8 *f, size_t size, NgFwInfo *info, u8 *image, u8 *bt, char *err, int errlen)
 {
     size_t p, end;
     u32 i, count;
@@ -86,10 +88,14 @@ static int walk(const u8 *f, size_t size, NgFwInfo *info, u8 *image, char *err, 
                 if (len > size - p - 6 || len > total - got) {
                     goto bad;
                 }
+                if (bt && got + len <= NG_BT_FW_MAX) {
+                    memcpy(bt + got, f + p + 6, len);
+                }
                 p += 6 + (size_t)len;
                 got += len;
             }
             info->has_loader = 1;
+            info->bt_size = total;
         } else if (f[p] == 0x14) {
             u32 pa, len;
             long off;
@@ -140,14 +146,24 @@ bad:
 
 int ng_fw_check(const u8 *file, size_t size, NgFwInfo *info, char *err, int errlen)
 {
-    return walk(file, size, info, NULL, err, errlen);
+    return walk(file, size, info, NULL, NULL, err, errlen);
 }
 
 void ng_fw_apply(const u8 *file, size_t size, u8 *image)
 {
     NgFwInfo info;
     char err[160];
-    walk(file, size, &info, image, err, (int)sizeof err);
+    walk(file, size, &info, image, NULL, err, (int)sizeof err);
+}
+
+u32 ng_fw_bt_firmware(const u8 *file, size_t size, u8 *out)
+{
+    NgFwInfo info;
+    char err[160];
+    if (!walk(file, size, &info, NULL, out, err, (int)sizeof err) || info.bt_size > NG_BT_FW_MAX) {
+        return 0;
+    }
+    return info.bt_size;
 }
 
 /* ---------------------------------------------------------- the coded area

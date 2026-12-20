@@ -8,7 +8,11 @@
  *   ngage-emu imei [IMEI]           show or set the virtual phone's IMEI
  *   ngage-emu cid [CID]             show or set the memory card's CID
  *   ngage-emu modem [auto|off|PORT] find a GSM modem, or set where to look
+ *   ngage-emu bluetooth [off|WHERE] list Bluetooth controllers, or set which
+ *                                   one the phone's Bluetooth uses
  */
+#include "btcpu.h"
+#include "bthost.h"
 #include "card.h"
 #include "crash.h"
 #include "gdbnet.h"
@@ -41,6 +45,10 @@
 /* Where to look for a GSM modem: "auto" (USB serial ports, the default),
  * "off", or a port's name. */
 #define MODEM_FILE "MODEM.txt"
+/* The host's Bluetooth controller the phone's Bluetooth module passes its
+ * HCI packets to (bthost.h): "off" (the module's stand-in, the default),
+ * "usb", "usb:VVVV:PPPP", "hciN" or "tcp:HOST:PORT". */
+#define BLUETOOTH_FILE "BLUETOOTH.txt"
 
 static void usage(void)
 {
@@ -66,7 +74,13 @@ static void usage(void)
             "  ngage-emu modem [auto|off|PORT] look for a GSM modem (SIM800C or another AT modem)\n"
             "                                  and show it; with an argument, set where to look:\n"
             "                                  USB serial ports (auto, the default), nowhere, or\n"
-            "                                  one port such as COM5 or /dev/ttyUSB0 (kept)\n\n"
+            "                                  one port such as COM5 or /dev/ttyUSB0 (kept)\n"
+            "  ngage-emu bluetooth [off|WHERE] list the host's Bluetooth controllers; with an\n"
+            "                                  argument, set which one the phone's Bluetooth\n"
+            "                                  uses: off (a stand-in, the default), usb or\n"
+            "                                  usb:VVVV:PPPP (Windows, a controller bound to\n"
+            "                                  WinUSB), hciN (Linux, a controller that is down)\n"
+            "                                  or tcp:HOST:PORT (H4 packets over TCP) (kept)\n\n"
             "run options:\n"
             "  --headless       no window, run as fast as possible\n"
             "  --cycles N       stop after N CPU cycles\n"
@@ -78,6 +92,8 @@ static void usage(void)
             "                   if one is found, or the kept one)\n"
             "  --modem WHERE    look for a GSM modem auto, off or on one port, for this\n"
             "                   run only (see ngage-emu modem)\n"
+            "  --bluetooth WHERE  the host's Bluetooth controller for this run only (see\n"
+            "                   ngage-emu bluetooth)\n"
             "  --cid CID        use this memory card CID for this run only (otherwise an\n"
             "                   \"(MMC-ID ...)\" in the card's name, or the kept one; an\n"
             "                   ECP-protected game's own card token goes into it)\n"
@@ -356,6 +372,44 @@ static int cmd_modem(const char *value)
     }
     describe_modem(&info, port, baud, desc, sizeof desc);
     printf("GSM modem: %s\nIMEI %s (the phone uses it while the modem is attached)\n", desc, info.imei);
+    return 0;
+}
+
+/* Which host Bluetooth controller to use: the kept setting, "off" if none. */
+static void load_bluetooth_setting(char *out, size_t cap)
+{
+    if (!load_setting(BLUETOOTH_FILE, out, cap) || !out[0]) {
+        SDL_strlcpy(out, "off", cap);
+    }
+}
+
+static int cmd_bluetooth(const char *value)
+{
+    char where[96], list[1024], err[256];
+    NgBtHostLink *link;
+    if (value) {
+        if (!value[0] || strlen(value) >= sizeof where) {
+            fprintf(stderr, "ngage-emu bluetooth: give off, usb, usb:VVVV:PPPP, hciN or tcp:HOST:PORT\n");
+            return 1;
+        }
+        if (!save_setting(BLUETOOTH_FILE, value)) {
+            return 1;
+        }
+    }
+    load_bluetooth_setting(where, sizeof where);
+    printf("Bluetooth controllers the phone can use:%s\n%s", ng_bthost_list(list, (int)sizeof list) ? "" : " none",
+           list);
+    if (!SDL_strcasecmp(where, "off")) {
+        printf("Bluetooth: off (the module's stand-in: start-up tests pass, no radio)\n");
+        return 0;
+    }
+    link = ng_bthost_open(where, err, (int)sizeof err);
+    if (!link) {
+        printf("Bluetooth: %s cannot be used: %s (the stand-in is used instead)\n", where, err);
+        return 1;
+    }
+    printf("Bluetooth: %s\n", ng_bthost(link)->name);
+    ng_bthost_close(link);
     return 0;
 }
 
@@ -934,6 +988,87 @@ static int hex_digit(char ch)
     return -1;
 }
 
+/* Runs the Bluetooth module's firmware on its own and shows where it
+ * stops and which registers it used. */
+static int cmd_btfw(int argc, char **argv)
+{
+    NgBtCpu *b;
+    NgFwInfo info;
+    const char *file = NULL;
+    u64 cycles = 13000000ull;
+    int i, trace = 0, io_log = 0, nbreak = 0;
+    u32 breaks[8];
+    size_t size = 0;
+    u8 *data, *fw;
+    u32 n;
+    char err[200];
+    ArmStop stop;
+    for (i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--trace")) {
+            trace = 1;
+        } else if (!strcmp(argv[i], "--io")) {
+            io_log = 1;
+        } else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) {
+            cycles = strtoull(argv[++i], NULL, 0);
+        } else if (!strcmp(argv[i], "--break") && i + 1 < argc && nbreak < 8) {
+            breaks[nbreak++] = (u32)strtoul(argv[++i], NULL, 0);
+        } else if (!file && argv[i][0] != '-') {
+            file = argv[i];
+        } else {
+            usage();
+            return 1;
+        }
+    }
+    if (!file) {
+        fprintf(stderr, "ngage-emu btfw: give the phone's MCU file (such as nem440.3c1)\n");
+        return 1;
+    }
+    data = (u8 *)SDL_LoadFile(file, &size);
+    if (!data || !ng_fw_check(data, size, &info, err, (int)sizeof err)) {
+        fprintf(stderr, "%s: %s\n", file, data ? err : SDL_GetError());
+        SDL_free(data);
+        return 1;
+    }
+    fw = (u8 *)malloc(NG_BT_FW_MAX);
+    b = (NgBtCpu *)malloc(sizeof *b);
+    n = fw ? ng_fw_bt_firmware(data, size, fw) : 0;
+    SDL_free(data);
+    if (!n || !b || !ng_btcpu_init(b, fw, n)) {
+        fprintf(stderr, "%s: no Bluetooth module firmware in it\n", file);
+        free(fw);
+        free(b);
+        return 1;
+    }
+    free(fw);
+    printf("Bluetooth module firmware: %u bytes\n", (unsigned)n);
+    b->log_io = io_log;
+    b->cpu.trace = trace;
+    if (trace) {
+        ng_log_set_level(NG_LOG_TRACE);
+    }
+    for (i = 0; i < nbreak; i++) {
+        arm_bp_add(&b->cpu, breaks[i]);
+    }
+    stop = ng_btcpu_run(b, cycles);
+    printf("stopped (%d) after %llu cycles at pc %08X\n", (int)stop, (unsigned long long)b->cpu.cycles, b->cpu.pc);
+    arm_dump(&b->cpu);
+    printf("stack:");
+    for (n = 0; n < 16; n++) {
+        u32 w = 0;
+        arm_peek(&b->cpu, b->cpu.r[13] + 4 * n, 4, &w);
+        printf(" %08X", w);
+    }
+    printf("\n");
+    for (n = 0; n < NG_BTCPU_IO_SIZE / 2; n++) {
+        if (b->io_reads[n] || b->io_writes[n]) {
+            printf("  %05X  %8u reads %8u writes  last %04X\n", (unsigned)(NG_BTCPU_IO_BASE + 2 * n),
+                   (unsigned)b->io_reads[n], (unsigned)b->io_writes[n], b->io[n]);
+        }
+    }
+    free(b);
+    return 0;
+}
+
 static int cmd_adsp(int argc, char **argv)
 {
     NgMachine *m;
@@ -1217,6 +1352,8 @@ static int cmd_run(int argc, char **argv)
 {
     NgHostOptions opt;
     const char *app_dir = NULL, *imei_arg = NULL, *cid_arg = NULL, *shot = NULL, *modem_arg = NULL;
+    const char *bt_arg = NULL;
+    NgBtHostLink *bt_link = NULL;
     const char *app = NULL, *recognizer = NULL;
     char *default_recognizer = NULL;
     char imei[NG_IMEI_DIGITS + 1], err[256], cid_hex[2 * NG_CID_BYTES + 1], cid_desc[160];
@@ -1291,6 +1428,8 @@ static int cmd_run(int argc, char **argv)
             imei_arg = argv[++i];
         } else if (!strcmp(argv[i], "--modem") && i + 1 < argc) {
             modem_arg = argv[++i];
+        } else if (!strcmp(argv[i], "--bluetooth") && i + 1 < argc) {
+            bt_arg = argv[++i];
         } else if (!strcmp(argv[i], "--cid") && i + 1 < argc) {
             cid_arg = argv[++i];
         } else if (!strcmp(argv[i], "--wav") && i + 1 < argc) {
@@ -1566,6 +1705,20 @@ static int cmd_run(int argc, char **argv)
     if (trace_mmcif && !ng_machine_trace_mmcif(m, err, (int)sizeof err)) {
         ng_log(NG_LOG_WARN, "--trace-mmcif: %s", err);
     }
+    {
+        char where[96];
+        if (bt_arg) {
+            SDL_strlcpy(where, bt_arg, sizeof where);
+        } else {
+            load_bluetooth_setting(where, sizeof where);
+        }
+        bt_link = ng_bthost_open(where, err, (int)sizeof err);
+        if (bt_link) {
+            ng_bt_attach(&m->asic.bt, ng_bthost(bt_link));
+        } else if (err[0]) {
+            ng_log(NG_LOG_WARN, "Bluetooth: %s cannot be used: %s; the module's stand-in answers", where, err);
+        }
+    }
     ng_crash_watch(m);
     code = ng_host_run(m, &opt);
     ng_crash_watch(NULL);
@@ -1579,6 +1732,8 @@ static int cmd_run(int argc, char **argv)
         ng_log(NG_LOG_WARN, "memory card not written back: %s", err);
     }
     SDL_free(flash);
+    ng_bt_attach(&m->asic.bt, NULL);
+    ng_bthost_close(bt_link);
     ng_machine_free(m);
     free(m);
     ng_card_free(&card);
@@ -1619,6 +1774,12 @@ int main(int argc, char **argv)
     }
     if (!strcmp(argv[1], "modem") && argc <= 3) {
         return cmd_modem(argc == 3 ? argv[2] : NULL);
+    }
+    if (!strcmp(argv[1], "btfw")) {
+        return cmd_btfw(argc - 2, argv + 2);
+    }
+    if (!strcmp(argv[1], "bluetooth") && argc <= 3) {
+        return cmd_bluetooth(argc == 3 ? argv[2] : NULL);
     }
     {
         SDL_PathInfo pi;

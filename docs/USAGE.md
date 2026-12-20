@@ -117,6 +117,37 @@ and other devices' USB ports are never probed unless named. The modem is
 not used for anything else yet: the phone's network is still the
 simulated cell.
 
+## Bluetooth
+
+The phone's Bluetooth module answers its start-up tests with a stand-in,
+which has no radio. To give the phone real Bluetooth, hand it one of the
+host's Bluetooth controllers: the phone's own Bluetooth software (Symbian's
+stack) then drives that controller directly, with HCI packets, as it
+drives its module. The controller is the phone's alone while it runs.
+
+```text
+ngage-emu bluetooth                 # list the controllers the phone can use
+ngage-emu bluetooth usb             # Windows: the first USB controller bound to WinUSB
+ngage-emu bluetooth usb:0A12:0001   # Windows: the one with this USB vendor and product id
+ngage-emu bluetooth hci0            # Linux: controller hci0 (it must be down)
+ngage-emu bluetooth tcp:HOST:PORT   # a controller another program serves as H4 over TCP
+ngage-emu bluetooth off             # the stand-in again (the default)
+```
+
+`--bluetooth WHERE` does the same for one run. On Windows the controller
+must be bound to the WinUSB driver (Zadig does this), which takes it away
+from Windows until its own driver is put back: use a spare USB Bluetooth
+dongle, not the PC's built-in controller. Intel's built-in controllers
+also need their firmware loaded by their own driver before they answer
+standard HCI. On Linux, take the controller down first (`btmgmt -i hci0
+power off` or `hciconfig hci0 down`) and run the emulator with the
+CAP_NET_ADMIN capability (or as root).
+
+What passes: commands, events and ACL data. Nokia's own commands (the
+module firmware's self-tests) are still answered by the stand-in. Voice
+over SCO does not pass: the phone sends it on PCM lines to its module,
+which are not modelled. The phone uses the controller's Bluetooth address.
+
 ## Application launch
 
 Stage an `.exe` or `.app` on a temporary card:
