@@ -1002,19 +1002,22 @@ stays a hypothesis.
 
 The LRB-2 module (N430) runs its own firmware, block 0x25 of the MCU file.
 `ngage-emu btfw nem440.3c1` runs it on an ARM core of its own (btcpu.c);
-`--io` logs every register access, `--break ADDR` stops at an address.
-What the firmware shows of the module [IMG]:
+`--io` logs every register access, `--break ADDR` stops at an address,
+`--peek ADDR` prints memory at the stop, `--format` gives it formatted
+EEPROM blocks (below). What the firmware shows of the module [IMG]:
 
 | Part | What the code shows |
 | --- | --- |
 | Memory | flash from 0, RAM 0x40000-0x47FFF; the start-up code copies its data from 0x3551C to 0x40040-0x408C8, clears up to 0x46FA0 and fills its stacks at 0x46F50-0x46FA0 with AAAAAAAA |
 | Boot block | flash 0x0000-0x7FFF is not in the MCU file: [HYP] the module's boot block. The firmware's own vectors branch to 0x40000 + 4 (n - 1), where it copies its vector table (ldr pc, with IRQ at 0x34CA8 and FIQ at 0x34DF4) |
-| Flash | the firmware tells its part by its signature: AMD unlock cycles with 90h, expecting 0020h/00A3h, then 98h expecting 0020h/882Bh, its ST part. Its EEPROM emulation keeps two blocks at flash 0x4000 and 0x6000, inside the boot block area: a block whose first word is F0F0h is valid; with both blocks erased, dev_flash.c line 470 asserts (ASSERT FALSE) and the firmware stops. The assert handler writes "ASSERT failed", the expression, file and line and calls the fatal-error routine (0xEFE0), which writes the code to RAM 0x46FC9, writes 20h to 0x60500 and loops at 0xF000 [HYP: until the module's watchdog restarts it] |
-| Interrupts | controller at 0x607C0: +12h pending IRQ sources, dispatched to handlers by bit mask (0xECF4); +00h pending (write to clear) and +02h mask in the second dispatcher (0xED24); 0x607DC bit 0 IRQ and bit 1 FIQ enables, checked first in the handlers |
-| Timers | 0x60760 (+16h count, +1Ch compare) and 0x60780 (+08h, +18h) take part in the second dispatcher |
+| Flash | the firmware tells its part by its signature: AMD unlock cycles with 90h, expecting 0020h/00A3h, then 98h expecting 0020h/882Bh, its ST part. The assert handler (0xA3E4) writes "ASSERT failed", the expression, file and line and calls the fatal-error routine (0xEFE0), which writes the code to RAM 0x46FC9, writes 20h to 0x60500 and loops at 0xF000 [HYP: until the module's watchdog restarts it] |
+| EEPROM emulation | two 8 KB blocks at flash 0x4000 and 0x6000, inside the boot block area, so not in Nokia's files. Block header: +00h F0F0h, +02h state, +04h 0001h, +0Ch erase count (32 bits), +10h, +12h, +14h (32 bits), +18h 0001h in the block in use. The state word loses one bit per step (A05C finds the highest clear bit): FFFEh formatted, FFF8h in use, FFF0h and FFD0h two steps of moving to the other block (the signatures at 0x34EF4). Formatting a block (0xA120) clears bit 6, erases, writes F0F0h, counts the erase and clears bit 0. If the first two words of both blocks are FFFFh, dev_flash.c line 470 asserts; if no block is in use and neither move can be finished, dev_eeemu.c line 525 asserts. `--format` writes one block in use and one formatted, both empty [HYP: what a new module holds before its data is written; the real blocks hold the Bluetooth address and other per-phone data] |
+| Interrupts | controller at 0x607C0: +12h pending IRQ sources, +00h a second set of sources (write to clear) with mask +02h; 0x607DC bit 0 IRQ and bit 1 FIQ enables. Handlers sit in lists (0x4181C + 4: IRQ, by bit of +12h; + 8: by bit of +00h), each node {next, handler, mask}. +12h: 80h 0xEE6C (0x607E0), 40h 0xEDCC, 20h 0xEDFC (a third list, 0x60600), 10h 0xED24 (the +00h list), 04h 0xEE3C. +00h: 4000h 0x853C (0x60780 done), 2000h 0x86C4 (0x60760 past its mark), 20h 0x86DC, 10h 0x85E8, 2 0x8A58 and 0x8920 (all three 0x60640) |
+| Bluetooth clock | 0x60240 [HYP: as modelled]: +00h bit 0 starts it; +02h counts microseconds down from +12h (311: 312 us per tick of 312.5 us); each reload steps the 28-bit native clock at +14h/+16h; +18h/+1Ah a second clock read the same way [HYP: the piconet clock, offset by +20h/+22h]. The firmware reads each pair until two reads agree, and waits at start-up for an odd tick with the count under 100 |
+| Radio link | 0x608C0 [HYP: to the radio, the PMB4626]: +10h data, +14h control, +16h written FFh to send; bit 0 of +16h is busy and the firmware waits for it to clear. Modelled as finishing at once |
+| Phone link | [HYP] 0x60640: in its handlers bits 15-14 of +00h tell a finished receive (11b) from a finished send (10b) and bits 13-0 hold the length (up to 0x206); the bytes move by DMA through 0x60760 (+10h start, +16h address now, +1Ch mark) and 0x60780 (+08h bit 4 running, +18h count). Not yet modelled |
 
-So the module's per-phone data (the EEPROM emulation blocks, with its
-Bluetooth address) is not in Nokia's files; the firmware cannot start
-from an erased area. A dump of the module's flash, or the block format
-worked out from dev_flash.c, is needed next.
-
+With `--format` the firmware gets through its start-up (EEPROM, clock,
+radio set-up) and settles in its scheduler, which writes 5 to 0x60704
+[HYP: a sleep request] while it waits. The next step is the phone link,
+so that HCI from the phone reaches the firmware.

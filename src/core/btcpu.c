@@ -28,11 +28,38 @@
 
 #include <string.h>
 
+/* [HYP] 0x60240: the Bluetooth clock. Writing bit 0 of +0 starts it. +2
+ * counts microseconds down from +12h (311: 312 us, a Bluetooth clock tick
+ * of 312.5 us) and reloads; each reload steps the native clock, the 28
+ * bits at +14h (low) and +16h (high). +18h/+1Ah read the native clock
+ * plus +20h/+22h [HYP: the piconet clock and its offset]. The firmware
+ * reads each pair until two reads agree, and its start-up waits for an
+ * odd tick with the count under 100. */
+static void clk_update(NgBtCpu *b)
+{
+    u16 *r = b->io + 0x240 / 2;
+    if (r[0] & 1u) {
+        u32 period = r[0x12 / 2] + 1u;
+        u64 us = (b->cpu.cycles - b->clk_start) * 1000000u / NG_BTCPU_HZ;
+        u32 clkn = (b->clk_base + (u32)(us / period)) & 0x0FFFFFFFu;
+        u32 clk = (clkn + ((u32)r[0x22 / 2] << 16 | r[0x20 / 2])) & 0x0FFFFFFFu;
+        r[0x02 / 2] = (u16)(r[0x12 / 2] - (u32)(us % period));
+        r[0x14 / 2] = (u16)clkn;
+        r[0x16 / 2] = (u16)(clkn >> 16);
+        r[0x18 / 2] = (u16)clk;
+        r[0x1A / 2] = (u16)(clk >> 16);
+    }
+}
+
 static u32 io_read(void *ctx, u32 off, int size)
 {
     NgBtCpu *b = (NgBtCpu *)ctx;
     u32 i = (off & (NG_BTCPU_IO_SIZE - 1u)) >> 1;
-    u32 v = b->io[i];
+    u32 v;
+    if (off >= 0x240u && off < 0x260u) {
+        clk_update(b);
+    }
+    v = b->io[i];
     if (size == 4 && i + 1u < NG_BTCPU_IO_SIZE / 2) {
         v |= (u32)b->io[i + 1] << 16;
     } else if (size == 1) {
@@ -58,6 +85,15 @@ static void io_write(void *ctx, u32 off, u32 v, int size)
         }
     }
     b->io_writes[i]++;
+    /* [HYP] the serial link at 0x608C0 (the radio's?): writing +16h
+     * starts a transfer, bit 0 there is busy; it finishes at once */
+    if (off == 0x8D6u) {
+        b->io[i] &= (u16)~1u;
+    }
+    if (off == 0x240u && (v & 1u)) {
+        b->clk_base = (u32)b->io[0x256 / 2] << 16 | b->io[0x254 / 2];
+        b->clk_start = b->cpu.cycles;
+    }
     if (b->log_io) {
         ng_log(NG_LOG_INFO, "btcpu: pc %08X write %05X (%d) = %X", b->cpu.pc, NG_BTCPU_IO_BASE + off, size, v);
     }
@@ -226,6 +262,32 @@ int ng_btcpu_init(NgBtCpu *b, const u8 *fw, u32 size)
     b->cpu.idle_pc = 0;
     ng_btcpu_reset(b);
     return 1;
+}
+
+static void put16(u8 *p, u16 v)
+{
+    p[0] = (u8)v;
+    p[1] = (u8)(v >> 8);
+}
+
+void ng_btcpu_format_eeprom(NgBtCpu *b)
+{
+    u8 *a = b->flash + NG_BTCPU_EE_BASE;
+    u8 *s = a + NG_BTCPU_EE_SIZE;
+    memset(a, 0xFF, 2 * NG_BTCPU_EE_SIZE);
+    /* the block in use: marker, state FFF8h, 0001h, erase count 1, and
+     * 0001h at +18h, as the start-up code looks for them */
+    put16(a, 0xF0F0u);
+    put16(a + 2, 0xFFF8u);
+    put16(a + 4, 0x0001u);
+    put16(a + 0xC, 1);
+    put16(a + 0xE, 0);
+    put16(a + 0x18, 0x0001u);
+    /* the spare: formatted, state FFFEh */
+    put16(s, 0xF0F0u);
+    put16(s + 2, 0xFFFEu);
+    put16(s + 0xC, 1);
+    put16(s + 0xE, 0);
 }
 
 ArmStop ng_btcpu_run(NgBtCpu *b, u64 cycles)

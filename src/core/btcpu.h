@@ -18,6 +18,8 @@
 #define NG_BTCPU_RAM_SIZE   0x8000u  /* [IMG] the start-up code's limit, 0x48000 */
 #define NG_BTCPU_IO_BASE    0x60000u /* [IMG] */
 #define NG_BTCPU_IO_SIZE    0x1000u
+#define NG_BTCPU_EE_BASE    0x4000u /* EEPROM emulation, two blocks [IMG] */
+#define NG_BTCPU_EE_SIZE    0x2000u
 #define NG_BTCPU_HZ         13000000u /* [HYP] half the 26 MHz system clock */
 
 typedef struct NgBtCpu
@@ -32,12 +34,16 @@ typedef struct NgBtCpu
     int fl_mode;   /* the flash's read mode, see btcpu.c */
     u8 fl_cmd;     /* first cycle of a two-cycle command */
     u16 fl_status; /* its status register */
+    u64 clk_start; /* CPU cycle the Bluetooth clock (0x60240) started */
+    u32 clk_base;  /* its native clock then */
 } NgBtCpu;
 
 /* Sets the module up with firmware fw (size bytes, linked at 0x8010) in
  * its flash. Returns 0 when it does not fit. */
 int ng_btcpu_init(NgBtCpu *b, const u8 *fw, u32 size);
 void ng_btcpu_reset(NgBtCpu *b);
+/* [HYP] Two freshly formatted EEPROM emulation blocks (see btcpu.c). */
+void ng_btcpu_format_eeprom(NgBtCpu *b);
 ArmStop ng_btcpu_run(NgBtCpu *b, u64 cycles);
 
 #endif

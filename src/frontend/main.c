@@ -80,7 +80,12 @@ static void usage(void)
             "                                  uses: off (a stand-in, the default), usb or\n"
             "                                  usb:VVVV:PPPP (Windows, a controller bound to\n"
             "                                  WinUSB), hciN (Linux, a controller that is down)\n"
-            "                                  or tcp:HOST:PORT (H4 packets over TCP) (kept)\n\n"
+            "                                  or tcp:HOST:PORT (H4 packets over TCP) (kept)\n"
+            "  ngage-emu btfw MCUFILE [--cycles N] [--format] [--io] [--trace]\n"
+            "                 [--break ADDR] [--peek ADDR]\n"
+            "                                  run the Bluetooth module's firmware (block\n"
+            "                                  0x25 of the MCU file) on its own and show\n"
+            "                                  where it stops and its register use\n\n"
             "run options:\n"
             "  --headless       no window, run as fast as possible\n"
             "  --cycles N       stop after N CPU cycles\n"
@@ -996,7 +1001,8 @@ static int cmd_btfw(int argc, char **argv)
     NgFwInfo info;
     const char *file = NULL;
     u64 cycles = 13000000ull;
-    int i, trace = 0, io_log = 0, nbreak = 0;
+    int i, trace = 0, io_log = 0, nbreak = 0, format = 0, npeek = 0;
+    u32 peeks[8];
     u32 breaks[8];
     size_t size = 0;
     u8 *data, *fw;
@@ -1010,6 +1016,10 @@ static int cmd_btfw(int argc, char **argv)
             io_log = 1;
         } else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) {
             cycles = strtoull(argv[++i], NULL, 0);
+        } else if (!strcmp(argv[i], "--peek") && i + 1 < argc && npeek < 8) {
+            peeks[npeek++] = (u32)strtoul(argv[++i], NULL, 0);
+        } else if (!strcmp(argv[i], "--format")) {
+            format = 1;
         } else if (!strcmp(argv[i], "--break") && i + 1 < argc && nbreak < 8) {
             breaks[nbreak++] = (u32)strtoul(argv[++i], NULL, 0);
         } else if (!file && argv[i][0] != '-') {
@@ -1046,12 +1056,24 @@ static int cmd_btfw(int argc, char **argv)
     if (trace) {
         ng_log_set_level(NG_LOG_TRACE);
     }
+    if (format) {
+        ng_btcpu_format_eeprom(b);
+    }
     for (i = 0; i < nbreak; i++) {
         arm_bp_add(&b->cpu, breaks[i]);
     }
     stop = ng_btcpu_run(b, cycles);
     printf("stopped (%d) after %llu cycles at pc %08X\n", (int)stop, (unsigned long long)b->cpu.cycles, b->cpu.pc);
     arm_dump(&b->cpu);
+    for (i = 0; i < npeek; i++) {
+        printf("%08X:", peeks[i]);
+        for (n = 0; n < 8; n++) {
+            u32 w = 0;
+            arm_peek(&b->cpu, peeks[i] + 4 * n, 4, &w);
+            printf(" %08X", w);
+        }
+        printf("\n");
+    }
     printf("stack:");
     for (n = 0; n < 16; n++) {
         u32 w = 0;
