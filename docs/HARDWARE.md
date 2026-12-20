@@ -75,6 +75,26 @@ word 03 = 0010; which of the two the Am29N643G really returns is open
 (the Am29BDS643G data sheet lists 227E/2202/2200, which this board does
 not accept).
 
+[DEV] ngbench wrote the AMD autoselect sequence to each chip through the
+kernel's mappings and read words 00, 01, 0E, 0F, 03 and 02, then reset with
+F0 (device/ngbench/tests/flashid.txt). The phone ran on afterwards, but the
+answers are not IDs:
+
+| Chip (address used) | Words 00, 01, 0E, 0F, 03, 02 | After F0 |
+| --- | --- | --- |
+| 0 (0x50600000, cached ROM) | 0001 in every word | 0001 |
+| 2 (0x50B00000, cached ROM) | 0001 in every word | 0001 |
+| 1 (0x59800000, the C: mapping) | 0000 0000 0040 0A0E 0000 0000 | 00F0 |
+
+The emulator gives 0001 257E 2502 2500 0010 0000 for all three. [HYP] The
+cached reads are line fills, which the chips answer in burst mode, and a
+burst in autoselect repeats word 00 (the manufacturer, 0001 = AMD) at
+every address; the reset then did not reach the chip before the next
+fill. The C: mapping returning the value last written suggests the bus
+kept it, not that a chip answered. A clean reading needs an uncached,
+non-burst mapping of each chip; this was not tried, because the phone
+runs from these chips. The emulator's IDs stay [HYP].
+
 ## Nokia firmware files
 
 The service package's MCU file (`nem440.3c1`) and language pack
