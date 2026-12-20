@@ -302,6 +302,7 @@
 
 #include <string.h>
 
+#include "imei.h"
 #include "keys.h"
 #include "log.h"
 
@@ -707,6 +708,27 @@ static void lprf_write(NgAsic *a, u32 reg, u16 v);
 #define UEM_RTC_MIN       0x32u
 #define UEM_RTC_HOUR      0x33u
 
+/* UEM IMEI [ROM: Hw_sec.c]. ENOS reads UEM registers 0x1B-0x1E, all 16
+ * bits (Hw_uem.c's logical registers 0x1B-0x1E, the table at 0x516CDAC8),
+ * as 8 bytes, high byte first (0x514BF958). It compares them with the first
+ * 8 bytes of the IMEI in the security record in flash (see the on-chip ROM
+ * routines below); when they differ the phone takes its IMEI as unknown,
+ * all 0xF digits, which the *#06# note shows as question marks
+ * (0x514BF528, 0x514BFC7C). At start-up, when they are not all zero, it
+ * loads the record's first 8 bytes into UEM registers 0x19-0x1A
+ * (0x514BF460). [HYP] The UEM's own copy of the IMEI reads there, as
+ * ng_imei_to_bcd gives it; what ENOS writes to register 0x1B (the
+ * EAR_DATA loop-back, see above) goes to another register, kept apart. */
+#define UEM_IMEI      0x1Bu
+#define UEM_IMEI_REGS 4u
+
+static u32 uem_imei(const NgAsic *a, u32 n)
+{
+    unsigned char bcd[NG_IMEI_BCD_BYTES];
+    ng_imei_to_bcd(a->imei, bcd);
+    return ((u32)bcd[2 * n] << 8) | bcd[2 * n + 1];
+}
+
 static u64 rtc_seconds(const NgAsic *a)
 {
     return a->rtc_start + a->clock32k / 32768u;
@@ -721,6 +743,9 @@ static void sbus_command(NgAsic *a, u16 cmd)
         }
         if (sbus_index(cmd) == NG_UEM_ADC_RESULT) {
             v = uem_adc(a);
+        }
+        if (a->imei && sbus_index(cmd) - UEM_REG(UEM_IMEI) < UEM_IMEI_REGS) {
+            v = uem_imei(a, sbus_index(cmd) - UEM_REG(UEM_IMEI));
         }
         if ((sbus_index(cmd) & 0x1E0u) == LPRF_BASE) {
             v = lprf_read(a, sbus_index(cmd) & 0x1Fu);
@@ -2885,13 +2910,67 @@ static void onchip_write(void *ctx, u32 off, u32 v, int size)
  * caller. The routines are thin leaf helpers; the kernel's own checks tell
  * us when an emulation is right (if it is wrong the boot stalls or faults).
  *
- * +CF4: the first routine the boot hits. The kernel copies a 0x28-byte
- * record from flash into a buffer, calls this with (buffer, count, ...),
- * takes the low byte of the result as a validity flag, then runs its own
- * additive checksum (0x514BF7F8) over the record's first 0x26 bytes and
- * compares it with the 16-bit value stored at offset 0x26. The record in
- * the emulator is the genuine firmware record, so returning 1 (valid) lets
- * the kernel accept it. [HYP] */
+ * +CF4: decrypts records in place [ROM: Hw_sec.c, 0x514BEF40 calls the
+ * entry the chip variant picks from the table at 0x516CD986, with (buffer,
+ * length, key schedule, mode)]. The routine is the phone's own secret, so
+ * the emulator's phone keeps its records in plain text and leaves the
+ * buffer as it is. The one it is seen with is the 0x28-byte security
+ * record at flash 0x13A (0x514BF8C4), which a phone's service software
+ * writes for its chip and the firmware files do not have, so it is erased
+ * in an installed image. ENOS checks it with an additive checksum of its
+ * first 0x26 bytes, stored high byte first at 0x26 (0x514BF7F8), and else
+ * takes every item in it as all ones. Items, by the code that reads them:
+ * 0x00-0x07 a value ENOS loads into the UEM at start-up (0x514BF460),
+ * 0x08-0x0C the security code, BCD, two ASCII digits a byte, padded
+ * (0x514BF5A0), 0x0D-0x1C the IMEI (0x514BF528; ng_imei_to_bcd's 8 bytes,
+ * which must match the UEM's copy, see uem_imei), 0x1D-0x20 another item
+ * (0x514BF5F4). An erased record is given back as the emulator's own: the
+ * IMEI, the factory security code 12345 [HYP: padded with zeros], zeros
+ * elsewhere [HYP]. A record from a real phone's flash is encrypted for its
+ * chip and fails the checksum here. */
+#define SEC_RECORD_LEN  0x28u
+#define SEC_RECORD_MODE 0x20u
+#define SEC_CODE        0x08u
+#define SEC_IMEI        0x0Du
+#define SEC_SUM         0x26u
+
+static void security_record(const NgAsic *a, u8 rec[SEC_RECORD_LEN])
+{
+    static const u8 code[] = { 0x12, 0x34, 0x50, 0x00, 0x00 }; /* "12345" */
+    u32 i, sum = 0;
+    memset(rec, 0, SEC_RECORD_LEN);
+    memcpy(rec + SEC_CODE, code, sizeof code);
+    ng_imei_to_bcd(a->imei, rec + SEC_IMEI);
+    for (i = 0; i < SEC_SUM; i++) {
+        sum += rec[i];
+    }
+    rec[SEC_SUM] = (u8)(sum >> 8);
+    rec[SEC_SUM + 1] = (u8)sum;
+}
+
+/* The decryption of an erased security record (see above). The buffer is
+ * in the on-chip RAM, so it is read and written as the routine would, by
+ * the CPU through the MMU. */
+static void rom_decrypt(NgAsic *a, ArmCpu *c)
+{
+    u8 rec[SEC_RECORD_LEN];
+    u32 i;
+    if (c->r[1] != SEC_RECORD_LEN || c->r[3] != SEC_RECORD_MODE || !a->imei) {
+        return;
+    }
+    for (i = 0; i < SEC_RECORD_LEN; i++) {
+        if (arm_read(c, c->r[0] + i, 1, 0) != 0xFFu || c->abort) {
+            c->abort = 0;
+            return;
+        }
+    }
+    security_record(a, rec);
+    for (i = 0; i < SEC_RECORD_LEN && !c->abort; i++) {
+        arm_write(c, c->r[0] + i, rec[i], 1, 0);
+    }
+    c->abort = 0;
+}
+
 static int rom_hle(ArmCpu *c, void *ctx, u32 off)
 {
     NgAsic *a = (NgAsic *)ctx;
@@ -2902,7 +2981,8 @@ static int rom_hle(ArmCpu *c, void *ctx, u32 off)
     }
     switch (off) {
     case 0xCF4u:
-        c->r[0] = 1u; /* record is valid */
+        rom_decrypt(a, c);
+        c->r[0] = 1u;
         break;
     default:
         ng_log(seen ? NG_LOG_DEBUG : NG_LOG_INFO,
@@ -3325,6 +3405,7 @@ void ng_asic_reset(NgAsic *a)
     ArmCpu *cpu = a->cpu;
     u16 *fb = a->lcd_fb;
     u32 pixels = a->lcd_pixels;
+    const char *imei = a->imei;
     u64 rtc = rtc_seconds(a);       /* the UEM clock runs on */
     u32 battery[3], keys = a->keys; /* the keys stay held */
     /* [HYP] Everything reads as zero after reset until measured. */
@@ -3337,6 +3418,7 @@ void ng_asic_reset(NgAsic *a)
     a->cpu = cpu;
     a->lcd_fb = fb;
     a->lcd_pixels = pixels;
+    a->imei = imei;
     /* [HYP] the panel's window is the whole screen until set */
     a->lcd_x1 = NG_LCD_COLS - 1;
     a->lcd_y1 = (u16)(pixels ? pixels / NG_LCD_COLS - 1 : 0);

@@ -178,6 +178,7 @@ typedef struct NgAsic
     NgCell cell;             /* the GSM cell it receives (cell.h) */
     u32 cell_dropped;        /* cell messages the full ring had no room for */
     u8 rom_seen[128];        /* on-chip ROM entries already reported, one bit a word */
+    const char *imei;        /* the phone's IMEI, 15 digits (set by the machine; NULL: none) */
     NgMmc mmc;               /* MMC host controller 0x120600, see mmc.h */
     /* SIM interface and card, see asic.c */
     NgSimCard sim;

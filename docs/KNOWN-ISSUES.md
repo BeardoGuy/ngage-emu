@@ -4,63 +4,6 @@ These are problems seen when running the phone, kept here until they are fixed.
 Each entry says what was seen and what is known about it. A cause marked [HYP]
 is a guess that has not been checked against the ROM.
 
-## *#06# shows ???????? instead of the IMEI
-
-Typing `*#06#` opens the IMEI note, but it shows question marks instead of the
-virtual phone's IMEI (set with `ngage-emu imei`).
-
-- The configured value is held in `m->imei`, but nothing currently supplies
-  it to the guest. The guest's identity source and the reason for the question
-  marks are not yet established. [HYP] The cellular side may supply it over
-  PhoNet; this has not been demonstrated.
-- [ROM] `PhoneParser.dll` tests for the literal `*#06#` at 0x50C91308;
-  the matching path at 0x50C911A8 sets parser-result field +4 to 0x00040001.
-  Its handler at 0x50C90A80 dispatches this value through a virtual callback;
-  the `Phone.app` implementation at 0x50CB8770 opens the note via 0x50CB5A0C.
-  The note gets its text from the phone model's virtual method at vtable
-  offset 0x2C. In the model constructed by `PhoneEngine.dll` this resolves to
-  0x50C9E52C, which calls `RBasicGsmPhone::GetGsmPhoneId` with a result
-  buffer at object offset 0x1F0 and returns the descriptor at offset 0x334
-  (0x1F0 + 0x144). It does not check the call's return value.
-- [ROM, SDK] `Gsmbas.dll` export 78 (`RBasicGsmPhone::GetGsmPhoneId`, at
-  0x504B8DC8 in the captured ROM) packages a 432-byte result and issues ETel
-  IPC 1000, `EGsmPhoneGetGsmPhoneId`. `phonetsy.tsy` compares this IPC at
-  0x509309B4 and dispatches to 0x5093ABF0, which uses internal request 0xB2.
-  It calls 0x5094A0A8, which invokes `isimsg.dll` export 954 at 0x503583CC
-  to construct an 11-byte resource 0x1B message: byte 8 is a transaction
-  value, byte 9 is 0 and byte 10 is 0x41. The TSY dispatches resource 0x1B,
-  message 1 to 0x5094A0C4, which checks byte 10 for status. Its success path
-  extracts 15 bytes starting at offset 4 of a sub-block (0x50358468) and
-  copies them into a 16-bit result descriptor at offset 0x144 (0x5093AD24),
-  the same descriptor returned by the note's model. The sub-block format and
-  downstream identity source remain unknown. Resource 0x1B also has a
-  handler in ENOS; the builder alone does not establish that this message
-  crosses the DSP mailbox.
-- [emulator] In a separate `--fresh` boot with an empty card, entering
-  `*#06#` through the guest UI reproduced the question-mark note. The
-  resource 0x1B response delivered to the TSY contained 15 ASCII question
-  marks in the identity field, and `GetGsmPhoneId` returned success. This
-  observation does not establish the response's identity source.
-- [emulator] An isolated `--fresh` boot with a temporary IPC 1000 probe reached
-  0x5094A0A8 and built the request, but then took a data abort at 0x503416DC
-  while ENOS's NOS driver was on the stack, followed by reset reason 26 at
-  cycle 7,354,104,410. No resource 0x1B DSP frame was logged before the reset;
-  a breakpoint at the information-server proxy entry was not reached. A
-  separate fresh boot without the probe ran to 8 billion cycles without a
-  reset. In this run the descriptor at 0x85914128 was readable in the TSY
-  context, but not when the NOS driver's kernel call dereferenced it. The
-  abort's cause and any relationship to the real phone's freeze are unknown;
-  this probe's raw result buffer may itself be invalid.
-- [phone] After the IMEI note was opened, a single MDI shared-memory snapshot
-  contained later cellular traffic, not an identifiable identity exchange.
-  The rings are small and continually overwritten; this does not establish
-  whether the identity request uses them. An earlier ETel probe panicked
-  because it had no trap handler (`E32USER-CBase 69`). A corrected probe in
-  offline mode connected to ETel and opened the enumerated phone; the phone
-  froze before the next operation, an IPC 1000 request, logged a result. The
-  exact point and cause are unknown. Do not repeat this probe without first
-  understanding the failure.
-
 ## Ring tone volume is a guess
 
 ENOS tells the cellular DSP the profile's volume level (resource 0xF3,

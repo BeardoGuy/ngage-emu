@@ -198,6 +198,7 @@ int ng_machine_init(NgMachine *m, const u8 *flash)
     for (i = 0; i < NG_FLASH_CHIPS; i++) {
         ng_flash_set_clock(&m->flash[i], &m->cpu.cycles, &m->asic.cpu_hz);
     }
+    m->asic.imei = m->imei;
     m->asic.lcd_fb = m->framebuffer;
     m->asic.lcd_pixels = NG_LCD_W * NG_LCD_H;
     cdrive_first_boot(m);

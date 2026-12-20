@@ -68,8 +68,36 @@ static void test_usb_pin(void)
     CHECK_EQ("usb: still no cable", ng_bus_read(&a_bus, GPIO_IN, 4, NULL) & PIN_USB, 0);
 }
 
+static u32 sbus_read16(u32 reg)
+{
+    ng_bus_write(&a_bus, SBUS + 0x00, 15, 2, NULL); /* 16 bits */
+    ng_bus_write(&a_bus, SBUS + 0x02, 0x100u | reg, 2, NULL);
+    return ng_bus_read(&a_bus, SBUS + 0x06, 2, NULL);
+}
+
+/* ENOS reads the IMEI from UEM registers 0x1B-0x1E, high byte first; what
+ * it writes to 0x1B (the EAR_DATA loop-back) does not change that. */
+static void test_uem_imei(void)
+{
+    ng_bus_init(&a_bus);
+    ng_asic_init(&a_asic, &a_bus, &a_cpu);
+    a_asic.imei = "490154203237518";
+    ng_asic_reset(&a_asic);
+    CHECK_EQ("imei: kept through reset", a_asic.imei != NULL, 1);
+    ng_bus_write(&a_bus, SBUS + 0x00, 15, 2, NULL);
+    ng_bus_write(&a_bus, SBUS + 0x02, 0x3Bu, 2, NULL);
+    ng_bus_write(&a_bus, SBUS + 0x06, 0x0468u, 2, NULL);
+    CHECK_EQ("imei: UEM 0x1B", sbus_read16(0x3Bu), 0x4A09u);
+    CHECK_EQ("imei: UEM 0x1C", sbus_read16(0x3Cu), 0x5124u);
+    CHECK_EQ("imei: UEM 0x1D", sbus_read16(0x3Du), 0x3032u);
+    CHECK_EQ("imei: UEM 0x1E", sbus_read16(0x3Eu), 0x57F1u);
+    CHECK_EQ("imei: the loop-back write is kept", a_asic.sbus_regs[0x3B], 0x0468u);
+    a_asic.imei = NULL;
+}
+
 void test_asic(void)
 {
     test_dpll_clock_transition();
     test_usb_pin();
+    test_uem_imei();
 }

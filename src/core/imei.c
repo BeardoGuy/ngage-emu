@@ -53,3 +53,13 @@ int ng_imei_parse(const char *text, char out[NG_IMEI_DIGITS + 1], char *err, int
     out[15] = 0;
     return 1;
 }
+
+void ng_imei_to_bcd(const char *imei, unsigned char out[NG_IMEI_BCD_BYTES])
+{
+    int i;
+    out[0] = (unsigned char)(((imei[0] - '0') << 4) | 0xA);
+    for (i = 1; i < 7; i++) {
+        out[i] = (unsigned char)(((imei[2 * i] - '0') << 4) | (imei[2 * i - 1] - '0'));
+    }
+    out[7] = (unsigned char)(0xF0 | (imei[13] - '0'));
+}
