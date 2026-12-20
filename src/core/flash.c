@@ -39,7 +39,8 @@
 
 /* [DS] The sectors a sector erase (0x30) clears: the Am29BDS643G has 126
  * sectors of 32 Kwords (64 KB) and eight boot sectors of 8 Kwords (16 KB);
- * [HYP] the top-boot part, its boot sectors in the top 128 KB of the chip.
+ * The NEM-4's chips are top-boot parts (marking N643GT7MI on all three, a
+ * board photo), so the boot sectors are the top 128 KB of each chip.
  * [ROM] ENOS keeps its settings in 16 KB sectors at 0x7F0000-0x7FFFFF and
  * erases the next one before moving its records there (0x7F4000 after
  * 0x7F0000); clearing 64 KB there took the settings it was moving from. */

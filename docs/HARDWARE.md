@@ -8,12 +8,14 @@ comes from; the ROM findings are also tagged in the source.
 
 | Part | What | Source |
 | --- | --- | --- |
-| UPP_WD2 | Engine ASIC: ARM MCU, DSP and digital control logic. A PDA version of Nokia's DCT4 UPP. Runs Symbian and the GSM stack | manual |
-| UEM (D190, UEMK 4.4) | Power management, charging, RTC, 32 kHz sleep clock, watchdog, SIM, part of the external interfaces. Talks to UPP_WD2 over CBus | manual |
-| Flash D310, D311, D313 | AMD Am29N643GT70MVAI (marking N643G7MI): 64 Mbit (4M x 16), 1.8 V, burst, multiplexed address/data bus, top boot. Chip enables on UPP_WD2 MEMCONT(2), (7), (9); write-protect on GENIO 17, 18, 27 | schematics, board photo |
+| UPP_WD2 | Engine ASIC: ARM MCU, DSP and digital control logic. A PDA version of Nokia's DCT4 UPP. Runs Symbian and the GSM stack. Marking UPPWD2F C V2.5, Nokia code 4370943 | manual, board photo |
+| UEM (D190, UEMK 4.4) | Power management, charging, RTC, 32 kHz sleep clock, watchdog, SIM, part of the external interfaces. Talks to UPP_WD2 over CBus. Marking 4370825 PKOH80323 | manual, board photo |
+| Flash D310, D311, D313 | AMD Am29N643GT70MVAI (marking N643GT7MI 0317GBB K on all three, the T for the top-boot part): 64 Mbit (4M x 16), 1.8 V, burst, multiplexed address/data bus, top boot. Chip enables on UPP_WD2 MEMCONT(2), (7), (9); write-protect on GENIO 17, 18, 27 | schematics, board photo |
 | SDRAM D312 | Samsung K4M28163PD-JG1L, 128 Mbit (8M x 16), 1.8 V, 16-bit data bus, 14 address lines, on its own bus | schematics |
-| ADSP | TI TMS320DA250 audio DSP (C55x core): MP3/AAC, USB, MMC; its own 16 Mbit flash; 12 MHz clock. Its flash image is the Phoenix data package's AdspFile (4.03: E403A400H450.USB, version ENOS4.00-ADSP4.00-HH4.50), see below | manual, image |
-| Bluetooth N430 | LRB-2 module, clocked from the 26 MHz system clock and the 32 kHz sleep clock; has its own watchdog | manual |
+| ADSP | TI TMS320DA250 audio DSP (C55x core): MP3/AAC, USB, MMC; its own 16 Mbit flash (ST M28W160BT); 12 MHz clock (crystal marked 12.000). Marking TMS320 DA250GHH. Its flash image is the Phoenix data package's AdspFile (4.03: E403A400H450.USB, version ENOS4.00-ADSP4.00-HH4.50), see below | manual, image |
+| Bluetooth N430 | LRB-2 module, clocked from the 26 MHz system clock and the 32 kHz sleep clock; has its own watchdog. On the module: Infineon PMB4626 V1.1, a Nokia 4370853 and an ST M28R400CB flash (4 Mbit) | manual, board photo |
+| Audio codec | TI TLV320AIC23B (marking AIC23BG), next to the ADSP, on the codec I2C bus | schematics, board photo |
+| RF | Infineon PMB3346 (marking MJOLNER, Nokia 4370867), the "Mjoelner" RF chip; a Renesas module 08125B beside it, [HYP] the power amplifier | schematics, board photo |
 | Display | MD-TFD LCD, 176 x 208, 4096 colours, 4 white LEDs | manual |
 | Keypad | matrix on UPP_WD2 GPIO: rows 0-5 on GPIO 13, 12, 14, 15, 17, 18; columns 0-5 on GPIO 8, 9, 10, 11, 16, 30. Rocker on GENIO 1, 2, 10, 13, 11 (ROCKER1-5); music key on GENIO 28. 10 LEDs | troubleshooting test points |
 | FM radio | Nectar, controlled over I2C | manual |
