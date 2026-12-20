@@ -142,10 +142,15 @@ static int io_write(void *ctx, u16 port, u16 v)
 
 /* The flash (ST M28W160BT on the board) is on CE1, byte 0x400000 [SPRS205K
  * Figure 3-1], data word 0x200000. Its commands are the Intel-style ones
- * the image's flash driver names. Modelled: read array (FFh) and read
+ * the image's flash driver names. Modelled: read array (FFh); read
  * electronic signature (90h): manufacturer 0020h at word 0, device 0090h
  * at word 1, the M28W160BT's entry in the driver's part table (file offset
- * 0x6A8B8) [IMG]; the other signature words are not modelled. */
+ * 0x6A8B8) [IMG], the other signature words not modelled; word program
+ * (40h or 10h, then the data), which clears bits and leaves the chip
+ * reading its status register, as Intel-style parts do; read status (70h)
+ * and clear status (50h), which leaves the read mode as it is. A program
+ * is done at once, so the status reads ready (bit 7, on DQ0-DQ7) with no
+ * error bits [HYP: no program time]. Erase is not modelled. */
 #define FLASH_MAKER  0x0020u
 #define FLASH_DEVICE 0x0090u
 #define FLASH_WORD   (C55X_FLASH_BYTE / 2)
@@ -165,6 +170,10 @@ static int ext_read(void *ctx, u32 w, u16 *v)
         *v = (u16)(w == FLASH_WORD ? FLASH_MAKER : FLASH_DEVICE);
         return 1;
     }
+    if (d->flash_cmd == 0x70) {
+        *v = 0x0080u; /* status: ready, no error bits */
+        return 1;
+    }
     if (d->flash_cmd != 0xFF) {
         snprintf(d->cpu.io_why, sizeof d->cpu.io_why, "flash read in mode %02X not modelled",
                  (unsigned)d->flash_cmd);
@@ -180,7 +189,22 @@ static int ext_write(void *ctx, u32 w, u16 v)
     if (!in_flash(w)) {
         return 0;
     }
-    if ((v & 0xFF) == 0xFF || (v & 0xFF) == 0x90) {
+    if (d->flash_cmd == 0x40) {
+        /* the word to program: flash bits only go from 1 to 0 */
+        u32 o = (w - FLASH_WORD) * 2u;
+        d->flash[o] &= (u8)(v >> 8);
+        d->flash[o + 1u] &= (u8)v;
+        d->flash_cmd = 0x70;
+        return 1;
+    }
+    if ((v & 0xFF) == 0x40 || (v & 0xFF) == 0x10) {
+        d->flash_cmd = 0x40; /* program set-up */
+        return 1;
+    }
+    if ((v & 0xFF) == 0x50) {
+        return 1; /* clear status: there are no error bits to clear */
+    }
+    if ((v & 0xFF) == 0xFF || (v & 0xFF) == 0x90 || (v & 0xFF) == 0x70) {
         d->flash_cmd = v & 0xFF;
         return 1;
     }

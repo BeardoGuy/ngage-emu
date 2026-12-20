@@ -51,9 +51,11 @@
 #define CDRIVE_OFFSET    0x00400000u
 #define CDRIVE_SIZE      0x00400000u
 
+static int mmcif_hook(ArmCpu *c, void *ctx);
+
 static int aux_start_hook(ArmCpu *c, void *ctx)
 {
-    (void)ctx;
+    NgMachine *m = (NgMachine *)ctx;
     if (!(c->cpsr & PSR_T)) {
         return 0;
     }
@@ -61,6 +63,13 @@ static int aux_start_hook(ArmCpu *c, void *ctx)
     c->next_pc = c->pc + 2u;
     ng_log(NG_LOG_INFO, "C: is erased: AUX start-up reason %u, so the phone formats C: [HYP]",
            AUX_START_FORMAT);
+    if (m->mmcif.pending) {
+        /* the format runs once; the card-driver trace takes the CPU hook now */
+        m->mmcif.pending = 0;
+        c->fw_hook_pc = m->mmcif.entry;
+        c->fw_hook = mmcif_hook;
+        c->fw_hook_ctx = m;
+    }
     return 1;
 }
 
@@ -134,10 +143,6 @@ static int mmcif_hook(ArmCpu *c, void *ctx)
 int ng_machine_trace_mmcif(NgMachine *m, char *err, int errlen)
 {
     u32 off, k, exit_code[2] = { 0xE28DD004u, 0xE8BD8070u };
-    if (m->cpu.fw_hook) {
-        snprintf(err, (size_t)errlen, "the CPU's hook is in use (C: is being formatted on this boot)");
-        return 0;
-    }
     for (off = 0; off + 32u <= MMCIF_ROM_SPAN; off += 4u) {
         for (k = 0; k < 8u && ng_rd32le(m->rom + off + 4u * k) == mmcif_entry_code[k]; k++) {
         }
@@ -145,9 +150,13 @@ int ng_machine_trace_mmcif(NgMachine *m, char *err, int errlen)
             ng_rd32le(m->rom + off + MMCIF_EXIT_OFF + 4u) == exit_code[1]) {
             m->mmcif.entry = MMCIF_ROM_VA + off;
             m->mmcif.exit_ = m->mmcif.entry + MMCIF_EXIT_OFF;
-            m->cpu.fw_hook_pc = m->mmcif.entry;
-            m->cpu.fw_hook = mmcif_hook;
-            m->cpu.fw_hook_ctx = m;
+            if (m->cpu.fw_hook) {
+                m->mmcif.pending = 1; /* the aux start hook passes it on */
+            } else {
+                m->cpu.fw_hook_pc = m->mmcif.entry;
+                m->cpu.fw_hook = mmcif_hook;
+                m->cpu.fw_hook_ctx = m;
+            }
             ng_log(NG_LOG_INFO, "MmcIf: tracing the card driver's DoControl at %08X", (unsigned)m->mmcif.entry);
             return 1;
         }

@@ -61,6 +61,7 @@ typedef struct NgMachine
     struct
     {
         u32 entry, exit_, fn, a1, a2;
+        int pending; /* set while the aux start hook still holds the CPU hook */
     } mmcif;
 } NgMachine;
 
@@ -73,8 +74,9 @@ void ng_machine_reset(NgMachine *m);
 /* Logs each call into the memory card driver that games ask about their
  * card (GD1DRV.ldd, device "MmcIf": an ECP game's check): its function,
  * arguments and result, and the card information returned. Found by its
- * code in the firmware. Uses the CPU's one hook, so not on a boot that
- * formats C:. Returns 1 if installed, 0 with a reason. */
+ * code in the firmware. Uses the CPU's one hook: on a boot that formats
+ * C: it takes the hook over once the start-up reason has been answered.
+ * Returns 1 if installed, 0 with a reason. */
 int ng_machine_trace_mmcif(NgMachine *m, char *err, int errlen);
 ArmStop ng_machine_run(NgMachine *m, u64 cycles);
 /* The host reports the held keys whenever they change. */
