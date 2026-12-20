@@ -12,7 +12,10 @@ writes, then 16 KB, 4 KB and down to 16 bytes once the file server answers
 `KErrDiskFull` (-26), until nothing more fits. It reports C:'s free space
 before and after with `RDebug::Print` ("ngfill: ...") and in
 `E:\ngfill\log.txt`. A decimal number in `E:\ngfill\leave.txt` makes it stop
-that many bytes short of full. Deleting `C:\ngfill` frees the space again.
+that many bytes short of full. A decimal number in `E:\ngfill\small.txt`
+makes it first write files of that many bytes, 64 to a folder
+(`C:\ngfill\dNNN\`), as a phone's own messages and settings fill C:.
+Deleting `C:\ngfill` frees the space again.
 
 ## Build and run in the emulator
 

@@ -8,8 +8,9 @@
 // under E:\ngrescue\C\ with their paths kept, until KWantFree is free. Files
 // in C:\System\Data\ (the phone's own settings) stay. Every move is listed
 // in E:\ngrescue\log.txt, so the files can be put back with a file manager
-// or ngage-link. With KTrigger or more free it does nothing, so the card
-// can stay in the phone.
+// or ngage-link. With KTrigger or more free it moves nothing, so the card
+// can stay in the phone; it still logs that it was loaded and how much was
+// free, so a missing log means the phone never loaded it.
 #include <apmrec.h>
 #include <apmstd.h>
 #include <e32base.h>
@@ -205,10 +206,14 @@ void TRescue::Run()
     }
     TInt before = FreeC();
     if (before < 0 || before >= KTrigger) {
+        Log(_L("loaded, C: has %d bytes free, nothing to do"), before);
+        if (iLogOpen) {
+            iLog.Close();
+        }
         iFs.Close();
         return;
     }
-    Log(_L("C: has %d bytes free, moving files to the card"), before);
+    Log(_L("loaded, C: has %d bytes free, moving files to the card"), before);
     Scan(_L("C:\\"), 0);
     TInt moved = 0;
     for (TInt i = 0; i < iCount && FreeC() < KWantFree; i++) {

@@ -7,34 +7,46 @@ is a guess that has not been checked against the ROM.
 ## A full C: drive leaves a white screen
 
 A real N-Gage is known to show a white screen when its internal memory
-(C:, about 3.7 MB of LFFS in flash) is full, and to switch itself off;
-it cannot then start again (the "white screen of death"). Owners report
-this, and tools that fix it format C: over the FBus serial port. It has
-not been reproduced on a real phone here.
+(C:, about 3.7 MB of LFFS in flash) is full, and to switch itself off,
+its display fading as when the supply is cut; it cannot then start again
+(the "white screen of death"). Owners report this, and tools that fix it
+format C: over the FBus serial port. It has not been reproduced on a
+real phone here.
 
-The emulator reproduces the white screen but not the switch-off. With C:
-filled to 0 bytes free by `device/ngfill`, the phone mounts C: normally
-(EStart formats C: only when the mount fails, see docs/ACCURACY.md), then
-shows "App. closed MsvServer" and "Telephone: Not enough memory to perform
-operation", and once both are dismissed the idle screen stays white under
-the status bar. The phone was still in that state after 90 G cycles,
-about 15 minutes.
+What the emulator shows depends on what fills C: (`device/ngfill`):
 
-On a real phone the display fades out slowly before it switches off, as
-when the supply is cut rather than in an ordinary switch-off. [HYP] That
-is the UEM's watchdog running out: the phone must write its time-out
-again every few seconds (it does, every 2.9 s, see HARDWARE.md), and a
-phone that hangs stops doing so and loses its supplies. The emulator now
-models the watchdog, but with a full C: the phone goes on writing it
-there, so whatever hangs a real phone is not reproduced: [HYP] C: then
-holds the phone's own growing files (messages, logs) as well as large
-ones, or the flash driver's clean-up of a nearly full LFFS takes much
-longer on worn flash than the emulator's data sheet erase time.
+- A few large files, 0 bytes free: the phone mounts C: normally (EStart
+  formats C: only when the mount fails, see docs/ACCURACY.md), then shows
+  "App. closed MsvServer" and "Telephone: Not enough memory to perform
+  operation", and the idle screen stays white under the status bar. It
+  was still on after 90 G cycles, about 15 minutes.
+- 1576 files of 2 KB, 224 bytes free: once the start-up prompts are
+  answered, the Symbian kernel restarts the phone (reason 26, the kernel's
+  restart) just after the EPOC Monitor Server starts, and goes on doing so
+  after every boot, the white NOKIA screen between: 13 restarts in 200 G
+  cycles, after which it stayed on a white screen under the status bar.
+  The thread whose fault restarts the phone is not known yet. ENOS has a
+  "TOO_MANY_RESETS" start-up reason that leads to a switch-off (strings at
+  flash 0x2CF3EC), [HYP] the end of such a loop on a real phone; the
+  emulator never reached it.
 
-`device/ngrescue` is a memory card that fixes it without other hardware:
-a recognizer on the card, which apparc loads at every boot before the
-phone's applications start, moves the largest files from C: to the card.
-In the emulator the next boot reaches the idle screen again.
+The emulator never switched off by itself. On a phone the UEM's watchdog
+cuts the supply when it is not written for a while: one write of 1 to
+UEM register 0x12 (device/ngbench/tests/watchdog.txt) switched a NEM-4
+off within 22 s [DEV], see HARDWARE.md. The emulator models it, and the
+phone kept writing it in every run above.
+
+An earlier report here of a hang at the white NOKIA screen with a
+switch-off 32 s later came from the emulator: it erased 0x7E0000 as a
+16 KB sector where the phone's driver expects 64 KB (fixed in flash.c).
+
+`device/ngrescue` is a memory card that fixes both states without other
+hardware: a recognizer on the card, which apparc loads at every boot
+before the phone's applications start, moves the largest files from C:
+to the card. In the emulator the phone then reaches the idle screen and
+stops restarting. On a real phone it has not been shown to load yet; it
+now logs every load, so a card without `E:\ngrescue\log.txt` was never
+loaded.
 
 ## Formatting a memory card takes minutes
 

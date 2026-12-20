@@ -11,8 +11,9 @@ recognizer in `?:\system\recogs\` on every drive at each boot, the memory
 card's too, before the phone's own applications start. `ngrescue.mdl` is
 such a recognizer. It recognises no data. When apparc creates it, it:
 
-1. checks C:'s free space; with 128 KB or more free it does nothing, so
-   the card can stay in the phone;
+1. checks C:'s free space and logs it to `E:\ngrescue\log.txt`; with
+   128 KB or more free it moves nothing, so the card can stay in the
+   phone (a card with no log was never loaded);
 2. otherwise lists every file on C: except `C:\System\Data\` (the phone's
    own settings) and read-only files, and keeps the 256 largest;
 3. moves them, largest first, to `E:\ngrescue\C\` with their paths kept
@@ -51,6 +52,7 @@ Emulator only (December 2026), NEM-4 V4.03, C: filled by ngfill to 0
 bytes free. At boot the phone had 2266 bytes free; ngrescue moved two
 256 KB files and left 558042 bytes free, so a delete on the full LFFS
 drive works. The next boot reached the idle screen, where without the
-card it stays white. Not yet tried on a
-real phone, and not with a C: that is full of the phone's own files
-rather than large ones.
+card it stays white. It also ends the restart loop of a C: filled with 2 KB files (see
+docs/KNOWN-ISSUES.md): it moved 154 files, the phone's sample pictures
+first, left 524972 bytes free, and the phone stopped restarting. Not yet
+shown to work on a real phone.

@@ -626,6 +626,13 @@ anything else to it. The emulator takes 0x20 as a 32 s time-out that each
 write starts again and, when it runs out, switches the phone off (see
 ACCURACY.md). A phone with a full C: keeps writing it in the emulator.
 
+[DEV] `device/ngbench/tests/watchdog.txt` wrote 1 to UEM register 0x12
+once from kernel mode (the transfer finished after 35 polls, as in the
+emulator) and the phone switched itself off: it still answered over
+ngage-link 1 s after the test and no longer 22 s after it. So register
+0x12 controls a switch-off; the time it took and the value's unit are
+still open (an ngage-link check takes about 5 s, too coarse to tell).
+
 ### Zocus current sensor (ngbench)
 
 `device/ngbench/tests/zocus.txt` read the current sensor's registers
