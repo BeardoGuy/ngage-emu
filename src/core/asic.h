@@ -224,6 +224,6 @@ void ng_asic_link_put(NgAsic *a, u8 byte);
 #define NG_UEM_ADC_RESULT  0x3A
 #define NG_UEM_ADC_BATTERY 0x1E0 /* a Nokia battery's BSI, see asic.c */
 #define NG_SBUS_ID_REG     0x80
-#define NG_SBUS_ID         0x0400
+#define NG_SBUS_ID         0x0442 /* [DEV] read on a phone */
 
 #endif

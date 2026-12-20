@@ -626,6 +626,43 @@ anything else to it. The emulator takes 0x20 as a 32 s time-out that each
 write starts again and, when it runs out, switches the phone off (see
 ACCURACY.md). A phone with a full C: keeps writing it in the emulator.
 
+### Zocus current sensor (ngbench)
+
+`device/ngbench/tests/zocus.txt` read the current sensor's registers
+(serial bus device 4, 0x80-0x98) with 16-bit frames, interrupts off,
+ngbench running and no charger [DEV]:
+
+| Register | Phone | Emulator before |
+| --- | --- | --- |
+| 0x80 (chip id) | 0x0442 | 0x0400 |
+| 0x85 | 0x0004 | 0 |
+| 0x8D | 0x1300 | storage |
+| 0x8E | 0x8B64 | 0 |
+| 0x8F (reference) | 1437, at every read | 2200 |
+| 0x95 (sample) | 786-796, from read to read | 1000 |
+| 0x97 | 0x7F00 | 0 |
+| the rest | 0 | 0 |
+
+With ENOS's formula, (0x95 / 0x8F - 0.5) x 2200 mA, that is about +120 mA.
+The emulator now reads 0x0442, 1437 and 795 there and starts 0x85, 0x8E and
+0x97 with the phone's values; the sensor itself is still not modelled.
+
+Which start-up self-tests can stop the phone. ENOS's self-test table
+(St_func.c, flash 0x2F7860, 16 bytes an entry: name, a word whose top byte
+is a group, flags, function) puts each test in a group. At power-on the
+runner (0x5164A914) runs only group 1: the UPP register, UEM serial bus,
+EAR_DATA, TX_IDP, SIM clock and I/O, MBUS loop-backs and the backup
+battery. The start-up code (0x514C20AC) then stops the phone on a result
+of 1 or 12 (MTC:SU:SELFTEST_FAIL:FATAL), takes another path on 2-9
+(SELFTEST_FAIL:??, a call to 0x514C10B4 with 0) and goes on for 0, 10 and
+11; in states 4, 5 and 13 it
+ignores the result. Both current sensor tests are outside group 1
+(ST_ZOCUS_CBUS_IF_TEST group 0, ST_CURRENT_CONS_TEST group 2), so they do
+not run there [ROM]. The emulator, with the sensor reading 0 for the
+reference and the sample, and again with every sensor register reading 0,
+boots to the home screen and stays on for 20 G cycles (about 3 minutes)
+[run].
+
 ### More instruction forms (round 9)
 
 `device/ngbench/tests/cpu9.txt` timed the forms the first rounds left out

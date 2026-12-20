@@ -685,12 +685,16 @@ static void lprf_write(NgAsic *a, u32 reg, u16 v);
  * and turns them into the current with 0.5, 2200 and 1.0742: about
  * (0x95 / 0x8F - 0.5) x 2200 mA (a sample of 64 gave -1037). The self-test
  * fails when both of its two measurements are an error.
- * [HYP] No sensor is modelled: these registers read fixed values, about
- * -100 mA, until a phone's values are read. */
+ * [DEV] A phone read (device/ngbench/tests/zocus.txt, ngbench running, no
+ * charger): 0x80 0x0442, 0x85 4, 0x8D 0x1300, 0x8E 0x8B64, 0x8F 1437 at
+ * every read, 0x95 786-796 from read to read, 0x97 0x7F00, the rest 0.
+ * That is about +120 mA. [HYP] No sensor is modelled: the reference and
+ * the sample read those fixed values, and 0x85, 0x8E and 0x97 start with
+ * the phone's values. */
 #define ZOCUS_REF        0x8Fu
 #define ZOCUS_SAMPLE     0x95u
-#define ZOCUS_REF_VALUE  2200u /* [HYP] mid-range, the constant ENOS uses */
-#define ZOCUS_SAMPLE_VAL 1000u /* [HYP] */
+#define ZOCUS_REF_VALUE  1437u /* [DEV] */
+#define ZOCUS_SAMPLE_VAL 795u  /* [DEV] the middle of the phone's readings */
 
 /* UEM real-time clock [ROM: rtc.dll at 0x5034DE20]. rtc.dll reads the
  * time of day from UEM registers 0x11 (seconds, 6 bits), 0x12 (minutes,
@@ -3628,6 +3632,9 @@ void ng_asic_reset(NgAsic *a)
     arm_set_clock(cpu, SYSCLK_HZ);
     a->now = cpu->cycles;
     a->sbus_regs[NG_SBUS_ID_REG] = NG_SBUS_ID;
+    a->sbus_regs[0x85] = 0x0004u; /* [DEV] Zocus, as a phone reads them */
+    a->sbus_regs[0x8E] = 0x8B64u;
+    a->sbus_regs[0x97] = 0x7F00u;
     a->sbus_cmd = SBUS_DONE;
     a->frame_reload = a->frame_count = FRAME_RELOAD_RESET;
     a->genio_in[0] = 0x3C56u; /* idle levels read on a phone [DEV] */
