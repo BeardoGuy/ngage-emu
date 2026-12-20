@@ -56,6 +56,9 @@ int ng_card_build(NgCard *c, char *err, int errlen);
  * msg). */
 int ng_card_ecp(const NgCard *c, u8 token[NG_ECP_TOKEN], char *msg, int msglen);
 
+/* A file on the card by its path (any case), or NULL. */
+const NgCardFile *ng_card_file(const NgCard *c, const char *path);
+
 /* Writes the phone's changes back to the folder: new and changed files,
  * and removes the files the phone deleted. Returns 0 with a reason in
  * err (what was written stays written). */

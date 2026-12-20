@@ -3,6 +3,7 @@
 #include "ecp.h"
 #include "fatimg.h"
 #include "mmccid.h"
+#include "nokiadat.h"
 #include "zipread.h"
 
 #include <SDL3/SDL.h>
@@ -1367,6 +1368,45 @@ static void test_launch(void)
     SDL_RemovePath(caption);
 }
 
+/* nokia.dat: SHA-1, and the manufacturer found with a made-up key table. */
+static void test_nokiadat(void)
+{
+    static const u8 abc[20] = { 0xA9, 0x99, 0x3E, 0x36, 0x47, 0x06, 0x81, 0x6A, 0xBA, 0x3E,
+                                0x25, 0x71, 0x78, 0x50, 0xC2, 0x6C, 0x9C, 0xD0, 0xD8, 0x9D };
+    static const u8 two[20] = { 0x84, 0x98, 0x3E, 0x44, 0x1C, 0x3B, 0xD2, 0x6E, 0xBA, 0xAE,
+                                0x4A, 0xA1, 0xF9, 0x51, 0x29, 0xE5, 0xE5, 0x46, 0x70, 0xF1 };
+    const char *msg = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    u8 h[20], cid[16], in[16], dat[20], mid = 0;
+    u8 *flash = (u8 *)calloc(1, 0x10000);
+    u32 x = 12345;
+    int i, j;
+    ng_sha1((const u8 *)"abc", 3, h);
+    CHECK("sha1 abc", memcmp(h, abc, 20), 0);
+    ng_sha1((const u8 *)msg, strlen(msg), h);
+    CHECK("sha1 two blocks", memcmp(h, two, 20), 0);
+    if (!flash) {
+        CHECK("nokiadat memory", 0, 1);
+        return;
+    }
+    memset(dat, 0, sizeof dat);
+    memcpy(cid, ng_cid_default, sizeof cid);
+    CHECK("nokiadat no table", ng_nokiadat_mid(flash, 0x10000, dat, cid, &mid), (unsigned long)-1);
+    for (i = 0; i < 128; i++) {
+        for (j = 0; j < 9; j++) {
+            x = x * 1103515245u + 12345u;
+            flash[0x1000 + 12 * i + j] = (u8)(x >> 16);
+        }
+    }
+    CHECK("nokiadat no manufacturer fits", ng_nokiadat_mid(flash, 0x10000, dat, cid, &mid), 0);
+    in[0] = 0x42;
+    memcpy(in + 1, cid + 3, 6);
+    memcpy(in + 7, flash + 0x1000 + 12 * (cid[8] & 0x7F), 9);
+    ng_sha1(in, sizeof in, dat);
+    CHECK("nokiadat found", ng_nokiadat_mid(flash, 0x10000, dat, cid, &mid), 1);
+    CHECK("nokiadat manufacturer", mid, 0x42);
+    free(flash);
+}
+
 void test_card(int *checks, int *failures)
 {
     g_checks = checks;
@@ -1374,5 +1414,6 @@ void test_card(int *checks, int *failures)
     test_fat();
     test_zip();
     test_ecp();
+    test_nokiadat();
     test_launch();
 }

@@ -124,7 +124,7 @@ target_compile_options(ngcore PRIVATE ${NGEMU_WARN})
 
 # Command-line frontend with the SDL3 backend.
 add_executable(ngage-emu src/frontend/main.c src/frontend/sdl_host.c src/frontend/input.c
-  src/frontend/card.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/aaruimg.c
+  src/frontend/card.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/nokiadat.c src/frontend/aaruimg.c
   src/frontend/crash.c src/frontend/gdbstub.c src/frontend/gdbnet.c)
 target_link_libraries(ngage-emu PRIVATE ngcore SDL3::SDL3-static SDL3_net::SDL3_net-static)
 if(NGEMU_AARUFORMAT)
@@ -250,7 +250,7 @@ add_test(NAME ngcore-tests COMMAND ngcore-tests)
 
 # Input mapping tests (keyboard/gamepad to N-Gage keys; needs SDL, no window).
 add_executable(ngfront-tests tests/test_input.c src/frontend/input.c
-  tests/test_card.c src/frontend/card.c src/frontend/aaruimg.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c)
+  tests/test_card.c src/frontend/card.c src/frontend/aaruimg.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/nokiadat.c)
 target_include_directories(ngfront-tests PRIVATE src/frontend)
 target_link_libraries(ngfront-tests PRIVATE ngcore SDL3::SDL3-static)
 target_compile_options(ngfront-tests PRIVATE ${NGEMU_WARN})
@@ -258,7 +258,7 @@ add_test(NAME ngfront-tests COMMAND ngfront-tests)
 
 # First-run and replacement tests use a private data directory and mock dialogs.
 add_executable(ngsetup-tests tests/test_setup.c src/frontend/sdl_host.c src/frontend/input.c
-  src/frontend/card.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/aaruimg.c
+  src/frontend/card.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/nokiadat.c src/frontend/aaruimg.c
   src/frontend/crash.c src/frontend/gdbstub.c src/frontend/gdbnet.c)
 target_include_directories(ngsetup-tests PRIVATE src/frontend)
 target_link_libraries(ngsetup-tests PRIVATE ngcore SDL3::SDL3-static SDL3_net::SDL3_net-static)

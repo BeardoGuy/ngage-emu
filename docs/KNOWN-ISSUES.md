@@ -179,15 +179,6 @@ Fixed as well.)
   When none is attached, the stand-in simulates the GSM network as described
   above.
 
-## With `--adsp-firmware` the emulation stops after the home screen
-
-With the audio DSP's real firmware, the phone mounts the memory card and
-reaches the home screen. Then it sends a 0x4B request to the firmware's
-test object (3Ch), and the firmware clears the flash's status (command
-50h). The flash's program, erase and status commands are not modelled
-yet, so the emulation stops there. The stand-in (the default) is not
-affected.
-
 Also open for the real firmware: when it reads the memory card itself
 (which it does to serve the card over USB, so only with a cable
 attached, which is not modelled yet), it stops at DSP address 021C70h on
@@ -248,8 +239,14 @@ The game closing ("App closed") when a race starts was not ECP: its span
 renderer saves sp with STMDB sp!, {r4-r12, sp, lr}, which stored the new
 sp (ARM7TDMI behaviour) instead of the old (ARM9TDMI), so the caller
 returned into data and hit an undefined instruction. Fixed; Glimmerati
-from an image of its real card runs a quick race. Not checked yet: the
-game from a folder (its CID's serial and date made up).
+from an image of its real card runs a quick race.
+
+The game from a folder whose name has no MMC-ID made the phone restart
+when it started: not ECP, but the phone's own check of the card's
+nokia.dat (see below), which a made-up manufacturer (00) failed. A CID
+made up for an ECP game now takes the manufacturer that nokia.dat gives;
+Glimmerati (07) and Glimmerati v0.50 (06) from folders reach the game's
+intro.
 
 The card is write-protected (CSD TMP_WRITE_PROTECT, writes refused with
 WP_VIOLATION), which ECP games check, unless --mmc-writable is given,
@@ -260,3 +257,19 @@ command's R1, and then nothing more happens: no data phase, no end of
 it. On a real card the host still sends its block, the card does not
 take it, and the controller reports the missing CRC status. What the
 phone's driver waits for then is not modelled yet; it may wait forever.
+
+## A game card's nokia.dat needs the card's real product name
+
+Every N-Gage game card has nokia.dat at its root: the SHA-1 of the CID's
+manufacturer (byte 0), product name (bytes 3-8) and one of 128 9-byte
+keys in ENOS, picked by the name's last byte (`src/frontend/nokiadat.h`).
+When a program on the card starts, the phone's loader (GD1ENG.DLL) has
+ENOS check it, and the phone restarts if it does not fit. A card from an
+image, or from a folder or zip whose name carries the card's MMC-ID, has
+the real CID and passes. For an ECP game the product name comes from the
+game's files and the manufacturer is found from nokia.dat. Any other
+game from a folder without its MMC-ID (Ashen, for one) gets a made-up
+product name, which no manufacturer fits: the phone restarts when the
+game starts, and the log says so at start-up. The product name cannot be
+recovered from nokia.dat; the card's MMC-ID in the folder's name (or
+`--cid`) is needed.

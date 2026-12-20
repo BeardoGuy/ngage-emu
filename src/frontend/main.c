@@ -15,6 +15,7 @@
 #include "input.h"
 #include "log.h"
 #include "machine.h"
+#include "nokiadat.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -1126,6 +1127,7 @@ static int cmd_run(int argc, char **argv)
            from_name = 0, idle_skip = 1, trace_mmcif = 0;
     u8 token[NG_ECP_TOKEN];
     NgCard card;
+    const NgCardFile *nokia_dat;
     u64 trace_from = 0;
     u8 *flash, *image;
     NgMachine *m;
@@ -1343,6 +1345,31 @@ static int cmd_run(int argc, char **argv)
     if (!flash) {
         ng_card_free(&card);
         return 1;
+    }
+    /* The phone's own check of a game card (nokiadat.h): nokia.dat ties
+     * the card to its CID's manufacturer and product name. A CID made up
+     * here takes the manufacturer that fits; a CID given or named, or a
+     * real card's, is left as it is. */
+    nokia_dat = card.is_image ? NULL : ng_card_file(&card, "nokia.dat");
+    if (nokia_dat && nokia_dat->size == NG_NOKIADAT_SIZE) {
+        u8 mid;
+        int r = ng_nokiadat_mid(flash, NG_FLASH_IMAGE_SIZE, nokia_dat->data, cid, &mid);
+        if (r < 0) {
+            ng_log(NG_LOG_WARN, "nokia.dat: the firmware's card keys were not found, so it is not checked");
+        } else if (!r) {
+            ng_log(NG_LOG_WARN, "nokia.dat does not fit the CID's product name for any manufacturer: the phone "
+                                "restarts when a program on the card starts");
+        } else if (mid == cid[0]) {
+            ng_log(NG_LOG_INFO, "nokia.dat fits the CID");
+        } else if (cid_arg || from_name > 0) {
+            ng_log(NG_LOG_WARN, "nokia.dat needs manufacturer %02X, the CID has %02X: the phone restarts when a "
+                                "program on the card starts",
+                   (unsigned)mid, (unsigned)cid[0]);
+        } else {
+            ng_log(NG_LOG_INFO, "nokia.dat: the card's manufacturer is %02X", (unsigned)mid);
+            cid[0] = mid;
+            cid[15] = (u8)((ng_crc7(cid, 15) << 1) | 1u);
+        }
     }
 
     image = (u8 *)malloc(NG_FLASH_IMAGE_SIZE);

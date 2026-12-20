@@ -536,6 +536,17 @@ static const char *base_name(const char *path)
     return s ? s + 1 : path;
 }
 
+const NgCardFile *ng_card_file(const NgCard *c, const char *path)
+{
+    int i;
+    for (i = 0; i < c->n; i++) {
+        if (!c->files[i].is_dir && ieq(c->files[i].path, path)) {
+            return &c->files[i];
+        }
+    }
+    return NULL;
+}
+
 int ng_card_ecp(const NgCard *c, u8 token[NG_ECP_TOKEN], char *msg, int msglen)
 {
     static const char *const set[4] = { "nc.dat", "cwivenc.dat", "cis.dat", "cwp.dat" };
