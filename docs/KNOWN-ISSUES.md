@@ -25,6 +25,9 @@ What the emulator shows depends on what fills C: (`device/ngfill`):
   restart) just after the EPOC Monitor Server starts, and goes on doing so
   after every boot, the white NOKIA screen between: 13 restarts in 200 G
   cycles, after which it stayed on a white screen under the status bar.
+  With the on-chip RAM kept across the restart (it holds the restart
+  reason for the next boot; 39 KB free): 32 restarts in 120 G cycles,
+  ending on the white NOKIA screen, still with no switch-off.
   The thread whose fault restarts the phone is not known yet. ENOS has a
   "TOO_MANY_RESETS" start-up reason that leads to a switch-off (strings at
   flash 0x2CF3EC), [HYP] the end of such a loop on a real phone; the

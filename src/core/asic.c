@@ -3614,8 +3614,11 @@ void ng_asic_reset(NgAsic *a)
     u64 rtc = rtc_seconds(a);       /* the UEM clock runs on */
     u32 battery[3], keys = a->keys; /* the keys stay held */
     /* [HYP] Everything reads as zero after reset until measured. */
+    static u8 sram[NG_SRAM_SIZE]; /* the on-chip RAM keeps its contents */
     memcpy(battery, &a->sbus_regs[UEM_REG(2)], sizeof battery);
+    memcpy(sram, a->sram, NG_SRAM_SIZE);
     memset(a, 0, sizeof *a);
+    memcpy(a->sram, sram, NG_SRAM_SIZE);
     a->rtc_start = rtc;
     a->uem_wd_end = (u64)UEM_WATCHDOG_RESET_S * UEM_WATCHDOG_HZ;
     a->keys = keys;
