@@ -663,6 +663,20 @@ reference and the sample, and again with every sensor register reading 0,
 boots to the home screen and stays on for 20 G cycles (about 3 minutes)
 [run].
 
+A faulty Zocus. A phone with a defective current sensor typically starts,
+shows a white screen without the Nokia logo and switches off (owner's
+report). The firmware does not cause that [run]: in a boot to the home
+screen it reads none of the sensor's registers at all, and with every read
+on the serial bus it shares with the UEM returning 0 from reset it still
+runs on. [HYP] The fault is electrical: the sensor sits on the system
+connector sheet with the battery current sense and on the UEM's serial bus
+(schematics, page A-16), so a shorted part that drags the supply down or
+holds the bus makes the UEM's own protection or watchdog cut the power,
+which no code can prevent and the emulator does not model. Replacing the
+part should cure it; removing it probably too, as the start-up never needs
+it, unless charging uses the current reading, which is untested until
+charging is modelled.
+
 ### More instruction forms (round 9)
 
 `device/ngbench/tests/cpu9.txt` timed the forms the first rounds left out
