@@ -174,6 +174,10 @@ Press F11 to toggle fullscreen. The window uses the largest whole-number integer
 
 Phone writes are stored next to the installed firmware in `FLASH-CHANGES.BIN` and restored on the next run. `run --fresh` discards those changes and starts from the installed firmware.
 
+Set `NGAGE_EMU_DATA` to another folder to keep the installed firmware,
+flash changes and settings there instead, for example a copy of the data
+folder for a test that should not change the saved phone state.
+
 Reinstalling main firmware replaces the saved flash image, flash changes, and old audio DSP image after a warning. An audio DSP image can be installed alone without removing main firmware or flash changes.
 
 ## Profiling
