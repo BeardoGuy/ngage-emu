@@ -117,6 +117,7 @@ typedef struct NgAsic
     u8 dma_card_wait[NG_DMA_CHANNELS]; /* waits for the card's data port */
     /* Serial bus to the companion chips at 0x150420, see asic.c. */
     u16 sbus_len, sbus_cmd, sbus_data, sbus_data_hi;
+    u64 sbus_busy;        /* cycle the transfer under way ends */
     u32 sbus_regs[0x200]; /* by register address */
     u16 reg_150004;
     u64 now; /* CPU cycle the timers are advanced to */

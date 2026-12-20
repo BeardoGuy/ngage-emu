@@ -541,6 +541,42 @@ ENOS reads group 2's disable word twice while Glimmerati starts, and with
 the inverse there the game never starts, so something else about those
 reads is still missing.
 
+### UEM registers over the serial bus (ngbench)
+
+`device/ngbench/tests/uem.txt` read the UEM's registers through the serial
+bus controller at 0x0C150420 (+00 frame length - 1, +02 address with bit 8
+for a read and bit 10 done, +06 data), with interrupts off, polling the
+done bit [DEV]. It left out 0x28, 0x34 and 0x3D-0x3F, which interrupt
+handlers read.
+
+A transfer takes time: the done bit came after 34-36 polls for an 8-bit
+frame and 50-51 for a 16-bit one, about 11 us plus 1 us a data bit ([HYP]
+a 1 MHz bus clock). The emulator finished transfers at once; it now takes
+that long, and polls the same count.
+
+cbus.dll's table (0x50383574, 20 bytes an entry: device, access, register,
+-, bits) gives each register its frame: UEM registers 1-0x13 are 8 bits,
+0x14-0x1F 16. A 16-bit frame on an 8-bit register returns the value shifted
+up by 8 with 0xF0 below (0x85F0 for 0x85).
+
+| UEM register | Phone | Emulator |
+| --- | --- | --- |
+| 0x01 | 0 | 0x47 |
+| 0x04 | 0x85 | 0 |
+| 0x06 | 0x03 | 0xFF |
+| 0x07 | 0xFF | 0xFF |
+| 0x0B, 0x0D, 0x0F, 0x10 | 0 | 0xA1, 0x1B, 0x0F, 0x60 |
+| 0x11-0x13 (RTC seconds, minutes, hours) | the time | the emulated time |
+| 0x16 | 0xCC27 | 0xDC27 |
+| 0x1A (ADC result, 16-bit frame) | 0x2200 | 0 |
+| 0x1B, 0x1C | 0x3315, 0x2501 | 0x0A00, 0 |
+| the rest | 0 | 0 |
+
+The emulator keeps what was last written in each register; the phone
+evidently does not for some (0x01, 0x0B, 0x0D, 0x0F, 0x10 read 0 although
+the drivers write them) and returns state of its own in others. Which bits
+are readable is not known yet, so the emulator's values stay as they are.
+
 ### More instruction forms (round 9)
 
 `device/ngbench/tests/cpu9.txt` timed the forms the first rounds left out

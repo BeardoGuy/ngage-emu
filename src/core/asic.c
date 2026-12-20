@@ -743,6 +743,18 @@ static u64 rtc_seconds(const NgAsic *a)
     return a->rtc_start + a->clock32k / 32768u;
 }
 
+/* [DEV] A transfer takes about 11 us and 1 us a data bit (+00 + 1 bits):
+ * ngbench polled the done bit 36 times for an 8-bit read and 51 for a
+ * 16-bit one ([HYP] a 1 MHz bus clock, the rest the address frame). */
+#define SBUS_FIXED_NS 11000u
+#define SBUS_BIT_NS   1000u
+
+static void sbus_start(NgAsic *a)
+{
+    u64 ns = SBUS_FIXED_NS + (u64)SBUS_BIT_NS * ((a->sbus_len & 0x1Fu) + 1u);
+    a->sbus_busy = a->cpu->cycles + ns * a->cpu_hz / 1000000000u;
+}
+
 static void sbus_command(NgAsic *a, u16 cmd)
 {
     if (cmd & SBUS_READ) {
@@ -785,6 +797,7 @@ static void sbus_command(NgAsic *a, u16 cmd)
         a->sbus_data = (u16)v;
         a->sbus_data_hi = (u16)(v >> 16);
         a->sbus_cmd = (u16)(cmd | SBUS_DONE);
+        sbus_start(a);
     } else {
         a->sbus_cmd = (u16)(cmd & ~SBUS_DONE); /* waits for its data */
     }
@@ -802,6 +815,7 @@ static void sbus_write_data(NgAsic *a, u16 lo)
         return;
     }
     a->sbus_regs[sbus_index(a->sbus_cmd)] = (((u32)a->sbus_data_hi << 16) | lo) & sbus_mask(a);
+    sbus_start(a);
     if ((sbus_index(a->sbus_cmd) & 0xFFu) == UEM_ADC_CTRL) {
         a->adc_sel = (u16)a->sbus_regs[sbus_index(a->sbus_cmd)];
     }
@@ -2968,6 +2982,9 @@ static u32 periph_read(void *ctx, u32 off, int size)
         return a->sbus_len;
     }
     if (size == 2 && off == SBUS + 0x02) {
+        if (a->cpu->cycles < a->sbus_busy) {
+            return a->sbus_cmd & (u16)~SBUS_DONE; /* still under way */
+        }
         return a->sbus_cmd;
     }
     if (size == 2 && off == SBUS + 0x04) {
