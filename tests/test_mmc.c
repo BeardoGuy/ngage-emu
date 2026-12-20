@@ -89,7 +89,9 @@ static void test_mmc_data(void)
     CHECK_EQ("mmc read done", ng_mmc_line(&m, NG_MMC_SRC_DATA_IDLE), 1);
     CHECK_EQ("mmc read no more data", ng_mmc_data_ready(&m, NG_MMC_READ), 0);
 
-    /* CMD24 to block 5 (control 0x15): the card is busy programming. */
+    /* CMD24 to block 5 (control 0x15): once the block has gone the data
+     * transfer is over, and the card is busy programming, as its status
+     * says. */
     st = data_command(&m, 24, 5 * 512, 512, 0x14, t += 5000);
     CHECK_EQ("mmc write response", st & 0x14Cu, 0x104);
     (void)ng_mmc_read(&m, 0x20);
@@ -99,7 +101,8 @@ static void test_mmc_data(void)
     }
     CHECK_EQ("mmc write stored", card[5 * 512 + 4 * 7], 7);
     CHECK_EQ("mmc write stored top", card[5 * 512 + 3], 0xA5);
-    CHECK_EQ("mmc programming", ng_mmc_line(&m, NG_MMC_SRC_DATA_IDLE), 0);
+    CHECK_EQ("mmc block gone: data idle", ng_mmc_line(&m, NG_MMC_SRC_DATA_IDLE), 1);
+    CHECK_EQ("mmc block gone: not data busy", ng_mmc_read(&m, 0x18) & 0x4u, 0);
     command(&m, 13, 0x00010000u, 0x04, t += 5000);
     CHECK_EQ("mmc status programming", ng_mmc_read(&m, 0x20), 0x00000E00u);
     ng_mmc_advance(&m, ng_mmc_next_event(&m));

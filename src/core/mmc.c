@@ -241,10 +241,16 @@ static void data_write(NgMmc *m, u32 v, u64 now)
     }
     if (!m->data_left) {
         /* Programming: busy for a while; a multiple-block write then
-           takes the next block. */
+           takes the next block. After a single block the transfer is
+           over for the controller: the card programs on its own, which
+           the driver sees in its state (SEND_STATUS) [ROM: epbus.dll
+           resets the controller when it still reads data busy once the
+           block has gone (0x503F41E0), then asks the card's status until
+           it is back in the transfer state]. */
         if (!m->multi) {
             m->data_dir = 0;
             m->state = ST_PRG;
+            m->status &= ~ST_DATA_BUSY;
         }
         m->prog_at = now + PROG_CYCLES;
         if (m->multi && m->stop) {

@@ -4,6 +4,18 @@ These are problems seen when running the phone, kept here until they are fixed.
 Each entry says what was seen and what is known about it. A cause marked [HYP]
 is a guess that has not been checked against the ROM.
 
+## Formatting a memory card takes minutes
+
+The Memory card application's format writes every block of the card, one
+block at a time, and waits for the card after each. The emulator takes up
+a command or a DMA transfer the CPU starts only when the CPU's current run
+ends (at the next timer event, at most 1 ms in the window, 1M cycles with
+`--headless`), so each block costs about that much: a 32 MB card takes
+several minutes, a larger one proportionally longer. Ending the run when
+the card or the DMA controller has something due fixes the delay, but
+changed the timing enough that the SIM interface fell out of step at
+start-up, so it is not done yet.
+
 ## Ring tone volume is a guess
 
 ENOS tells the cellular DSP the profile's volume level (resource 0xF3,
