@@ -165,9 +165,8 @@
  *     matches how that bank is modelled.) ENOS acknowledges by writing the
  *     bit to pending (flash 0xC08BC), enables through "enable" (0xC0924),
  *     disables through "disable" (0xC098C). Pending is write-1-to-clear;
- *     enable reads the enable mask; disable reads its
- *     inverse on a phone, in all seven groups [DEV, ngbench], but the
- *     mask here (below). A phone reads
+ *     enable reads the enable mask; disable reads its inverse, in all
+ *     seven groups [DEV, ngbench]. A phone reads
  *     pending as 0x0220, 0x0001, 0x0002, 0x2011, 0x0400 for groups 2-6
  *     [DEV]. Which INTC source each group drives is not known; no device
  *     raises a group source yet.
@@ -2913,12 +2912,16 @@ static u32 periph_read(void *ctx, u32 off, int size)
             if (off == grp_pending[g]) {
                 return (u16)(a->grp_pend[g] | grp_soft[g]);
             }
-            /* [DEV] on a phone disable reads the inverse of the mask
-             * (group 2: enable 0x8586, disable 0x7A79, and so in all
-             * seven); returning that here stops Glimmerati from starting,
-             * through two reads of group 2's disable word by ENOS, so it
-             * still reads the mask until those reads are understood */
-            if (off == grp_enable[g] || off == grp_disable[g]) {
+            /* [DEV] disable reads the inverse of the enable mask (group
+             * 2: enable 0x8586, disable 0x7A79, and so in all seven).
+             * The reads seen in a boot and a game launch all come from
+             * hw_mbus (flash 0x1B9E38): bit 5 clear there means the MBUS
+             * interrupt is enabled, which vetoes the sleep check at
+             * 0xC2B54. */
+            if (off == grp_disable[g]) {
+                return (u16)~a->grp_en[g];
+            }
+            if (off == grp_enable[g]) {
                 return a->grp_en[g];
             }
         }

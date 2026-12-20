@@ -126,6 +126,17 @@ static void log_sink(NgLogLevel level, const char *msg)
 /* Directory the installed ROM lives in, with a trailing separator. */
 static char *data_dir(void)
 {
+    /* NGAGE_EMU_DATA names another directory, so a test can run on a copy
+     * of the installed firmware and flash changes and leave the user's own
+     * phone state alone. */
+    const char *env = SDL_getenv("NGAGE_EMU_DATA");
+    if (env && *env) {
+        size_t n = SDL_strlen(env);
+        char *p = NULL;
+        int slash = env[n - 1] == '/' || env[n - 1] == '\\';
+        SDL_asprintf(&p, "%s%s", env, slash ? "" : "/");
+        return p;
+    }
     char *p = SDL_GetPrefPath("", "ngage-emu");
     if (!p) {
         fprintf(stderr, "cannot determine the data directory: %s\n", SDL_GetError());

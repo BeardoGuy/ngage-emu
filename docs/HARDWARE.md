@@ -555,10 +555,18 @@ apart. +00's low half and +04's bit 11 still differ.
 Each group's enable word reads its mask and its disable word the inverse,
 in all seven groups (group 2 0x8586 and 0x7A79, group 3 0x00FE and
 0xFF01). Pending read 0x1002, 0x0800, 0x0220, 0x0001, 0x0E02, 0x2000 and 0
-for groups 0 to 6. The emulator still reads the mask from the disable word:
-ENOS reads group 2's disable word twice while Glimmerati starts, and with
-the inverse there the game never starts, so something else about those
-reads is still missing.
+for groups 0 to 6. The emulator reads the same: the inverse from the
+disable word.
+
+The only disable-word reads in a boot and a Glimmerati launch [run] come
+from hw_mbus (flash 0x1B9E38), which tests bit 5 of group 2's, the MBUS
+interrupt, and reports the interrupt enabled when the bit is clear. The sleep check at 0xC2B54 takes an enabled MBUS
+interrupt as a veto, and the idle loop at 0xBD010 asks every such check
+before the phone may sleep. With the mask in the disable word the emulator
+read the MBUS interrupt as enabled and never let the phone sleep. An
+earlier attempt with the inverse seemed to stop Glimmerati from starting,
+but Glimmerati starts with it now, with the launch keys at their usual
+times and with them 0.3 G cycles later [run].
 
 ### UEM registers over the serial bus (ngbench)
 
