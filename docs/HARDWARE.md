@@ -510,6 +510,37 @@ The emulator now reads these the same way: the card channel's registers
 match the phone's word for word after a transfer. The LCD channel ends
 where the last screen update ended, which differs from run to run.
 
+### Memory controller and interrupt groups (ngbench)
+
+`device/ngbench/tests/memctl.txt` read the memory controller's first 0x80
+bytes and the seven interrupt groups' words [DEV].
+
+| Memory controller | Phone | Emulator |
+| --- | --- | --- |
+| +00 | 0x70371040 | 0x7037F800, as the bootstrap writes it |
+| +04 | 0xBAAA0589 | 0xBAAA0D89 |
+| +08, +48 | 0x37 | the same |
+| +0C | 0xBABF6DFF | the same, now |
+| +10 (chip select 0) | 0x10222132 | the same |
+| +14, +18 (chip selects 1, 2) | 0x00022132, 0x00222132 | the same, now: bits 28-30 read 0 there, though the bootstrap writes 0x10202132 (0x50005E64) |
+| +1C (empty chip select), +5C | 0x00202112 | the same, now (nothing writes it: the reset value) |
+| +2C, +6C | 0x001D4CFF | the same, now |
+| +3C, +7C | 0x001FF5FF | the same, now |
+| +4C | 0x003D6DFF | the same, now |
+| the rest | 0 | 0 |
+
+The bootstrap's chip-select table (0x50005D74) gives one word to chip
+types 0, 4, 5 and 6 alike, so these readings do not tell the flash IDs
+apart. +00's low half and +04's bit 11 still differ.
+
+Each group's enable word reads its mask and its disable word the inverse,
+in all seven groups (group 2 0x8586 and 0x7A79, group 3 0x00FE and
+0xFF01). Pending read 0x1002, 0x0800, 0x0220, 0x0001, 0x0E02, 0x2000 and 0
+for groups 0 to 6. The emulator still reads the mask from the disable word:
+ENOS reads group 2's disable word twice while Glimmerati starts, and with
+the inverse there the game never starts, so something else about those
+reads is still missing.
+
 ### More instruction forms (round 9)
 
 `device/ngbench/tests/cpu9.txt` timed the forms the first rounds left out

@@ -1,0 +1,8 @@
+# ngbench: the memory controller's first 0x80 bytes and the interrupt
+# groups' enable, disable and pending words, read with interrupts off.
+memctl_a 1 1 r0=59E00000 :: ldr r1, [r0, #0x0]; ldr r2, [r0, #0x4]; ldr r3, [r0, #0x8]; ldr r4, [r0, #0xC]; ldr r5, [r0, #0x10]; ldr r6, [r0, #0x14]; ldr r7, [r0, #0x18]; ldr r8, [r0, #0x1C]; ldr r9, [r0, #0x20]; ldr r10, [r0, #0x24]; ldr r11, [r0, #0x28] :: mov r0, r0
+memctl_b 1 1 r0=59E00000 :: ldr r1, [r0, #0x2C]; ldr r2, [r0, #0x30]; ldr r3, [r0, #0x34]; ldr r4, [r0, #0x38]; ldr r5, [r0, #0x3C]; ldr r6, [r0, #0x40]; ldr r7, [r0, #0x44]; ldr r8, [r0, #0x48]; ldr r9, [r0, #0x4C]; ldr r10, [r0, #0x50]; ldr r11, [r0, #0x54] :: mov r0, r0
+memctl_c 1 1 r0=59E00000 :: ldr r1, [r0, #0x58]; ldr r2, [r0, #0x5C]; ldr r3, [r0, #0x60]; ldr r4, [r0, #0x64]; ldr r5, [r0, #0x68]; ldr r6, [r0, #0x6C]; ldr r7, [r0, #0x70]; ldr r8, [r0, #0x74]; ldr r9, [r0, #0x78]; ldr r10, [r0, #0x7C] :: mov r0, r0
+groups_a 1 1 r0=58150000 :: ldrh r1, [r0, #0x8]; ldrh r2, [r0, #0xA]; ldrh r3, [r0, #0xC]; ldrh r4, [r0, #0xE]; ldrh r5, [r0, #0x10]; ldrh r6, [r0, #0x12]; ldrh r7, [r0, #0x14]; ldrh r8, [r0, #0x16]; ldrh r9, [r0, #0x18]; ldrh r10, [r0, #0x1A]; ldrh r11, [r0, #0x1C] :: mov r0, r0
+groups_b 1 1 r0=58150000 :: ldrh r1, [r0, #0x1E]; ldrh r2, [r0, #0x20]; ldrh r3, [r0, #0x22]; ldrh r4, [r0, #0xB8]; ldrh r5, [r0, #0xBA] :: mov r0, r0
+groups_c 1 1 r0=58150100 :: ldrh r1, [r0, #0x0]; ldrh r2, [r0, #0x2]; ldrh r3, [r0, #0x4]; ldrh r4, [r0, #0x6]; ldrh r5, [r0, #0x8] :: mov r0, r0

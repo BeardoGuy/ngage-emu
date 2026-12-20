@@ -165,7 +165,9 @@
  *     matches how that bank is modelled.) ENOS acknowledges by writing the
  *     bit to pending (flash 0xC08BC), enables through "enable" (0xC0924),
  *     disables through "disable" (0xC098C). Pending is write-1-to-clear;
- *     disable and enable read the enable mask [HYP]. A phone reads
+ *     enable reads the enable mask; disable reads its
+ *     inverse on a phone, in all seven groups [DEV, ngbench], but the
+ *     mask here (below). A phone reads
  *     pending as 0x0220, 0x0001, 0x0002, 0x2011, 0x0400 for groups 2-6
  *     [DEV]. Which INTC source each group drives is not known; no device
  *     raises a group source yet.
@@ -2623,12 +2625,48 @@ static int memctl_known(u32 off)
            off == 0x40 || off == 0x44 || off == 0x50;
 }
 
+/* [DEV] The rest of the first 0x80 bytes, as a phone reads them
+ * (device/ngbench/tests/memctl.txt): +0C 0xBABF6DFF, +2C 0x001D4CFF, +3C
+ * 0x001FF5FF, +4C 0x003D6DFF, everything else 0; +48, +5C, +6C and +7C
+ * read as +08, +1C, +2C and +3C. [HYP] status words, read-only. */
+static u32 memctl_other(const NgAsic *a, u32 off)
+{
+    switch (off) {
+    case 0x0C:
+        return 0xBABF6DFFu;
+    case 0x2C:
+    case 0x6C:
+        return 0x001D4CFFu;
+    case 0x3C:
+    case 0x7C:
+        return 0x001FF5FFu;
+    case 0x4C:
+        return 0x003D6DFFu;
+    case 0x48:
+        return a->memctl[0x08 >> 2];
+    case 0x5C:
+        return a->memctl[0x1C >> 2];
+    default:
+        return 0;
+    }
+}
+
 static u32 memctl_read(void *ctx, u32 off, int size)
 {
     NgAsic *a = (NgAsic *)ctx;
+    if (size == 4 && !(off & 3) && off < 0x80 && !memctl_known(off)) {
+        return memctl_other(a, off);
+    }
     if (size != 4 || (off & 3) || !memctl_known(off)) {
         ng_bus_unhandled(a->bus, "memctl", NG_MEMCTL_PA + off, 0, size, 0);
         return 0;
+    }
+    /* [DEV] bits 28-30 of the chip select words read 0 but for chip
+     * select 0: the bootstrap (0x50005E64) writes 0x10202132 to +14 and
+     * +18, and a phone reads 0x00022132 and 0x00222132 there; at +10, where
+     * the same field is written, it reads back */
+    if (off >= 0x14 && off <= 0x1C) {
+        return a->memctl[off >> 2] & ~0x70000000u;
     }
     return a->memctl[off >> 2];
 }
@@ -2861,7 +2899,12 @@ static u32 periph_read(void *ctx, u32 off, int size)
             if (off == grp_pending[g]) {
                 return (u16)(a->grp_pend[g] | grp_soft[g]);
             }
-            if (off == grp_disable[g] || off == grp_enable[g]) {
+            /* [DEV] on a phone disable reads the inverse of the mask
+             * (group 2: enable 0x8586, disable 0x7A79, and so in all
+             * seven); returning that here stops Glimmerati from starting,
+             * through two reads of group 2's disable word by ENOS, so it
+             * still reads the mask until those reads are understood */
+            if (off == grp_enable[g] || off == grp_disable[g]) {
                 return a->grp_en[g];
             }
         }
@@ -3533,6 +3576,9 @@ void ng_asic_reset(NgAsic *a)
     a->intc_1c[0] = 0xA0AB3FF4u; /* [DEV] read on a phone */
     a->intc_1c[1] = 0x2AAAAAB2u;
     a->intc_1c[2] = 0x3082B2ABu;
+    /* [DEV] the empty chip select's word (+1C) reads 0x00202112 on a
+     * phone, and no code writes it [ROM]: [HYP] its reset value */
+    a->memctl[0x1C >> 2] = 0x00202112u;
     ng_simcard_init(&a->sim, NULL, NULL);
     ng_mmc_reset(&a->mmc);
     mmc_lines(a);
