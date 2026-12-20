@@ -49,6 +49,7 @@ int main(void)
     ng_log_set_level(NG_LOG_ERROR);
     test_cpu();
     test_mmu();
+    test_mem();
     test_imei();
     test_mmccid();
     test_mmc();

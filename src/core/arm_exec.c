@@ -700,7 +700,7 @@ static void coproc_reg(ArmCpu *c, u32 i)
             c->cpsr = (c->cpsr & 0x0FFFFFFFu) | (v & 0xF0000000u);
         } else {
             c->r[rd] = v;
-            c->insn_cycles += T_MRC;
+            c->insn_cycles += crn >= 2 ? T_MRC_MMU : T_MRC;
             arm_loaded_reg(c, rd, T_LOAD_LAT);
             return;
         }

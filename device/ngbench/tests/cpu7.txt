@@ -1,0 +1,13 @@
+# ngbench round 7: instruction fetch misses from flash. The ROM function
+# at 0x50328428 (five instructions: sub, sub, lsr, lsl, mov pc, lr; two
+# cache lines) is called cold (after invalidating the I-cache) and warm,
+# and so is a copy of it in the test's own code (SDRAM), at the same line
+# offsets. Check first that the phone's ROM holds those words.
+rom_words 1 0 r5=50328428 :: :: ldmia r5, {r0-r4}
+rom_warm 1 300 r5=50328428 :: :: mov r0, r0; mov r12, lr; mov lr, pc; mov pc, r5; mov lr, r12; b 2f; .word 0xe240037f, 0xe240063f, 0xe1a00a20, 0xe1a00a00, 0xe1a0f00e; 2:
+rom_cold 1 300 r5=50328428 :: :: mcr p15, 0, r0, c7, c5, 0; mov r12, lr; mov lr, pc; mov pc, r5; mov lr, r12; b 2f; .word 0xe240037f, 0xe240063f, 0xe1a00a20, 0xe1a00a00, 0xe1a0f00e; 2:
+sdram_warm 1 300 r5=L+18 :: :: mov r0, r0; mov r12, lr; mov lr, pc; mov pc, r5; mov lr, r12; b 2f; .word 0xe240037f, 0xe240063f, 0xe1a00a20, 0xe1a00a00, 0xe1a0f00e; 2:
+sdram_cold 1 300 r5=L+18 :: :: mcr p15, 0, r0, c7, c5, 0; mov r12, lr; mov lr, pc; mov pc, r5; mov lr, r12; b 2f; .word 0xe240037f, 0xe240063f, 0xe1a00a20, 0xe1a00a00, 0xe1a0f00e; 2:
+# the loop alone, cold and warm
+loop_warm 1 300 :: :: mov r0, r0; .rept 10; mov r0, r0; .endr
+loop_cold 1 300 :: :: mcr p15, 0, r0, c7, c5, 0; .rept 10; mov r0, r0; .endr

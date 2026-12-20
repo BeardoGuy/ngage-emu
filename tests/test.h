@@ -25,6 +25,7 @@ void check_eq(const char *file, int line, const char *name, u32 got, u32 want);
 
 void test_cpu(void);
 void test_mmu(void);
+void test_mem(void);
 void test_imei(void);
 void test_mmccid(void);
 void test_mmc(void);

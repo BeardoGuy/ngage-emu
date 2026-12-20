@@ -91,9 +91,40 @@ typedef struct ArmFastPage
     u32 key;  /* virtual page | 1 for user-mode permissions */
     u32 pa;   /* physical page */
     u8 *host; /* host memory for the page, or NULL: use the bus */
-    int cost_n, cost_s;
-    int free_; /* no memory cycles (cache hit or write buffer) */
+    const NgRegion *region;
+    int attr; /* ARM_MEM_CACHED | ARM_MEM_BUFFERED, as the control register allows */
 } ArmFastPage;
+
+#define ARM_MEM_CACHED   2 /* the page's C bit, with its cache on */
+#define ARM_MEM_BUFFERED 1 /* the page's B bit, with the MMU on */
+
+/* Caches, write buffer and memory timing (arm920t.c, "memory timing").
+ * The caches are timing only: tags, no data, so memory always holds the
+ * newest data. Not architectural state beyond the timing it gives. */
+#define ARM_DC_SETS     256 /* 8 KB, 2-way, 16-byte lines [DEV] */
+#define ARM_IC_SETS     512 /* 16 KB, 2-way, 16-byte lines [DEV] */
+#define ARM_WB_DEPTH    16  /* write buffer entries (a store each) [DEV] */
+#define ARM_SDRAM_BANKS 4
+
+typedef struct ArmMem
+{
+    /* Line MVA | 1 when valid; D-cache: | 2 when dirty. */
+    u32 dtag[ARM_DC_SETS][2];
+    u32 itag[ARM_IC_SETS][2];
+    u32 iline;                                     /* MVA of the line the last fetch hit | 1; 0 = none */
+    u8 dvictim[ARM_DC_SETS], ivictim[ARM_IC_SETS]; /* next way to replace */
+    int dirty;                                     /* dirty lines in the D-cache */
+    int wb_frac;                                   /* the write buffer's drain time, 1/100 cycles left over */
+    /* Write buffer: when each entry will have been written, oldest
+     * first, and when the newest will. */
+    u64 wb_done[ARM_WB_DEPTH];
+    int wb_head, wb_count;
+    u64 wb_last;
+    u64 wb_issue;             /* when the last write left the buffer for memory */
+    u32 row[ARM_SDRAM_BANKS]; /* SDRAM row open in each bank | 1; 0 = none */
+    u64 io_free;              /* the peripheral bus is free from this cycle */
+    u32 tick_fp;              /* CPU cycles per 26 MHz tick, x 256 */
+} ArmMem;
 
 /* The idle skip (arm920t.c): what the CPU looked like when it last came
  * to ArmCpu.idle_pc. Compared whole with memcmp, so it is filled from a
@@ -107,6 +138,11 @@ typedef struct ArmIdleState
     u32 usr_r8_12[5], fiq_r8_12[5];
     u32 last_addr; /* NgBus.last_addr */
     int irq_line, fiq_line, wfi;
+    /* Memory timing: the write buffer's and the peripheral bus's work
+     * still to do, and where in a 26 MHz tick the pass began if it used
+     * that bus (the caches' tags are left out: see idle_state). */
+    u64 wb_left, io_left;
+    u32 io_phase;
 } ArmIdleState;
 
 typedef struct ArmIdleMark
@@ -164,6 +200,13 @@ typedef struct ArmCpu
 
     u32 lfsr; /* deterministic pseudo-random source */
 
+    ArmMem mem;
+    int io_used; /* a peripheral-bus access since the idle skip last looked */
+    /* The last store: its instruction's address and when it ended, for
+     * the cycle a load right after a store loses [DEV]. */
+    u32 st_pc;
+    u64 st_end;
+
     ArmFastPage fast_fetch[ARM_FAST_PAGES];
     ArmFastPage fast_read[ARM_FAST_PAGES];
     ArmFastPage fast_write[ARM_FAST_PAGES];
@@ -211,6 +254,8 @@ ArmStop arm_run(ArmCpu *cpu, u64 cycles);
 void arm_set_irq(ArmCpu *cpu, int level);
 void arm_set_fiq(ArmCpu *cpu, int level);
 void arm_dump(const ArmCpu *cpu);
+/* The core clock, for the 26 MHz peripheral bus's timing. */
+void arm_set_clock(ArmCpu *cpu, u32 hz);
 
 /* ---- internal interface shared by the core's source files ---- */
 void arm_set_cpsr(ArmCpu *cpu, u32 value);
@@ -228,6 +273,11 @@ void arm_exc_data_abort(ArmCpu *cpu);
  * return 0; the instruction must then leave its registers unchanged
  * (ARM920T base-restored abort model) and call arm_exc_data_abort. */
 u32 arm_read(ArmCpu *cpu, u32 va, int size, int user);
+/* CP15 c7 (cache and write-buffer operations) for cp15.c: does the
+ * operation and returns its cycles, or -1 if it is not one. */
+int arm_cache_op(ArmCpu *cpu, int crm, int opc2, u32 v);
+/* An uncached read by the MMU's table walk: its cycles. */
+int arm_walk_cost(ArmCpu *cpu, u32 pa);
 /* A debugger's read through the MMU: no permission check, no TLB fill, no
  * cost, no fault. Returns 0 if va is not mapped or not readable. */
 int arm_peek(ArmCpu *cpu, u32 va, int size, u32 *out);

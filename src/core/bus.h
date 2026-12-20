@@ -2,8 +2,10 @@
  *
  * Every physical access goes through here. Regions are either backed by a
  * byte array (flash, SDRAM, internal SRAM) or by device callbacks (ASIC
- * peripherals). Each region carries its own access cost in CPU (FCLK)
- * cycles for nonsequential and sequential accesses.
+ * peripherals). Each region has a kind that says how the CPU's memory
+ * model (arm920t.c) times accesses to it; a region of kind NG_MEM_FIXED
+ * carries its own access cost in CPU (FCLK) cycles for nonsequential and
+ * sequential accesses.
  *
  * An access that hits no region is never silently satisfied: it is logged
  * with the PC and recorded as a bus fault so the machine can stop
@@ -23,6 +25,19 @@ typedef void (*NgIoWrite)(void *ctx, u32 offset, u32 value, int size);
  * *avail bytes readable from it. NULL when reads must go through io_read.
  * The answer may change only together with NgBus.gen. */
 typedef const u8 *(*NgIoDirect)(void *ctx, u32 offset, u32 *avail);
+/* For a region of kind NG_MEM_TICKS: the 26 MHz ticks an access at
+ * `offset` takes, for a block whose cost differs from the region's. */
+typedef int (*NgIoTicks)(void *ctx, u32 offset, int write);
+
+/* How accesses to a region are timed (arm920t.c, "memory timing"). */
+enum
+{
+    NG_MEM_FIXED = 0, /* cost_n / cost_s CPU cycles (tests, unmeasured parts) */
+    NG_MEM_SDRAM,     /* SDRAM: rows, line fills, write-buffer drain */
+    NG_MEM_FLASH,     /* flash: line fills; cost_n / cost_s uncached */
+    NG_MEM_TICKS      /* the peripheral bus: cost_n read and cost_s write
+                         ticks of 26 MHz, or io_ticks */
+};
 
 typedef struct NgRegion
 {
@@ -31,11 +46,13 @@ typedef struct NgRegion
     u32 size;     /* bytes, power of two not required */
     u8 *mem;      /* backing store, or NULL for an I/O region */
     int writable; /* for backed regions; writes to ROM are logged */
-    int cost_n;   /* cycles for a nonsequential access */
-    int cost_s;   /* cycles for a sequential access */
+    int kind;     /* NG_MEM_* */
+    int cost_n;   /* cycles for a nonsequential access (see kind) */
+    int cost_s;   /* cycles for a sequential access (see kind) */
     NgIoRead io_read;
     NgIoWrite io_write;
     NgIoDirect io_direct; /* optional */
+    NgIoTicks io_ticks;   /* optional, NG_MEM_TICKS */
     void *io_ctx;
     u64 io_reads, io_writes; /* I/O regions: accesses so far (--profile) */
 } NgRegion;
@@ -82,9 +99,12 @@ void ng_bus_unhandled(NgBus *bus, const char *dev, u32 addr, int write, int size
 
 /* Fast paths. Host memory that reads at physical `addr` return, with
  * *avail bytes from there, or NULL when reads there must go through
- * ng_bus_read. With `write`, only writable RAM qualifies. *cost_n and
- * *cost_s receive the region's access costs. Valid until NgBus.gen moves. */
-u8 *ng_bus_direct(NgBus *bus, u32 addr, int write, u32 *avail, int *cost_n, int *cost_s);
+ * ng_bus_read. With `write`, only writable RAM qualifies. *region receives
+ * the region at addr (NULL if none). Valid until NgBus.gen moves. */
+u8 *ng_bus_direct(NgBus *bus, u32 addr, int write, u32 *avail, const NgRegion **region);
+
+/* The region at physical addr, or NULL. */
+const NgRegion *ng_bus_region(NgBus *bus, u32 addr);
 
 static inline void ng_bus_changed(NgBus *bus) { bus->gen++; }
 

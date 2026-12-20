@@ -1,0 +1,40 @@
+# ngbench round 5: SDRAM rows, write-backs with time to spare, idle costs
+# (see cpu.txt for the format). B+10000 to B+1FFFF is never loaded from,
+# so stores there miss the D-cache.
+
+# ---- two stores to addresses `delta` apart, then an uncached read that
+# waits for both to drain: same SDRAM row or not? ----
+row_100 16 200 r0=B+10000 r2=B+10100 r3=41000000 :: :: str r1, [r0]; str r1, [r2]; ldr r4, [r3]
+row_200 16 200 r0=B+10000 r2=B+10200 r3=41000000 :: :: str r1, [r0]; str r1, [r2]; ldr r4, [r3]
+row_400 16 200 r0=B+10000 r2=B+10400 r3=41000000 :: :: str r1, [r0]; str r1, [r2]; ldr r4, [r3]
+row_800 16 200 r0=B+10000 r2=B+10800 r3=41000000 :: :: str r1, [r0]; str r1, [r2]; ldr r4, [r3]
+row_1000 16 200 r0=B+10000 r2=B+11000 r3=41000000 :: :: str r1, [r0]; str r1, [r2]; ldr r4, [r3]
+row_2000 16 200 r0=B+10000 r2=B+12000 r3=41000000 :: :: str r1, [r0]; str r1, [r2]; ldr r4, [r3]
+row_4000 16 200 r0=B+10000 r2=B+14000 r3=41000000 :: :: str r1, [r0]; str r1, [r2]; ldr r4, [r3]
+row_8000 16 200 r0=B+10000 r2=B+18000 r3=41000000 :: :: str r1, [r0]; str r1, [r2]; ldr r4, [r3]
+row_same 16 200 r0=B+10000 r2=B+10004 r3=41000000 :: :: str r1, [r0]; str r1, [r2]; ldr r4, [r3]
+# streams alternating between two addresses (no uncached read)
+alt_100 16 300 r0=B+10000 r2=B+10100 :: :: str r1, [r0]; str r1, [r2]
+alt_400 16 300 r0=B+10000 r2=B+10400 :: :: str r1, [r0]; str r1, [r2]
+alt_800 16 300 r0=B+10000 r2=B+10800 :: :: str r1, [r0]; str r1, [r2]
+alt_1000 16 300 r0=B+10000 r2=B+11000 :: :: str r1, [r0]; str r1, [r2]
+alt_2000 16 300 r0=B+10000 r2=B+12000 :: :: str r1, [r0]; str r1, [r2]
+alt_8000 16 300 r0=B+10000 r2=B+18000 :: :: str r1, [r0]; str r1, [r2]
+
+# ---- after idle time: does the open row close? ----
+idle_str_pd 1 500 r0=B+10000 r3=41000000 :: :: .rept 200; mov r0, r0; .endr; str r1, [r0]; ldr r4, [r3]
+idle_pd 1 500 r0=B+10000 r3=41000000 :: :: .rept 200; mov r0, r0; .endr; ldr r4, [r3]
+busy_str_pd 1 500 r0=B+10000 r3=41000000 :: :: .rept 200; mov r0, r0; .endr; str r1, [r0]; str r1, [r0]; ldr r4, [r3]
+idle_fill 1 500 r0=B+0 :: :: .rept 12; .rept 30; mov r0, r0; .endr; ldr r1, [r0], #16; .endr; bic r0, r0, #0x8000
+idle_fill_ref 1 500 r0=B+0 :: :: .rept 12; .rept 30; mov r0, r0; .endr; mov r0, r0; .endr
+pd_pd 16 200 r3=41000000 :: :: ldr r4, [r3]; ldr r5, [r3, #0x800]
+
+# ---- write-backs with time to drain ----
+evict_dirty_gap 1 500 r0=B+0 :: :: .rept 12; ldr r1, [r0]; .rept 30; mov r0, r0; .endr; str r1, [r0], #16; .endr; bic r0, r0, #0x8000
+evict_clean_gap 1 500 r0=B+0 :: :: .rept 12; ldr r1, [r0]; .rept 30; mov r0, r0; .endr; add r0, r0, #16; .endr; bic r0, r0, #0x8000
+# clean entry of a dirty line, then wait for it with an uncached read
+clean_dirty 16 200 r0=B+40 r3=41000000 :: ldr r1, [r0] :: str r1, [r0]; mcr p15, 0, r0, c7, c10, 1; ldr r4, [r3]
+clean_clean 16 200 r0=B+40 r3=41000000 :: ldr r1, [r0] :: mov r0, r0; mcr p15, 0, r0, c7, c10, 1; ldr r4, [r3]
+clean_dirty_nowait 16 200 r0=B+40 :: ldr r1, [r0] :: str r1, [r0]; mcr p15, 0, r0, c7, c10, 1
+# 8 KB walked by loads after dirtying it: a whole-cache write-back
+dirty_then_walk 1 100 r0=B+0 r2=B+2000 :: :: .rept 64; str r1, [r0], #16; .endr; sub r0, r0, #0x400; .rept 64; ldr r1, [r2], #16; .endr; sub r2, r2, #0x400

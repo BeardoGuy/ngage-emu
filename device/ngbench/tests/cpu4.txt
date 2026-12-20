@@ -1,0 +1,79 @@
+# ngbench round 4: the write buffer's depth, write-backs, instruction
+# fetch misses, uncached SDRAM and peripheral writes (see cpu.txt for the
+# format). Stores aimed at B+1F000 and above miss the D-cache: no test
+# loads from there, so no line there is ever allocated.
+
+# ---- write buffer depth: n stores, then enough NOPs to drain them all ----
+wb_s4 1 500 r0=B+1F000 :: :: .rept 4; str r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+wb_s6 1 500 r0=B+1F000 :: :: .rept 6; str r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+wb_s8 1 500 r0=B+1F000 :: :: .rept 8; str r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+wb_s9 1 500 r0=B+1F000 :: :: .rept 9; str r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+wb_s10 1 500 r0=B+1F000 :: :: .rept 10; str r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+wb_s12 1 500 r0=B+1F000 :: :: .rept 12; str r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+wb_s14 1 500 r0=B+1F000 :: :: .rept 14; str r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+wb_s16 1 500 r0=B+1F000 :: :: .rept 16; str r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+wb_s20 1 500 r0=B+1F000 :: :: .rept 20; str r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+wb_s24 1 500 r0=B+1F000 :: :: .rept 24; str r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+# the same, to consecutive words (does the buffer merge a line?)
+wb_seq8 1 500 r0=B+1F000 :: :: .rept 8; str r1, [r0], #4; .endr; sub r0, r0, #32; .rept 200; mov r0, r0; .endr
+wb_seq16 1 500 r0=B+1F000 :: :: .rept 16; str r1, [r0], #4; .endr; sub r0, r0, #64; .rept 200; mov r0, r0; .endr
+wb_seq24 1 500 r0=B+1F000 :: :: .rept 24; str r1, [r0], #4; .endr; sub r0, r0, #96; .rept 200; mov r0, r0; .endr
+# bytes: one entry each?
+wb_b8 1 500 r0=B+1F000 :: :: .rept 8; strb r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+wb_b16 1 500 r0=B+1F000 :: :: .rept 16; strb r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+wb_b24 1 500 r0=B+1F000 :: :: .rept 24; strb r1, [r0]; .endr; .rept 200; mov r0, r0; .endr
+# STM: entries per register, drain rate
+wb_stm4x2 1 500 r0=B+1F000 :: :: .rept 2; stmia r0, {r1-r4}; .endr; .rept 200; mov r0, r0; .endr
+wb_stm4x4 1 500 r0=B+1F000 :: :: .rept 4; stmia r0, {r1-r4}; .endr; .rept 200; mov r0, r0; .endr
+wb_stm4x6 1 500 r0=B+1F000 :: :: .rept 6; stmia r0, {r1-r4}; .endr; .rept 200; mov r0, r0; .endr
+stm4_stream 16 300 r0=B+1F000 :: :: stmia r0, {r1-r4}
+stm8_stream 16 200 r0=B+1F000 :: :: stmia r0, {r1-r8}
+str_stream_other_lines 16 300 r0=B+1F000 :: :: str r1, [r0, #64]
+# drain rate when the stores alternate between two SDRAM pages (rows)
+str_stream_far 16 300 r0=B+1F000 r2=B+0 :: :: str r1, [r0]; str r1, [r2, #-4]
+
+# ---- line fills and the write buffer ----
+# a load miss after a store miss: does the fill wait for the buffer?
+fill_after_str 1 500 r0=B+0 r2=B+1F000 :: :: .rept 16; str r1, [r2]; ldr r1, [r0], #16; .endr; bic r0, r0, #0x8000
+fill_alone 1 500 r0=B+0 r2=B+1F000 :: :: .rept 16; mov r0, r0; ldr r1, [r0], #16; .endr; bic r0, r0, #0x8000
+fill_after_4str 1 500 r0=B+0 r2=B+1F000 :: :: .rept 16; .rept 4; str r1, [r2]; .endr; ldr r1, [r0], #16; .endr; bic r0, r0, #0x8000
+fill_4nop 1 500 r0=B+0 r2=B+1F000 :: :: .rept 16; .rept 4; mov r0, r0; .endr; ldr r1, [r0], #16; .endr; bic r0, r0, #0x8000
+# write-backs: evicting dirty lines (32 KB walked through the 8 KB D-cache)
+evict_dirty 1 500 r0=B+0 :: :: .rept 16; ldr r1, [r0]; str r1, [r0], #16; .endr; bic r0, r0, #0x8000
+evict_clean 1 500 r0=B+0 :: :: .rept 16; ldr r1, [r0], #16; mov r0, r0; .endr; bic r0, r0, #0x8000
+evict_dirty_gap 1 500 r0=B+0 :: :: .rept 16; ldr r1, [r0]; .rept 30; mov r0, r0; .endr; str r1, [r0], #16; .endr; bic r0, r0, #0x8000
+evict_clean_gap 1 500 r0=B+0 :: :: .rept 16; ldr r1, [r0]; .rept 30; mov r0, r0; .endr; add r0, r0, #16; .endr; bic r0, r0, #0x8000
+# a store right after the load that allocates its line
+str_after_fill 1 500 r0=B+0 :: :: .rept 16; ldr r1, [r0]; str r1, [r0, #12]; add r0, r0, #16; .endr; bic r0, r0, #0x8000
+str_after_fill_ref 1 500 r0=B+0 :: :: .rept 16; ldr r1, [r0]; mov r0, r0; add r0, r0, #16; .endr; bic r0, r0, #0x8000
+# where in the line the miss is: critical word first?
+fill_word3_use 1 500 r0=B+C :: :: .rept 16; ldr r1, [r0], #16; add r2, r1, r1; .endr; bic r0, r0, #0x8000
+fill_word0_next3 1 500 r0=B+0 :: :: .rept 16; ldr r1, [r0]; ldr r2, [r0, #12]; add r0, r0, #16; .endr; bic r0, r0, #0x8000
+fill_word0_next1 1 500 r0=B+0 :: :: .rept 16; ldr r1, [r0]; ldr r2, [r0, #4]; add r0, r0, #16; .endr; bic r0, r0, #0x8000
+fill_word0_ref 1 500 r0=B+0 :: :: .rept 16; ldr r1, [r0]; mov r0, r0; add r0, r0, #16; .endr; bic r0, r0, #0x8000
+
+# ---- instruction fetch: about 8 KB of NOPs fit the 16 KB I-cache, 32 KB do not ----
+ifetch_8k 4 40 :: :: .rept 500; mov r0, r0; .endr
+ifetch_12k 6 20 :: :: .rept 500; mov r0, r0; .endr
+ifetch_16k 8 20 :: :: .rept 500; mov r0, r0; .endr
+ifetch_24k 12 10 :: :: .rept 500; mov r0, r0; .endr
+ifetch_32k 16 10 :: :: .rept 500; mov r0, r0; .endr
+# taken branches through missing lines: one fetch miss per line
+ifetch_32k_b 16 10 :: :: .rept 125; b 1f; nop; nop; nop; 1:; .endr
+
+# ---- uncached SDRAM: the page directory's alias (read only) ----
+pd_ldr 16 200 r0=41000000 :: :: ldr r1, [r0]
+pd_ldr_seq 16 200 r0=41000000 :: :: ldr r1, [r0, #4]
+pd_ldrh 16 200 r0=41000000 :: :: ldrh r1, [r0]
+pd_ldrb 16 200 r0=41000000 :: :: ldrb r1, [r0]
+pd_ldm2 16 200 r0=41000000 :: :: ldmia r0, {r1-r2}
+pd_ldm4 16 200 r0=41000000 :: :: ldmia r0, {r1-r4}
+pd_ldm8 16 100 r0=41000000 :: :: ldmia r0, {r1-r8}
+pd_after_str 16 200 r0=41000000 r4=B+1F000 :: :: str r1, [r4]; ldr r1, [r0]
+
+# ---- peripheral writes: on-chip RAM, its own value written back ----
+onchip_str 16 200 r0=58004000 :: ldr r1, [r0] :: str r1, [r0]
+onchip_str_nops 16 200 r0=58004000 :: ldr r1, [r0] :: str r1, [r0]; .rept 16; mov r0, r0; .endr
+onchip_strh 16 200 r0=58004000 :: ldrh r1, [r0] :: strh r1, [r0]
+onchip_stm4 16 100 r0=58004000 :: ldmia r0, {r1-r4} :: stmia r0, {r1-r4}
+onchip_str_ldr 16 200 r0=58004000 :: ldr r1, [r0] :: str r1, [r0]; ldr r1, [r0]

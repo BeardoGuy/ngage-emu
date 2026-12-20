@@ -67,5 +67,22 @@ changes itself. The body may use r0-r12, not sp or lr. llvm-mc leaves a BL
 to a label for the linker, so write one as a `.word`; `mkbench.py` refuses
 code that needs relocating.
 
-`tests/cpu.txt`, `cpu2.txt` and `cpu3.txt` are the tests behind the
-measurements in docs/ACCURACY.md.
+`tests/cpu.txt` to `cpu8.txt` are the tests behind the measurements in
+docs/HARDWARE.md ("CPU and memory timing"): instructions in `cpu` to `cpu3`,
+the memory system in `cpu4` to `cpu8`.
+
+## In the emulator
+
+The program also prints each line of its results with `RDebug::Print`
+("ngbench: ..."), so the same tests run inside the emulator, from a card
+folder holding `ngbench\bench.txt` (from `mkbench.py`):
+
+```
+ngage-emu run --headless --app out/build/ngage-release/ngbench.exe <card folder> --cycles 9000000000
+```
+
+About 180 tests fit in 16 billion cycles.
+
+Strip the `[info] [guest] ngbench: ` prefix from the log's lines and
+`tests/analyse.py` reads them as a results file, to compare test by test
+with the phone's.

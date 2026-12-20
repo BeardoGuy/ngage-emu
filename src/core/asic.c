@@ -306,12 +306,20 @@
 #include "keys.h"
 #include "log.h"
 
-/* [CAL] Wait states of the ASIC register bus, in CPU cycles. */
-#define ASIC_COST_N 4
-#define ASIC_COST_S 4
-
-/* [CAL] On-chip RAM access cost. */
-#define ISRAM_COST 1
+/* The peripheral bus's access times, in ticks of 26 MHz (arm920t.c,
+ * "memory timing"): reads timed on a phone with device/ngbench [DEV]
+ * (docs/HARDWARE.md, "CPU and memory timing"); writes measured for the
+ * on-chip RAM [DEV], two ticks less than its reads, and taken as two
+ * ticks less than the block's reads elsewhere [HYP]. */
+#define TICKS_ISRAM_R 8  /* [DEV] 0x0C004000 */
+#define TICKS_ISRAM_W 6  /* [DEV] */
+#define TICKS_REGS_R  7  /* [DEV] 0x0C120000-0x0C12FFFF: clocks, GPIO, timers */
+#define TICKS_CHIPREV 10 /* [DEV] 0x0C14B000 */
+#define TICKS_SLOW_R  12 /* [DEV] DPLLs 0x0C148000, groups 0x0C150000, MDI 0x0C115000; \
+                          * [HYP] every other block above 0x0C130000, the DSP memory */
+#define TICKS_WRITE_LESS 2
+#define TICKS_PORT       7 /* [HYP] trace and debug ports */
+#define MEMCTL_COST      4 /* [DEV] 5 cycles with the LDR's own */
 
 #define INTC_IRQ   0x120100u
 #define INTC_FIQ   0x1201C0u
@@ -915,6 +923,7 @@ static void dpll_write(NgAsic *a, int n, u32 v)
             a->timer[i].frac = rescale_phase(a->timer[i].frac, old_hz, hz);
         }
         a->cpu_hz = hz;
+        arm_set_clock(a->cpu, hz);
     }
 }
 
@@ -2615,6 +2624,11 @@ static u32 periph_read(void *ctx, u32 off, int size)
     NgAsic *a = (NgAsic *)ctx;
     int i;
     off += NG_REGS_PA - NG_PERIPH_PA;
+    /* [DEV] a halfword read of a timer register gives that half of the
+     * word (device/ngbench read the low half of timer 0's counter) */
+    if (size == 2 && off >= TIMER_BASE && off < TIMER_BASE + NG_TIMERS * TIMER_STEP) {
+        return (periph_read(ctx, (off & ~3u) - (NG_REGS_PA - NG_PERIPH_PA), 4) >> ((off & 2u) * 8u)) & 0xFFFFu;
+    }
     if (size == 2 && off >= SIM && off < SIM + 2u * NG_SIM_REGS) {
         u32 sv;
         if (sim_read(a, off - SIM, &sv)) {
@@ -3423,6 +3437,7 @@ void ng_asic_reset(NgAsic *a)
     a->lcd_x1 = NG_LCD_COLS - 1;
     a->lcd_y1 = (u16)(pixels ? pixels / NG_LCD_COLS - 1 : 0);
     a->cpu_hz = SYSCLK_HZ;
+    arm_set_clock(cpu, SYSCLK_HZ);
     a->now = cpu->cycles;
     a->sbus_regs[NG_SBUS_ID_REG] = NG_SBUS_ID;
     a->sbus_cmd = SBUS_DONE;
@@ -3434,6 +3449,32 @@ void ng_asic_reset(NgAsic *a)
     mmc_lines(a);
 }
 
+/* NgIoTicks for the register part of the window. */
+static int regs_ticks(void *ctx, u32 off, int write)
+{
+    u32 pa = NG_REGS_PA + off;
+    int t;
+    (void)ctx;
+    if (pa < 0x0C130000u) {
+        t = TICKS_REGS_R;
+    } else if ((pa & ~0xFFFu) == 0x0C14B000u) {
+        t = TICKS_CHIPREV;
+    } else {
+        t = TICKS_SLOW_R;
+    }
+    return write ? t - TICKS_WRITE_LESS : t;
+}
+
+static void map_ticks(NgRegion *r, int rd, int wr, NgIoTicks fn)
+{
+    if (r) {
+        r->kind = NG_MEM_TICKS;
+        r->cost_n = rd;
+        r->cost_s = wr;
+        r->io_ticks = fn;
+    }
+}
+
 void ng_asic_init(NgAsic *a, NgBus *bus, ArmCpu *cpu)
 {
     a->bus = bus;
@@ -3441,17 +3482,20 @@ void ng_asic_init(NgAsic *a, NgBus *bus, ArmCpu *cpu)
     cpu->rom_hle = rom_hle;
     cpu->rom_hle_ctx = a;
     a->sbus_regs[UEM_RTC_SET] = UEM_RTC_SET_VALUE; /* power-on, see UEM_RTC_SET */
-    ng_bus_map_io(bus, "onchip", NG_ISRAM_PA, NG_ISRAM_SIZE, onchip_read, onchip_write, a,
-                  ISRAM_COST, ISRAM_COST);
+    map_ticks(ng_bus_map_io(bus, "onchip", NG_ISRAM_PA, NG_ISRAM_SIZE, onchip_read, onchip_write, a, 0, 0),
+              TICKS_ISRAM_R, TICKS_ISRAM_W, NULL);
     ng_bus_map_io(bus, "memctl", NG_MEMCTL_PA, NG_MEMCTL_SIZE, memctl_read, memctl_write, a,
-                  ASIC_COST_N, ASIC_COST_S);
-    ng_bus_map_io(bus, "trace", NG_TRACE_PA, NG_TRACE_SIZE, trace_read, trace_write, a,
-                  ASIC_COST_N, ASIC_COST_S);
-    ng_bus_map_io(bus, "dbgport", NG_DBGPORT_PA, NG_DBGPORT_SIZE, dbgport_read, dbgport_write, a,
-                  ASIC_COST_N, ASIC_COST_S);
-    ng_bus_map(bus, "dspmem", NG_DSPMEM_PA, NG_DSPMEM_SIZE, a->dspmem, 1, ASIC_COST_N, ASIC_COST_S);
-    ng_bus_map(bus, "mdi", NG_MDI_PA, NG_MDI_SIZE, a->mdi, 1, ASIC_COST_N, ASIC_COST_S);
-    ng_bus_map_io(bus, "asic", NG_REGS_PA, NG_PERIPH_PA + NG_PERIPH_SIZE - NG_REGS_PA, periph_read, periph_write, a,
-                  ASIC_COST_N, ASIC_COST_S);
+                  MEMCTL_COST, MEMCTL_COST);
+    map_ticks(ng_bus_map_io(bus, "trace", NG_TRACE_PA, NG_TRACE_SIZE, trace_read, trace_write, a, 0, 0),
+              TICKS_PORT, TICKS_PORT - TICKS_WRITE_LESS, NULL);
+    map_ticks(ng_bus_map_io(bus, "dbgport", NG_DBGPORT_PA, NG_DBGPORT_SIZE, dbgport_read, dbgport_write, a, 0, 0),
+              TICKS_PORT, TICKS_PORT - TICKS_WRITE_LESS, NULL);
+    map_ticks(ng_bus_map(bus, "dspmem", NG_DSPMEM_PA, NG_DSPMEM_SIZE, a->dspmem, 1, 0, 0),
+              TICKS_SLOW_R, TICKS_SLOW_R - TICKS_WRITE_LESS, NULL);
+    map_ticks(ng_bus_map(bus, "mdi", NG_MDI_PA, NG_MDI_SIZE, a->mdi, 1, 0, 0),
+              TICKS_SLOW_R, TICKS_SLOW_R - TICKS_WRITE_LESS, NULL);
+    map_ticks(ng_bus_map_io(bus, "asic", NG_REGS_PA, NG_PERIPH_PA + NG_PERIPH_SIZE - NG_REGS_PA, periph_read,
+                            periph_write, a, 0, 0),
+              0, 0, regs_ticks);
     ng_asic_reset(a);
 }

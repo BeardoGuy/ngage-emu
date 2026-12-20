@@ -447,5 +447,6 @@ void ng_flash_map(NgFlash *f, NgBus *bus, const char *name, u32 base,
     r = ng_bus_map_io(bus, name, base, FLASH_PART_SIZE, flash_read, flash_write, f, cost_n, cost_s);
     if (r) {
         r->io_direct = flash_direct;
+        r->kind = NG_MEM_FLASH;
     }
 }

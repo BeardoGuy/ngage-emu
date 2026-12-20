@@ -1,0 +1,18 @@
+# ngbench round 8: SDRAM banks, and a load right after a store (see
+# cpu.txt for the format). The page directory is 16 KB of contiguous,
+# uncached SDRAM at physical 0x0A074000 (virtual 0x41000000): reads
+# alternating between two of its offsets change rows within a bank, or
+# do not when the offsets are in different banks.
+pd_alt_400 16 200 r3=41000000 :: :: ldr r4, [r3]; ldr r5, [r3, #0x400]
+pd_alt_1000 16 200 r3=41000000 r2=41001000 :: :: ldr r4, [r3]; ldr r5, [r2]
+pd_alt_2000 16 200 r3=41000000 r2=41002000 :: :: ldr r4, [r3]; ldr r5, [r2]
+pd_alt_3000 16 200 r3=41000000 r2=41003000 :: :: ldr r4, [r3]; ldr r5, [r2]
+pd_alt_same 16 200 r3=41000000 :: :: ldr r4, [r3]; ldr r5, [r3, #0x3FC]
+# loads after stores (cache hits)
+str_ldr_hit 16 500 r0=B+40 :: ldr r1, [r0] :: str r1, [r0]; ldr r2, [r0, #4]
+str_nop_ldr_hit 16 500 r0=B+40 :: ldr r1, [r0] :: str r1, [r0]; mov r0, r0; ldr r2, [r0, #4]
+str_ldr_other_hit 16 500 r0=B+40 r3=B+80 :: ldr r1, [r0]; ldr r1, [r3] :: str r1, [r0]; ldr r2, [r3]
+str_str_hit 16 500 r0=B+40 :: ldr r1, [r0] :: str r1, [r0]; str r2, [r0, #4]
+ldr_str_hit 16 500 r0=B+40 :: ldr r1, [r0] :: ldr r2, [r0]; str r1, [r0, #4]
+str_ldm_hit 16 500 r0=B+40 :: ldr r1, [r0] :: str r1, [r0]; ldmia r0, {r2, r3}
+str_miss_ldr_hit 16 500 r0=B+40 r3=B+1F000 :: ldr r1, [r0] :: str r1, [r3]; ldr r2, [r0]

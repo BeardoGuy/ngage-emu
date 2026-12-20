@@ -39,6 +39,7 @@
 // single iteration.
 #include <e32base.h>
 #include <e32std.h>
+#include <e32svr.h>
 #include <f32file.h>
 
 extern "C" {
@@ -68,6 +69,11 @@ static void Log(TRefByValue<const TDesC8> aFmt, ...)
     VA_START(list, aFmt);
     TBuf8<512> b;
     b.FormatList(aFmt, list);
+    // Also to the debug port, where an emulator shows it (ngage-emu
+    // runs the tool with --app, whose card the host cannot read back).
+    TBuf<512> d;
+    d.Copy(b);
+    RDebug::Print(_L("ngbench: %S"), &d);
     b.Append(_L8("\r\n"));
     gLog.Write(b);
     gLog.Flush();

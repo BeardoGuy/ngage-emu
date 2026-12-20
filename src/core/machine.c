@@ -20,9 +20,10 @@
  * The Symbian ROM image (linked at 0x50000000) is spread over them: its
  * first 7 MB in the chip at 0, the next 4 MB at 0x02000000 and the rest at
  * 0x04000000; the MMU joins them. The language pack fills the top of the
- * chip at 0x04000000. Wait states are placeholders [CAL]. */
-#define FLASH_COST_N 4
-#define FLASH_COST_S 2
+ * chip at 0x04000000. Line fills are timed (arm920t.c); an uncached read
+ * [HYP] costs about half a line fill, 8 when it follows the last one. */
+#define FLASH_COST_N 23
+#define FLASH_COST_S 8
 
 /* [ROM] RAM: kind-2 region at 0x0A000000, 16 MB, the size of the NEM-4's
  * 128 Mbit SDRAM. The bootstrap probes it with test patterns. */
@@ -92,9 +93,11 @@ static void cdrive_first_boot(NgMachine *m)
     m->cpu.fw_hook = aux_start_hook;
     m->cpu.fw_hook_ctx = m;
 }
-#define SDRAM_SIZE   0x01000000u
-#define SDRAM_COST_N 4
-#define SDRAM_COST_S 1
+#define SDRAM_SIZE 0x01000000u
+/* For accesses other than the CPU's, which arm920t.c times itself
+ * (NG_MEM_SDRAM): an uncached word read [DEV]. */
+#define SDRAM_COST_N 13
+#define SDRAM_COST_S 13
 
 /* GD1DRV.ldd's DoControl(channel, function, a1, a2): its start, up to the
  * bounds check of its jump table (functions 0-6), and its one exit. */
@@ -194,7 +197,12 @@ int ng_machine_init(NgMachine *m, const u8 *flash)
                      m->rom + (size_t)i * NG_FLASH_CHIP_SIZE, NG_FLASH_CHIP_SIZE,
                      FLASH_COST_N, FLASH_COST_S);
     }
-    ng_bus_map(&m->bus, "sdram", SDRAM_PA, SDRAM_SIZE, m->sdram, 1, SDRAM_COST_N, SDRAM_COST_S);
+    {
+        NgRegion *r = ng_bus_map(&m->bus, "sdram", SDRAM_PA, SDRAM_SIZE, m->sdram, 1, SDRAM_COST_N, SDRAM_COST_S);
+        if (r) {
+            r->kind = NG_MEM_SDRAM;
+        }
+    }
 
     arm_init(&m->cpu, &m->bus);
     /* [ROM] ENOS's idle loop (0x514AF5C8-0x514AF620) reads +14 of the

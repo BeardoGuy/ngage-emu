@@ -339,11 +339,15 @@ Instruction timings with every access hitting the caches (cycles):
 | MSR CPSR flags | 1 | |
 | MSR CPSR control | 3 | |
 | MSR SPSR (flags or control) | 3 | |
-| MRC p15 | 1 | result latency 1; back-to-back MRCs take 2 each |
-| MCR p15: DACR, drain write buffer | 5 | |
-| MCR p15: clean D-cache entry | 8 | |
-| MCR p15: invalidate I-cache | 24.5 | |
-| MCR p15: invalidate TLBs | 49 | |
+| MRC p15 | 1 | result latency 1; back-to-back MRCs take 2 each. Of c2 (TTB) and c5 (FSR) 2 cycles, back-to-back too |
+| MCR p15: DACR, drain write buffer | 5 | a drain waits until the buffer has started its last write (below) |
+| MCR p15: clean D-cache entry | 8 | a dirty one 15 |
+| MCR p15: clean and invalidate D entry by index (c7, c14, 2) | 8 | dirty 15 |
+| MCR p15: invalidate D entry by address (c7, c6, 1) | 5 | |
+| MCR p15: clean entire D-cache (TI, c7, c10, 0) | 8 | + 8 for each dirty line |
+| MCR p15: invalidate I-cache | 24.5 | with the refill of the lines the next instructions need |
+| MCR p15: invalidate a TLB entry | 5 | |
+| MCR p15: invalidate a whole TLB | 49 | with the walk the next fetch then needs |
 
 Instruction results:
 
@@ -382,18 +386,63 @@ Every uncached peripheral read is a whole number of 26 MHz ticks, so the
 peripheral bus runs on the 26 MHz reference whatever the core clock; the
 costs in ns are 308 (8 ticks) to 500 (13 ticks).
 
-Writes to peripherals and instruction fetch misses were not measured (a
-write could change hardware state).
+### Memory system (rounds 4 to 8)
+
+`device/ngbench/tests/cpu4.txt` to `cpu8.txt` measured the write buffer,
+SDRAM, the caches' misses and the cache operations [DEV]. B is the test
+buffer, at physical `0x0A48F000` to `0x0A4AEFFF` in these runs (read from the
+kernel's page tables, below); the page directory is uncached SDRAM at
+physical `0x0A074000`, virtual `0x41000000`.
+
+| What | Measured | Notes |
+| --- | --- | --- |
+| Write buffer depth | 16 entries | 16 stores to SDRAM run at 1 cycle each, the 17th waits; a word, byte or halfword store takes one entry, an STM one per register |
+| Write buffer drain to SDRAM | 6.1 cycles a word, 5.1 a byte or halfword | the sustained rate; stores to the same or to sequential addresses alike |
+| SDRAM rows | 1 KB | stores alternating between two rows of a bank: 34 cycles a pair instead of 12 (a row change costs about 11 on a write, 8 on a read) |
+| SDRAM banks | address bit 22 selects the bank [DEV]; [HYP] bits 23-22, four banks | bits 10 to 19 change rows within a bank (B against B + 0x400 ... 0x8000, B against pages 0x10000 to 0xF0000 below it, page directory offsets 0x400 to 0x3000); B (bit 22 set) against the page directory (bit 22 clear) never changes rows. A 16 MB 4-bank SDRAM with 1 KB rows fits |
+| Uncached SDRAM read | 14 cycles a word, 13 a byte or halfword | the page directory alias; an LDM is 14.1 a word (no bursts) |
+| Uncached read after a store | waits for the store to finish | a store then a page-directory read: 22.3 |
+| D-cache line fill after stores | waits for the write buffer | 4 stores then a fill: 26.6 cycles longer than the fill alone |
+| D-cache fill evicting a dirty line | + 33 cycles, synchronous | the write-back is not buffered |
+| Critical word first | no | a fill stalls for the whole line whichever word was asked for |
+| On-chip RAM 0x0C004000 store | 31.75 cycles back to back | 6 ticks of 26 MHz and a tick to recover; with NOPs after it the core runs on (44 for a store and 12 NOPs) |
+| On-chip RAM load | 35.75 back to back; a load and 8 NOPs 40 | the data arrives a cycle before the access's last tick edge, then the bus rests a tick; an LDM4 is four loads (143.75) |
+| A load right after a store | + 1 cycle | LDR or LDM, cache hit or miss, any address; with an instruction between them, no cycle |
+| I-cache line fill from SDRAM | 16-17 cycles | sequential code called cold (`sdram_cold`, `loop_cold`) |
+| I-cache line fill from flash | 66-68 cycles | a ROM function called cold (`rom_cold`), against 46 for a D-cache fill from flash |
+| I-cache sweeps | 8, 12 and 16 KB loops hit; 24 KB costs 14.1 more a line, 32 KB 16.3 | random replacement would miss a third less often at 24 KB than at 32 KB, round robin at the same rate; the phone is in between |
+
+The ROM words at `0x50328428` read on the phone match the dump
+(`FLASH.BIN`) [DEV].
+
+The kernel's cache maintenance seen in the emulator: a clean and invalidate
+by index loop at `0x503283C8` (set in bits 11-4, way in bit 31, run about 8000
+times during boot), drains (c7, c10, 4), invalidate D by address loops at
+`0x503865E4`, one invalidate of both caches, and the bootstrap's clean of the
+whole D-cache, drain and I-cache invalidate at `0x53B0` [ROM].
 
 The kernel keeps the page directory (physical `0x0A074000`, the TTB) mapped
-uncached at virtual `0x41000000`, and second-level tables from virtual
-`0x42000000` (physical `0x0A078000` onwards). The emulator's page walks gave
-the alias; an exact 16 KB dump on the phone confirms it, decoding to the
+uncached at virtual `0x41000000`, and its page tables at virtual
+`0x42000000`: the first table there (physical `0x0A072000`, the
+level-1 entry `0x0A072051` for `0x42000000`) maps the pages that hold the
+tables, its own first, so table n of page k is at `0x42000000 + k * 0x1000 +
+n * 0x400`. The table for the user chunk at `0x00700000` was physical
+`0x0A3F4400`, virtual `0x42018400` [DEV]. The emulator's page walks gave the
+alias; an exact 16 KB dump on the phone confirms it, decoding to the
 expected sections:
 `0x58000000` -> `0x0C000432`, the ROM sections at `0x50400000` onwards,
 `0x59800000` -> flash `0x02400000` with C=1 B=0. The phone's and the emulator's
 page directories at the home screen agree in every global entry; they differ
 only in process and chunk tables [DEV].
+
+Register values the same runs read on the phone, for comparison with the
+emulator (the emulator's in brackets where they differ): MCU DPLL
+`0x0C149000` `0x2213` (`0x2211`), DPLL `0x0C148000` `0x2492` (`0x2491`), clock
+`0x0C120014` `0x2A118480` (0), GPIO `0x0C120C04` `0x00820008`
+(`0x00020008`), `0x0C150100` `0x0220` (`0x7200`), `0x0C1500B8` `0x1002` (0),
+`0x0C115000` `0x0006FFFF` (0), memory controller `0x08000000` `0x70371040`
+(`0x7037F800`). Bit 1 of both DPLLs reads as set on the phone only: [HYP] a
+lock status bit.
 
 ## Audio DSP flash image
 

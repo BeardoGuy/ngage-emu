@@ -52,6 +52,7 @@ typedef struct NgMmc
     int resp_n, resp_i;   /* words in resp, words read */
     u64 done_at;          /* when the command in progress ends, 0 if none */
     u64 idle_at;          /* when the bus goes idle after an R2, 0 if none */
+    int r2_tail_done;     /* the R2 tail has passed: idle once all but its last word are read */
     /* the card */
     int present; /* a card is in the slot */
     int state;   /* card state (MMC spec: 0 idle, 1 ready, ...) */

@@ -65,10 +65,14 @@ static void test_mmc_data(void)
     CHECK_EQ("mmc r2 not idle yet", ng_mmc_line(&m, NG_MMC_SRC_CMD_IDLE), 0);
     CHECK_EQ("mmc r2 cid", ng_mmc_read(&m, 0x20), 0x06000400u);
     ng_mmc_advance(&m, ng_mmc_next_event(&m));
-    CHECK_EQ("mmc r2 idle", ng_mmc_line(&m, NG_MMC_SRC_CMD_IDLE), 1);
-    for (i = 0; i < 3; i++) {
+    CHECK_EQ("mmc r2 not idle with words unread", ng_mmc_line(&m, NG_MMC_SRC_CMD_IDLE), 0);
+    CHECK_EQ("mmc r2 still ready", ng_mmc_line(&m, NG_MMC_SRC_CMD_RDY), 1);
+    for (i = 0; i < 2; i++) {
         (void)ng_mmc_read(&m, 0x20);
     }
+    CHECK_EQ("mmc r2 idle before the last word", ng_mmc_line(&m, NG_MMC_SRC_CMD_IDLE), 1);
+    CHECK_EQ("mmc r2 last word ready", ng_mmc_line(&m, NG_MMC_SRC_CMD_RDY), 1);
+    (void)ng_mmc_read(&m, 0x20);
     command(&m, 3, 0x00010000u, 0x04, t += 5000);
     (void)ng_mmc_read(&m, 0x20);
     command(&m, 7, 0x00010000u, 0x04, t += 5000);
@@ -276,7 +280,8 @@ void test_mmc(void)
     CHECK_EQ("mmc ocr", ng_mmc_read(&m, 0x20), 0x80FF8000u);
     CHECK_EQ("mmc ocr read clears", ng_mmc_read(&m, 0x18) & 0x100u, 0);
     st = command(&m, 2, 0, 0x0C, 10000);
-    CHECK_EQ("mmc cmd2 response", st & 0x148u, 0x100);
+    /* busy until the R2 has been read */
+    CHECK_EQ("mmc cmd2 response", st & 0x148u, 0x108);
     CHECK_EQ("mmc cid word 0", ng_mmc_read(&m, 0x20), 0x10111213u);
     CHECK_EQ("mmc cid word 1", ng_mmc_read(&m, 0x20), 0x14151617u);
     CHECK_EQ("mmc cid word 2", ng_mmc_read(&m, 0x20), 0x18191A1Bu);
@@ -285,7 +290,7 @@ void test_mmc(void)
     CHECK_EQ("mmc cmd3 response", st & 0x148u, 0x100);
     (void)ng_mmc_read(&m, 0x20);
     st = command(&m, 9, 0x00010000u, 0x0C, 20000);
-    CHECK_EQ("mmc cmd9 response", st & 0x148u, 0x100);
+    CHECK_EQ("mmc cmd9 response", st & 0x148u, 0x108);
     CHECK_EQ("mmc csd word 0", ng_mmc_read(&m, 0x20), 0x80818283u);
     /* CMD9 to another address is not answered. */
     for (i = 0; i < 3; i++) {

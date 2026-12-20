@@ -44,7 +44,12 @@
 /* [HYP] An R2 (136 bits) is readable word by word as it arrives: response
  * ready comes this long before the bus is idle. epbus.dll waits for
  * either before each word and gives up if idle came without ready
- * (0x503F49F4). */
+ * (0x503F49F4); it reads the last word after idle. Its interrupt and
+ * thread latency is thousands of cycles once memory stalls are counted
+ * (arm920t.c), more than a response's time on the bus, so the controller
+ * cannot go idle while it has words for the driver to wait on: [HYP] the
+ * bus goes idle once the tail has passed and all but the last word have
+ * been read. */
 #define R2_TAIL_CYCLES 1000u
 
 /* [HYP] How long the card takes to program what it was sent. */
@@ -181,6 +186,7 @@ static void cmd_reset(NgMmc *m)
     m->status &= ~(ST_CMD_BUSY | ST_TIMEOUT | ST_RESP | 0x002u | 0x200u);
     m->resp_n = m->resp_i = 0;
     m->done_at = m->idle_at = 0;
+    m->r2_tail_done = 0;
 }
 
 /* Ends the data transfer: the card is back in the transfer state. */
@@ -272,6 +278,10 @@ u32 ng_mmc_read(NgMmc *m, u32 off)
             u32 v = m->resp[m->resp_i++];
             if (m->resp_i == m->resp_n) {
                 m->status &= ~ST_RESP;
+            }
+            if (m->r2_tail_done && m->resp_i + 1 >= m->resp_n) {
+                m->r2_tail_done = 0;
+                m->status &= ~ST_CMD_BUSY;
             }
             return v;
         }
@@ -473,7 +483,11 @@ void ng_mmc_advance(NgMmc *m, u64 now)
     }
     if (m->idle_at && now >= m->idle_at) {
         m->idle_at = 0;
-        m->status &= ~ST_CMD_BUSY;
+        if (m->resp_i + 1 < m->resp_n) {
+            m->r2_tail_done = 1; /* idle when all but the last word are read */
+        } else {
+            m->status &= ~ST_CMD_BUSY;
+        }
     }
     if (m->prog_at && now >= m->prog_at) {
         m->prog_at = 0;
@@ -489,6 +503,7 @@ void ng_mmc_advance(NgMmc *m, u64 now)
     m->done_at = 0;
     m->status &= ~ST_CMD_BUSY;
     m->resp_n = m->resp_i = 0;
+    m->r2_tail_done = 0;
     if (card_command(m, m->reg[R_CMD] & 0x3Fu, m->reg[R_ARG], now) && fmt != FMT_NONE) {
         m->status |= ST_RESP;
         if (fmt == FMT_R2) {

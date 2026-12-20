@@ -86,16 +86,17 @@ static void charge(NgBus *bus, NgRegion *r, u32 addr, int *cycles)
     ng_bus_charge(bus, addr, r->cost_n, r->cost_s, cycles);
 }
 
-u8 *ng_bus_direct(NgBus *bus, u32 addr, int write, u32 *avail, int *cost_n, int *cost_s)
+const NgRegion *ng_bus_region(NgBus *bus, u32 addr) { return find(bus, addr); }
+
+u8 *ng_bus_direct(NgBus *bus, u32 addr, int write, u32 *avail, const NgRegion **region)
 {
     NgRegion *r = find(bus, addr);
     u32 off;
+    *region = r;
     if (!r) {
         return NULL;
     }
     off = addr - r->base;
-    *cost_n = r->cost_n;
-    *cost_s = r->cost_s;
     if (r->mem) {
         if (write && !r->writable) {
             return NULL;

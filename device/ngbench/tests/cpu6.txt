@@ -1,0 +1,29 @@
+# ngbench round 6: the cache operations the kernel uses (see cpu.txt for
+# the format). c7,c14,2 is clean and invalidate D entry by index: set in
+# bits 11:4, way in bit 31 (the kernel's loop at 0x503283C8).
+
+# the kernel's whole-cache loop: 512 operations, nearly all on clean lines
+cinv_all 1 20 :: :: mov r1, #0; 1:; mcr p15, 0, r1, c7, c14, 2; add r1, r1, #16; tst r1, #0x1000; beq 1b; bic r1, r1, #0x1000; adds r1, r1, #0x80000000; bcc 1b
+# one set, both ways: a clean line, then a dirty one
+cinv_set_clean 1 500 r0=B+40 :: and r5, r0, #0xFF0; orr r6, r5, #0x80000000 :: ldr r1, [r0]; mov r0, r0; mcr p15, 0, r5, c7, c14, 2; mcr p15, 0, r6, c7, c14, 2
+cinv_set_dirty 1 500 r0=B+40 :: and r5, r0, #0xFF0; orr r6, r5, #0x80000000 :: ldr r1, [r0]; str r1, [r0]; mcr p15, 0, r5, c7, c14, 2; mcr p15, 0, r6, c7, c14, 2
+cinv_set_dirty_wait 1 500 r0=B+40 r3=41000000 :: and r5, r0, #0xFF0; orr r6, r5, #0x80000000 :: ldr r1, [r0]; str r1, [r0]; mcr p15, 0, r5, c7, c14, 2; mcr p15, 0, r6, c7, c14, 2; ldr r4, [r3]
+cinv_set_clean_wait 1 500 r0=B+40 r3=41000000 :: and r5, r0, #0xFF0; orr r6, r5, #0x80000000 :: ldr r1, [r0]; mov r0, r0; mcr p15, 0, r5, c7, c14, 2; mcr p15, 0, r6, c7, c14, 2; ldr r4, [r3]
+cinv_empty 16 500 :: mov r5, #0xFF0 :: mcr p15, 0, r5, c7, c14, 2
+# invalidate D entry by address (the kernel's range loop at 0x503865E4)
+inv_d_entry 16 500 r0=B+40 :: :: mcr p15, 0, r0, c7, c6, 1
+inv_d_entry_refill 1 500 r0=B+40 :: :: ldr r1, [r0]; mcr p15, 0, r0, c7, c6, 1
+inv_d_entry_ref 1 500 r0=B+40 :: :: ldr r1, [r0]; mov r0, r0
+# drain with nothing to drain, and after 1 and 4 stores
+drain_empty 16 500 :: :: mcr p15, 0, r0, c7, c10, 4
+drain_1 1 500 r0=B+1F000 :: :: str r1, [r0]; mcr p15, 0, r0, c7, c10, 4
+drain_4 1 500 r0=B+1F000 :: :: .rept 4; str r1, [r0]; .endr; mcr p15, 0, r0, c7, c10, 4
+
+# ---- round 6b: whole-cache clean (the bootstrap's c7,c10,0) and TLB operations ----
+clean_all 1 100 :: :: mcr p15, 0, r0, c7, c10, 0
+clean_all_8dirty 1 100 r0=B+0 :: :: .rept 8; ldr r1, [r0]; str r1, [r0], #16; .endr; sub r0, r0, #128; mcr p15, 0, r0, c7, c10, 0
+clean_all_8dirty_ref 1 100 r0=B+0 :: :: .rept 8; ldr r1, [r0]; str r1, [r0], #16; .endr; sub r0, r0, #128; mov r0, r0
+inv_itlb 16 200 :: :: mcr p15, 0, r0, c8, c5, 0
+inv_dtlb 16 200 :: :: mcr p15, 0, r0, c8, c6, 0
+inv_itlb_entry 16 200 r0=40000000 :: :: mcr p15, 0, r0, c8, c5, 1
+inv_dtlb_entry 16 200 r0=40000000 :: :: mcr p15, 0, r0, c8, c6, 1

@@ -9,14 +9,15 @@
  * sees stale translations, exactly as on hardware. */
 #include "arm920t.h"
 #include "log.h"
+#include "timing.h"
 
 #include <string.h>
 
 /* Both read on a real N-Gage (NEM-4) with device/ngpeek [DEV]. The core is
  * not an ARM920T but TI's ARM915T (implementer 0x54 'T', part 0x915, r2):
  * a 16 KB instruction cache and an 8 KB data cache, both 2-way with
- * 16-byte lines. The rest of this file still follows the ARM920T manual;
- * the cache maintenance operations of the ARM915T are not modelled yet. */
+ * 16-byte lines (arm920t.c models them for timing). The rest of this file
+ * follows the ARM920T manual. */
 #define ARM920T_ID         0x54029152u
 #define ARM920T_CACHE_TYPE 0x05109149u
 #define CR_SBO             0x00000078u /* bits 6:3 read as one */
@@ -114,9 +115,9 @@ static int ap_allows(u32 ctrl, int ap, int user, int write)
 
 static u32 walk_read(ArmCpu *c, u32 pa, int *ok)
 {
-    int cyc = 0;
-    u32 v = ng_bus_read(c->bus, pa, 4, &cyc);
-    c->insn_cycles += cyc;
+    u32 v;
+    arm_walk_cost(c, pa); /* uncached [TRM] */
+    v = ng_bus_read(c->bus, pa, 4, NULL);
     if (c->bus->fault) {
         c->bus->fault = 0;
         if (c->strict) {
@@ -312,12 +313,13 @@ int arm_peek(ArmCpu *c, u32 va, int size, u32 *out)
 int arm_poke(ArmCpu *c, u32 va, u32 value, int size)
 {
     u32 pa, avail = 0;
-    int cn, cs, i;
+    const NgRegion *r;
+    int i;
     u8 *p;
     if (!peek_pa(c, va, &pa)) {
         return 0;
     }
-    p = ng_bus_direct(c->bus, pa, 1, &avail, &cn, &cs);
+    p = ng_bus_direct(c->bus, pa, 1, &avail, &r);
     if (!p || avail < (u32)size) {
         return 0;
     }
@@ -435,11 +437,21 @@ int cp15_mcr(ArmCpu *c, int opc1, int crn, int crm, int opc2, u32 v)
             c->wfi = 1;
             return 1;
         } /* wait for interrupt */
-        /* Cache and write-buffer maintenance. No architectural effect
-         * until the cache model lands; see ACCURACY.md. */
+        /* Cache and write-buffer operations: the caches are timing only
+         * (arm920t.c), so these change timing, never data. */
+        {
+            int cyc = arm_cache_op(c, crm, opc2, v);
+            if (cyc < 0) {
+                ng_log(NG_LOG_WARN, "cp15: MCR c7,c%d,%d = %08X unmodelled (pc %08X)", crm, opc2, v, c->pc);
+                return 1;
+            }
+            c->insn_cycles += cyc - T_MCR;
+        }
         return 1;
     case 8:
         ng_bus_changed(c->bus);
+        /* [DEV] TLB operations take 5 cycles; invalidating a whole TLB
+         * measures 49 with the walk the next fetch then needs. */
         switch ((crm << 4) | opc2) {
         case 0x70:
             tlb_invalidate_all(&p->itlb);
