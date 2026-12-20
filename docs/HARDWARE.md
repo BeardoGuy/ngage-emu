@@ -537,7 +537,7 @@ bytes and the seven interrupt groups' words [DEV].
 | Memory controller | Phone | Emulator |
 | --- | --- | --- |
 | +00 | 0x70371040 | 0x7037F800, as the bootstrap writes it |
-| +04 | 0xBAAA0589 | 0xBAAA0D89 |
+| +04 | 0xBAAA0589 | the same, now (written 0xBAAA0D89) |
 | +08, +48 | 0x37 | the same |
 | +0C | 0xBABF6DFF | the same, now |
 | +10 (chip select 0) | 0x10222132 | the same |
@@ -550,7 +550,17 @@ bytes and the seven interrupt groups' words [DEV].
 
 The bootstrap's chip-select table (0x50005D74) gives one word to chip
 types 0, 4, 5 and 6 alike, so these readings do not tell the flash IDs
-apart. +00's low half and +04's bit 11 still differ.
+apart.
+
++04 bits 10-11 carry the SDRAM commands the bootstrap issues (0x50003794
+and the routines after it set them to 11 for each command, then put 0x200
+back, always by read-modify-write). Its last write leaves 0xBAAA0D89 and a
+phone reads 0xBAAA0589, so the emulator reads bit 11 as 0 ([HYP] it clears
+once the command is done). +00's low half is not storage either: the
+bootstrap writes 0x7037F800, needs bit 11 set when it reads +00 after an
+SDRAM command (0x500037F8, else it stops), and a phone reads 0x1040 there
+later. Those bits are status whose meaning is not known; the emulator keeps
+returning what was written, which satisfies the bootstrap.
 
 Each group's enable word reads its mask and its disable word the inverse,
 in all seven groups (group 2 0x8586 and 0x7A79, group 3 0x00FE and

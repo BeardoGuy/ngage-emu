@@ -2690,6 +2690,13 @@ static u32 memctl_read(void *ctx, u32 off, int size)
     if (off >= 0x14 && off <= 0x1C) {
         return a->memctl[off >> 2] & ~0x70000000u;
     }
+    /* [DEV] +04 bits 10-11 take the SDRAM commands the bootstrap issues
+     * (0x50003794: 11 for each command, then back to 0x200); its last
+     * write leaves 0xBAAA0D89, and a phone reads 0xBAAA0589. [HYP] bit 11
+     * clears once the command is done; every writer masks the field. */
+    if (off == 0x04) {
+        return a->memctl[1] & ~0x800u;
+    }
     return a->memctl[off >> 2];
 }
 
