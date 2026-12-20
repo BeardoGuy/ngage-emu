@@ -4,6 +4,30 @@ These are problems seen when running the phone, kept here until they are fixed.
 Each entry says what was seen and what is known about it. A cause marked [HYP]
 is a guess that has not been checked against the ROM.
 
+## A full C: drive leaves a white screen
+
+A real N-Gage is known to show a white screen when its internal memory
+(C:, about 3.7 MB of LFFS in flash) is full, and to switch itself off;
+it cannot then start again (the "white screen of death"). Owners report
+this, and tools that fix it format C: over the FBus serial port. It has
+not been reproduced on a real phone here.
+
+The emulator reproduces the white screen but not the switch-off. With C:
+filled to 0 bytes free by `device/ngfill`, the phone mounts C: normally
+(EStart formats C: only when the mount fails, see docs/ACCURACY.md), then
+shows "App. closed MsvServer" and "Telephone: Not enough memory to perform
+operation", and once both are dismissed the idle screen stays white under
+the status bar. The phone was still in that state after 90 G cycles,
+about 15 minutes. Why a real phone switches off is not known: [HYP] its C:
+holds the phone's own growing files (messages, logs) as well, and a
+server that cannot write at start-up ends in a restart or a switch-off
+that the emulator does not reach.
+
+`device/ngrescue` is a memory card that fixes it without other hardware:
+a recognizer on the card, which apparc loads at every boot before the
+phone's applications start, moves the largest files from C: to the card.
+In the emulator the next boot reaches the idle screen again.
+
 ## Formatting a memory card takes minutes
 
 The Memory card application's format writes every block of the card, one
