@@ -1,0 +1,19 @@
+# ngbench: the DMA channels' registers, the channel setting register and the
+# LCD interface's +00/+04, read with interrupts off (+08, the LCD data
+# port, is left out).
+dma0_a 1 1 r0=58120300 :: ldr r1, [r0, #0x0]; ldr r2, [r0, #0x4]; ldr r3, [r0, #0x8]; ldr r4, [r0, #0xC]; ldr r5, [r0, #0x10]; ldr r6, [r0, #0x14]; ldr r7, [r0, #0x18]; ldr r8, [r0, #0x1C]; ldr r9, [r0, #0x20]; ldr r10, [r0, #0x24]; ldr r11, [r0, #0x28] :: mov r0, r0
+dma0_b 1 1 r0=58120300 :: ldr r1, [r0, #0x2C]; ldr r2, [r0, #0x30]; ldr r3, [r0, #0x34]; ldr r4, [r0, #0x38]; ldr r5, [r0, #0x3C] :: mov r0, r0
+dma1_a 1 1 r0=58120340 :: ldr r1, [r0, #0x0]; ldr r2, [r0, #0x4]; ldr r3, [r0, #0x8]; ldr r4, [r0, #0xC]; ldr r5, [r0, #0x10]; ldr r6, [r0, #0x14]; ldr r7, [r0, #0x18]; ldr r8, [r0, #0x1C]; ldr r9, [r0, #0x20]; ldr r10, [r0, #0x24]; ldr r11, [r0, #0x28] :: mov r0, r0
+dma1_b 1 1 r0=58120340 :: ldr r1, [r0, #0x2C]; ldr r2, [r0, #0x30]; ldr r3, [r0, #0x34]; ldr r4, [r0, #0x38]; ldr r5, [r0, #0x3C] :: mov r0, r0
+dma2_a 1 1 r0=58120380 :: ldr r1, [r0, #0x0]; ldr r2, [r0, #0x4]; ldr r3, [r0, #0x8]; ldr r4, [r0, #0xC]; ldr r5, [r0, #0x10]; ldr r6, [r0, #0x14]; ldr r7, [r0, #0x18]; ldr r8, [r0, #0x1C]; ldr r9, [r0, #0x20]; ldr r10, [r0, #0x24]; ldr r11, [r0, #0x28] :: mov r0, r0
+dma2_b 1 1 r0=58120380 :: ldr r1, [r0, #0x2C]; ldr r2, [r0, #0x30]; ldr r3, [r0, #0x34]; ldr r4, [r0, #0x38]; ldr r5, [r0, #0x3C] :: mov r0, r0
+dma3_a 1 1 r0=581203C0 :: ldr r1, [r0, #0x0]; ldr r2, [r0, #0x4]; ldr r3, [r0, #0x8]; ldr r4, [r0, #0xC]; ldr r5, [r0, #0x10]; ldr r6, [r0, #0x14]; ldr r7, [r0, #0x18]; ldr r8, [r0, #0x1C]; ldr r9, [r0, #0x20]; ldr r10, [r0, #0x24]; ldr r11, [r0, #0x28] :: mov r0, r0
+dma3_b 1 1 r0=581203C0 :: ldr r1, [r0, #0x2C]; ldr r2, [r0, #0x30]; ldr r3, [r0, #0x34]; ldr r4, [r0, #0x38]; ldr r5, [r0, #0x3C] :: mov r0, r0
+dma4_a 1 1 r0=58120400 :: ldr r1, [r0, #0x0]; ldr r2, [r0, #0x4]; ldr r3, [r0, #0x8]; ldr r4, [r0, #0xC]; ldr r5, [r0, #0x10]; ldr r6, [r0, #0x14]; ldr r7, [r0, #0x18]; ldr r8, [r0, #0x1C]; ldr r9, [r0, #0x20]; ldr r10, [r0, #0x24]; ldr r11, [r0, #0x28] :: mov r0, r0
+dma4_b 1 1 r0=58120400 :: ldr r1, [r0, #0x2C]; ldr r2, [r0, #0x30]; ldr r3, [r0, #0x34]; ldr r4, [r0, #0x38]; ldr r5, [r0, #0x3C] :: mov r0, r0
+dma5_a 1 1 r0=58120440 :: ldr r1, [r0, #0x0]; ldr r2, [r0, #0x4]; ldr r3, [r0, #0x8]; ldr r4, [r0, #0xC]; ldr r5, [r0, #0x10]; ldr r6, [r0, #0x14]; ldr r7, [r0, #0x18]; ldr r8, [r0, #0x1C]; ldr r9, [r0, #0x20]; ldr r10, [r0, #0x24]; ldr r11, [r0, #0x28] :: mov r0, r0
+dma5_b 1 1 r0=58120440 :: ldr r1, [r0, #0x2C]; ldr r2, [r0, #0x30]; ldr r3, [r0, #0x34]; ldr r4, [r0, #0x38]; ldr r5, [r0, #0x3C] :: mov r0, r0
+dma6_a 1 1 r0=58120480 :: ldr r1, [r0, #0x0]; ldr r2, [r0, #0x4]; ldr r3, [r0, #0x8]; ldr r4, [r0, #0xC]; ldr r5, [r0, #0x10]; ldr r6, [r0, #0x14]; ldr r7, [r0, #0x18]; ldr r8, [r0, #0x1C]; ldr r9, [r0, #0x20]; ldr r10, [r0, #0x24]; ldr r11, [r0, #0x28] :: mov r0, r0
+dma6_b 1 1 r0=58120480 :: ldr r1, [r0, #0x2C]; ldr r2, [r0, #0x30]; ldr r3, [r0, #0x34]; ldr r4, [r0, #0x38]; ldr r5, [r0, #0x3C] :: mov r0, r0
+dma_cfg 1 1 r0=58120060 :: ldr r1, [r0, #0x0]; ldr r2, [r0, #0x4]; ldr r3, [r0, #0x8] :: mov r0, r0
+lcd_regs 1 1 r0=58121200 :: ldr r1, [r0, #0x0]; ldr r2, [r0, #0x4] :: mov r0, r0

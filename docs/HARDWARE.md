@@ -486,6 +486,30 @@ priority. The emulator now reads all of these as the phone does and keeps
 (bank 1 bit 19), which the emulator has enabled at that moment and the
 phone not.
 
+### DMA controller and LCD interface (ngbench)
+
+`device/ngbench/tests/dma.txt` read all 16 words of the seven DMA channels,
+the channel setting register and the LCD interface's +00 and +04 [DEV]:
+
+| Word | Phone | Notes |
+| --- | --- | --- |
+| +00 | 0x1B | every channel |
+| +04, +08, +24 | 0 | +08 (start) reads 0 once a transfer ends |
+| +0C, +10 | values never written by the drivers on channels 2-6 | [HYP] storage left as it powered up |
+| +14 source | the transfer's end: 0x0AFE6EB4 for the card channel, 0x0A002540 for the LCD channel | the card channel's start plus 0x200 bytes; the LCD channel's 27 lines (9504 bytes) on from 0x0A000020 |
+| +18 | 4 on channels 0 and 1 | as written |
+| +1C, +28 | 0xFFFFFFFF | every channel, whatever was written (lcd.ldd writes 0x20) |
+| +20 destination | as written | the card port 0x10120624, the LCD port 0x10121208 |
+| +2C count | 0xFFFFF after a transfer, 0 on unused channels | counted down through 0 in 20 bits |
+| +30 | 1 on channels 1 and 6, else 0 | unknown |
+| +34 to +3C | 0xFFFFFFFF | |
+| 0x0C120060 | 0x97643272 | its set (+64) and clear (+68) words read the same; the drivers set channels 0 and 1 (2 and 7) |
+| LCD +00, +04 | 0x49200000, 0xFFFFFFFD | |
+
+The emulator now reads these the same way: the card channel's registers
+match the phone's word for word after a transfer. The LCD channel ends
+where the last screen update ended, which differs from run to run.
+
 ### More instruction forms (round 9)
 
 `device/ngbench/tests/cpu9.txt` timed the forms the first rounds left out

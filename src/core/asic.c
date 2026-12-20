@@ -2565,6 +2565,12 @@ static void dma_finish(NgAsic *a, int ch)
         dst += r[9];
     }
     r[2] = 0;
+    /* [DEV] after a transfer the source reads its end (the LCD channel
+     * 0x0A002540 after 27 lines from 0x0A000020, the card's 0x200 on) and
+     * the count 0xFFFFF, counted down through 0 in 20 bits */
+    r[5] = src;
+    r[8] = dst;
+    r[11] = 0xFFFFFu;
     ng_asic_set_source(a, DMA_SRC0 + ch, 1);
 }
 
@@ -2699,17 +2705,29 @@ static u32 periph_read(void *ctx, u32 off, int size)
             mmc_lines(a);
             return v;
         }
-        if (off == DMA_CFG) {
-            return a->dma_cfg;
+        if (off == DMA_CFG || off == DMA_CFG + 4 || off == DMA_CFG + 8) {
+            return a->dma_cfg; /* [DEV] set and clear read the value too */
         }
         if (off >= DMA_BASE && off < DMA_BASE + NG_DMA_CHANNELS * DMA_STEP) {
-            return a->dma_reg[(off - DMA_BASE) / DMA_STEP][((off - DMA_BASE) % DMA_STEP) >> 2];
+            int reg = (int)(((off - DMA_BASE) % DMA_STEP) >> 2);
+            /* [DEV] read on a phone, every channel, used or not: +00 0x1B;
+             * +1C and +28 0xFFFFFFFF whatever was written (lcd.ldd writes
+             * 0x20); +34 to +3C 0xFFFFFFFF. [HYP] +1C and +28 count down
+             * while a transfer runs. */
+            if (reg == 0) {
+                return 0x1Bu;
+            }
+            if (reg == 7 || reg == 10 || reg >= 13) {
+                return 0xFFFFFFFFu;
+            }
+            return a->dma_reg[(off - DMA_BASE) / DMA_STEP][reg];
         }
         if (off == LCD_IF) {
             return a->lcd_cfg;
         }
         if (off == LCD_IF + 4) {
-            return (a->lcd_ctrl & ~LCD_IDLE) | LCD_IDLE;
+            /* [DEV] a phone reads 0xFFFFFFFD: bits 3-31 read as 1 */
+            return (a->lcd_ctrl & ~LCD_IDLE) | LCD_IDLE | 0xFFFFFFF8u;
         }
         /* [ROM] lcd.ldd reads the panel back after a command written with
          * cfg 0x0784xxxx or 0x0780xxxx: its stored setting (command 0x66,
@@ -3509,6 +3527,9 @@ void ng_asic_reset(NgAsic *a)
     /* [DEV] GPIO pin 23, an input, reads high on a running phone (no
      * cable or charger); [HYP] pulled up */
     a->gpio_in = GPIO_PIN23;
+    /* [DEV] a phone reads 0x97643272; the drivers set the nibbles of
+     * channels 0 and 1 (2 and 7), [HYP] the rest are the reset value */
+    a->dma_cfg = 0x97643200u;
     a->intc_1c[0] = 0xA0AB3FF4u; /* [DEV] read on a phone */
     a->intc_1c[1] = 0x2AAAAAB2u;
     a->intc_1c[2] = 0x3082B2ABu;
