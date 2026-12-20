@@ -20,18 +20,20 @@ What the emulator shows depends on what fills C: (`device/ngfill`):
   "App. closed MsvServer" and "Telephone: Not enough memory to perform
   operation", and the idle screen stays white under the status bar. It
   was still on after 90 G cycles, about 15 minutes.
-- 1576 files of 2 KB, 224 bytes free: once the start-up prompts are
-  answered, the Symbian kernel restarts the phone (reason 26, the kernel's
-  restart) just after the EPOC Monitor Server starts, and goes on doing so
-  after every boot, the white NOKIA screen between: 13 restarts in 200 G
-  cycles, after which it stayed on a white screen under the status bar.
-  With the on-chip RAM kept across the restart (it holds the restart
-  reason for the next boot; 39 KB free): 32 restarts in 120 G cycles,
-  ending on the white NOKIA screen, still with no switch-off.
-  The thread whose fault restarts the phone is not known yet. ENOS has a
-  "TOO_MANY_RESETS" start-up reason that leads to a switch-off (strings at
-  flash 0x2CF3EC), [HYP] the end of such a loop on a real phone; the
-  emulator never reached it.
+- 1576 files of 2 KB, 224 bytes free, filled before the phone ever
+  finished a boot (ngfill run on a fresh C:): once the time and date
+  prompts of that first boot are answered, the Symbian kernel restarts
+  the phone (reason 26, the kernel's restart) just after the EPOC Monitor
+  Server starts, and goes on doing so after every boot, the white NOKIA
+  screen between: 32 restarts in 120 G cycles (39 KB free), with no
+  switch-off. [HYP] the first boot cannot create the files it needs.
+- The same fill after one complete boot (174 bytes free): the next boot
+  shows no prompts and reaches the idle screen; no restart.
+
+So only a C: filled before the phone's first boot restarts, which a used
+phone never meets: the emulator does not reproduce the real white screen
+yet. ENOS has a "TOO_MANY_RESETS" start-up reason that leads to a
+switch-off (strings at flash 0x2CF3EC); the emulator never reached it.
 
 The emulator never switched off by itself. On a phone the UEM's watchdog
 cuts the supply when it is not written for a while: one write of 1 to
