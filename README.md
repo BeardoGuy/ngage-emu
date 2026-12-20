@@ -6,6 +6,26 @@ A Nokia N-Gage emulator for the NEM-4 model, running Symbian OS 6.1 / Series 60 
 
 [![Screenshot PTG](https://raw.githubusercontent.com/ngagesdk/ngage-emu/main/media/screenshot-ptg.png)](https://raw.githubusercontent.com/ngagesdk/ngage-emu/main/media/screenshot-ptg.png?raw=true "Screenshot PTG")
 
+## Status
+
+It boots to the home screen and runs games from a memory card.
+
+| Part | Status |
+| --- | --- |
+| ARM9 processor (ARM, Thumb, MMU) | ✅ Done; cycle counts measured on a real N-Gage |
+| Caches, write buffer, RAM and flash timing | ✅ Done; measured on a real N-Gage |
+| Timers and interrupts | ✅ Done |
+| Screen | ✅ Works |
+| Keypad | ✅ Works |
+| Memory card (MMC) | ✅ Works |
+| Audio DSP and sound | ✅ Works; ring tone volume is a guess |
+| SIM card | 🟡 A made-up test card |
+| Phone network (cellular DSP) | 🟡 Simulated cell: signal shows, no calls or SMS |
+| Bluetooth | 🟡 Stand-in, no connections |
+| Battery, charger, power sensors | 🟡 Fixed values |
+
+Details: [Accuracy and limitations](docs/ACCURACY.md) and [Known issues](docs/KNOWN-ISSUES.md).
+
 ## Download
 
 Download the [CI pre-release](https://github.com/ngagesdk/ngage-emu/releases/tag/continuous-integration) for the latest Windows x64 build. Extract the archive and run `ngage-emu.exe`.
