@@ -8,6 +8,7 @@
 static int failures, checks;
 
 void test_card(int *checks, int *failures);
+void test_modem(int *checks, int *failures);
 
 #define CHECK(name, got, want)                                               \
     do {                                                                     \
@@ -106,6 +107,7 @@ int main(int argc, char **argv)
     CHECK("axis wrong side", ng_input_axis_on(-32768, 1, 0), 0);
 
     test_card(&checks, &failures);
+    test_modem(&checks, &failures);
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

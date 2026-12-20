@@ -50,6 +50,7 @@ ngage-emu run <folder|file.zip>
 ngage-emu run <card.aaruf>
 ngage-emu imei 490154203237518
 ngage-emu cid 02544D4E47414745311012345678378D
+ngage-emu modem [auto|off|PORT]
 ngage-emu keys
 ```
 
@@ -63,6 +64,7 @@ Common options include:
 --scale N
 --fullscreen
 --imei IMEI
+--modem auto|off|PORT
 --cid CID
 --mmc-writable
 --fresh
@@ -89,6 +91,31 @@ When `--mmc-writable` is used with a folder, changed and new files are written b
 A card image accepted by `run` must be an AaruFormat image. Changes to card images are discarded when the run ends.
 
 The IMEI and memory-card CID are preserved between runs. Use `ngage-emu imei` or `ngage-emu cid` to inspect the current values. A 14-digit IMEI receives a check digit automatically.
+
+## GSM modem
+
+A GSM modem on a serial port, such as a SIM800C USB board (a CH340
+USB-serial chip with the SIMCom module behind it) or another module that
+answers AT commands, gives the phone its IMEI. At start-up the emulator
+looks for one on USB serial ports from makers of modem modules or of the
+USB-serial chips modem boards use (WCH, Silicon Labs, FTDI, Prolific,
+SIMCom, Quectel and others). It tries 115200 baud first, which a SIM800 set
+to auto-bauding (its factory setting) picks up, then 9600, 57600, 38400 and
+19200. It reads the module's IMEI with `AT+CGSN`, or `AT+GSN`. While a
+modem is found, the phone uses its IMEI instead of the kept one. `--imei`
+still wins for a run.
+
+```text
+ngage-emu modem            # list the serial ports and look for a modem
+ngage-emu modem COM5       # look only on this port from now on (/dev/ttyUSB0 on Linux)
+ngage-emu modem off        # never look
+ngage-emu modem auto       # look on USB serial ports again (the default)
+```
+
+`--modem auto|off|PORT` does the same for one run. Bluetooth serial links
+and other devices' USB ports are never probed unless named. The modem is
+not used for anything else yet: the phone's network is still the
+simulated cell.
 
 ## Application launch
 

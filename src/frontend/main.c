@@ -7,6 +7,7 @@
  *   ngage-emu keys                  show the keyboard and gamepad layout
  *   ngage-emu imei [IMEI]           show or set the virtual phone's IMEI
  *   ngage-emu cid [CID]             show or set the memory card's CID
+ *   ngage-emu modem [auto|off|PORT] find a GSM modem, or set where to look
  */
 #include "card.h"
 #include "crash.h"
@@ -15,6 +16,7 @@
 #include "input.h"
 #include "log.h"
 #include "machine.h"
+#include "modem.h"
 #include "nokiadat.h"
 
 #include <SDL3/SDL.h>
@@ -36,6 +38,9 @@
 #define ADSP_FILE "ADSP.USB"
 #define IMEI_FILE "IMEI.txt"
 #define CID_FILE  "CID.txt"
+/* Where to look for a GSM modem: "auto" (USB serial ports, the default),
+ * "off", or a port's name. */
+#define MODEM_FILE "MODEM.txt"
 
 static void usage(void)
 {
@@ -57,7 +62,11 @@ static void usage(void)
             "  ngage-emu run --app FILE       use an empty temporary card for the application\n"
             "  ngage-emu keys                  show the keyboard and gamepad layout\n"
             "  ngage-emu imei [IMEI]           show or set the virtual phone's IMEI (kept)\n"
-            "  ngage-emu cid [CID]             show or set the memory card's CID, 32 hex digits (kept)\n\n"
+            "  ngage-emu cid [CID]             show or set the memory card's CID, 32 hex digits (kept)\n"
+            "  ngage-emu modem [auto|off|PORT] look for a GSM modem (SIM800C or another AT modem)\n"
+            "                                  and show it; with an argument, set where to look:\n"
+            "                                  USB serial ports (auto, the default), nowhere, or\n"
+            "                                  one port such as COM5 or /dev/ttyUSB0 (kept)\n\n"
             "run options:\n"
             "  --headless       no window, run as fast as possible\n"
             "  --cycles N       stop after N CPU cycles\n"
@@ -65,7 +74,10 @@ static void usage(void)
             "  --fullscreen     start fullscreen (F11 toggles while running)\n"
             "  --app FILE       stage and start an .exe or .app on the emulated card\n"
             "  --recognizer FILE  boot recognizer for --app (or $NGAGESDK/lib/ngagelink/ngagelink.mdl)\n"
-            "  --imei IMEI      use this IMEI for this run only\n"
+            "  --imei IMEI      use this IMEI for this run only (otherwise a GSM modem's,\n"
+            "                   if one is found, or the kept one)\n"
+            "  --modem WHERE    look for a GSM modem auto, off or on one port, for this\n"
+            "                   run only (see ngage-emu modem)\n"
             "  --cid CID        use this memory card CID for this run only (otherwise an\n"
             "                   \"(MMC-ID ...)\" in the card's name, or the kept one; an\n"
             "                   ECP-protected game's own card token goes into it)\n"
@@ -258,6 +270,81 @@ static int cmd_imei(const char *value)
     }
     SDL_free(path);
     printf("IMEI %s\n", imei);
+    return 0;
+}
+
+/* Where to look for a GSM modem: the kept setting, "auto" if none. */
+static void load_modem_setting(char *out, size_t cap)
+{
+    if (!load_setting(MODEM_FILE, out, cap) || !out[0]) {
+        SDL_strlcpy(out, "auto", cap);
+    }
+}
+
+/* Looks for a GSM modem where told (auto, off or a port). Returns 1 with
+ * its identity, port and rate. */
+static int find_modem(const char *where, NgModemInfo *info, char *port, int cap, int *baud)
+{
+    char err[160];
+    if (!SDL_strcasecmp(where, "off")) {
+        return 0;
+    }
+    if (!SDL_strcasecmp(where, "auto")) {
+        return ng_modem_find(info, port, cap, baud);
+    }
+    SDL_strlcpy(port, where, (size_t)cap);
+    if (!ng_modem_probe(where, info, baud, err, (int)sizeof err)) {
+        ng_log(NG_LOG_WARN, "GSM modem: none on %s: %s", where, err);
+        return 0;
+    }
+    return 1;
+}
+
+static void describe_modem(const NgModemInfo *info, const char *port, int baud, char *out, size_t cap)
+{
+    SDL_snprintf(out, cap, "%s%s%s on %s at %d baud%s%s", info->manufacturer, info->manufacturer[0] ? " " : "",
+                 info->model[0] ? info->model : "modem", port, baud, info->revision[0] ? ", software " : "",
+                 info->revision);
+}
+
+static int cmd_modem(const char *value)
+{
+    NgSerialPort ports[32];
+    NgModemInfo info;
+    char where[64], port[64], desc[256];
+    int n, i, baud;
+    if (value) {
+        if (!value[0] || strlen(value) >= sizeof where) {
+            fprintf(stderr, "ngage-emu modem: give auto, off or a serial port's name\n");
+            return 1;
+        }
+        if (!save_setting(MODEM_FILE, value)) {
+            return 1;
+        }
+    }
+    load_modem_setting(where, sizeof where);
+    n = ng_serial_list(ports, (int)(sizeof ports / sizeof ports[0]));
+    printf("serial ports:%s\n", n ? "" : " none");
+    for (i = 0; i < n; i++) {
+        printf("  %-14s %s%s", ports[i].name, ports[i].desc[0] ? ports[i].desc : "(no description)",
+               ports[i].usb ? "" : ", not USB");
+        if (ports[i].vid) {
+            printf(", USB %04X:%04X", ports[i].vid, ports[i].pid);
+        }
+        printf("%s\n", ng_modem_candidate(&ports[i]) ? ", looked at for a modem" : "");
+    }
+    if (!SDL_strcasecmp(where, "off")) {
+        printf("GSM modem: off (the phone uses the kept IMEI)\n");
+        return 0;
+    }
+    printf("looking for a GSM modem %s%s ...\n", SDL_strcasecmp(where, "auto") ? "on " : "",
+           SDL_strcasecmp(where, "auto") ? where : "on USB serial ports");
+    if (!find_modem(where, &info, port, (int)sizeof port, &baud)) {
+        printf("GSM modem: none found (the phone uses the kept IMEI)\n");
+        return 1;
+    }
+    describe_modem(&info, port, baud, desc, sizeof desc);
+    printf("GSM modem: %s\nIMEI %s (the phone uses it while the modem is attached)\n", desc, info.imei);
     return 0;
 }
 
@@ -1118,7 +1205,7 @@ static unsigned long long host_local_seconds(void)
 static int cmd_run(int argc, char **argv)
 {
     NgHostOptions opt;
-    const char *app_dir = NULL, *imei_arg = NULL, *cid_arg = NULL, *shot = NULL;
+    const char *app_dir = NULL, *imei_arg = NULL, *cid_arg = NULL, *shot = NULL, *modem_arg = NULL;
     const char *app = NULL, *recognizer = NULL;
     char *default_recognizer = NULL;
     char imei[NG_IMEI_DIGITS + 1], err[256], cid_hex[2 * NG_CID_BYTES + 1], cid_desc[160];
@@ -1191,6 +1278,8 @@ static int cmd_run(int argc, char **argv)
             recognizer = argv[++i];
         } else if (!strcmp(argv[i], "--imei") && i + 1 < argc) {
             imei_arg = argv[++i];
+        } else if (!strcmp(argv[i], "--modem") && i + 1 < argc) {
+            modem_arg = argv[++i];
         } else if (!strcmp(argv[i], "--cid") && i + 1 < argc) {
             cid_arg = argv[++i];
         } else if (!strcmp(argv[i], "--wav") && i + 1 < argc) {
@@ -1251,6 +1340,21 @@ static int cmd_run(int argc, char **argv)
         }
     } else if (!load_imei(imei)) {
         return 1;
+    } else {
+        /* A GSM modem's IMEI, when one is attached, before the kept one. */
+        NgModemInfo modem;
+        char where[64], port[64], desc[256];
+        int baud;
+        if (modem_arg) {
+            SDL_strlcpy(where, modem_arg, sizeof where);
+        } else {
+            load_modem_setting(where, sizeof where);
+        }
+        if (find_modem(where, &modem, port, (int)sizeof port, &baud)) {
+            describe_modem(&modem, port, baud, desc, sizeof desc);
+            ng_log(NG_LOG_INFO, "GSM modem: %s; the phone takes its IMEI", desc);
+            memcpy(imei, modem.imei, sizeof imei);
+        }
     }
     if (!ng_card_load(&card, app_dir, err, (int)sizeof err)) {
         fprintf(stderr, "%s\n", err);
@@ -1501,6 +1605,9 @@ int main(int argc, char **argv)
     }
     if (!strcmp(argv[1], "cid") && argc <= 3) {
         return cmd_cid(argc == 3 ? argv[2] : NULL);
+    }
+    if (!strcmp(argv[1], "modem") && argc <= 3) {
+        return cmd_modem(argc == 3 ? argv[2] : NULL);
     }
     {
         SDL_PathInfo pi;

@@ -78,6 +78,7 @@ int main(void)
     };
     char root[1024], pref[1100], input[1100], rom_path[1200], installed_rom[1200];
     char nested[1200], nested_path[1300], flash[1200], changes[1200], adsp[1200], imei[1200], missing[1200];
+    char modem[1200];
     char *headless[] = { "--headless", "--fresh", "--cycles", "1" };
     char *graphical[] = { missing };
     char *writable[] = { "--headless", "--mmc-writable" };
@@ -100,6 +101,12 @@ int main(void)
         return 1;
     }
     test_pref = pref;
+    /* No GSM modem: the tests never probe the host's serial ports. */
+    SDL_snprintf(modem, sizeof modem, "%sMODEM.txt", pref);
+    if (!SDL_SaveFile(modem, "off\n", 4)) {
+        fprintf(stderr, "cannot write %s: %s\n", modem, SDL_GetError());
+        return 1;
+    }
     SDL_snprintf(rom_path, sizeof rom_path, "%sSYM.ROM", input);
     SDL_snprintf(installed_rom, sizeof installed_rom, "%sSYM.ROM", pref);
     SDL_snprintf(flash, sizeof flash, "%sFLASH.BIN", pref);
@@ -171,6 +178,7 @@ int main(void)
     SDL_RemovePath(changes);
     SDL_RemovePath(adsp);
     SDL_RemovePath(imei);
+    SDL_RemovePath(modem);
     SDL_RemovePath(nested_path);
     SDL_RemovePath(nested);
     SDL_RemovePath(input);

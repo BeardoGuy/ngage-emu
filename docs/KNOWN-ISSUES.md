@@ -171,13 +171,14 @@ Fixed as well.)
   answers ENOS's physical-layer messages as a GSM cell would, so that ENOS
   registers to a simulated home network with a fixed operator and signal
   level.
-- Planned, to be implemented later: a real GSM network through a SIMCom
-  SIM800C USB GSM module (a CH340 USB-serial chip with the SIM800C behind it,
-  driven with AT commands; https://www.simcom.com/product/SIM800C.html).
-  When such a modem is attached, the cellular stand-in passes registration,
-  network status, calls and SMS through to it, using its SIM and its network.
-  When none is attached, the stand-in simulates the GSM network as described
-  above.
+- Started: a real GSM network through a SIMCom SIM800C USB GSM module (a
+  CH340 USB-serial chip with the SIM800C behind it, driven with AT commands;
+  https://www.simcom.com/product/SIM800C.html) or another AT modem. Done so
+  far: the emulator finds such a modem at start-up and the phone takes its
+  IMEI (`src/frontend/modem.c`, `docs/USAGE.md`). Still to do: the cellular
+  stand-in passing registration, network status, calls and SMS through to
+  it, using its SIM and its network. When none is attached, the stand-in
+  simulates the GSM network as described above.
 
 Also open for the real firmware: when it reads the memory card itself
 (which it does to serve the card over USB, so only with a cable
