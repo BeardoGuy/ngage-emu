@@ -466,6 +466,62 @@ emulator (the emulator's in brackets where they differ): MCU DPLL
 pair's `0x2A118480` as its reset value, and pin 23 high. The rest are
 interrupt and DSP state of the moment.
 
+### More instruction forms (round 9)
+
+`device/ngbench/tests/cpu9.txt` timed the forms the first rounds left out
+[DEV]. All accesses hit the D-cache; stores to lines not in it run at the
+write buffer's rate (above). Every figure below matches the emulator.
+
+| Instruction | Cycles | Notes |
+| --- | --- | --- |
+| LDRSB, LDRSH | 1 | result latency 2, as LDRB and LDRH |
+| LDR / LDRH with a register offset, pre-index writeback, a negative offset | 1 | the written-back base is ready for the next instruction |
+| Any instruction whose condition fails | 1 | LDR, STR, LDM, STM, MUL, UMULL, SWP, BL, BX, MSR, MRC, and a register-shifted ALU op alike |
+| RRX, ROR #imm | 1 | |
+| CMP, ADC with a register-specified shift | 2 | a dependent instruction after it does not stall |
+| STM of user registers (`^`) | as STM | |
+| A load right after an STM of one register | no extra cycle | an STM of one register takes 2 cycles with its store in the first; after STM of two (or a STR) the load loses a cycle |
+| Thumb ALU, MOV/CMP of high registers, ADD SP, ADD Rd, SP | 1 | |
+| Thumb register shift (ROR Rd, Rs) | 2 | |
+| Thumb LDR/LDRH/LDRSB, register or immediate offset, SP-relative | 1 | LDRSH then a use: 3 for the pair |
+| Thumb PUSH/POP | max(n, 2) | PUSH {r1}; POP {r1} 4; PUSH and POP of four 9 (the POP loses a cycle after the PUSH) |
+| Thumb conditional branch | 1 untaken, 3 taken | |
+| Thumb MOV PC, PC | 3 | |
+| Thumb BX to Thumb | 3 | |
+
+### Cache replacement (round 10)
+
+`device/ngbench/tests/cpu10.txt` loaded lines that fall in the same set of
+the 8 KB 2-way D-cache (B, B + 0x1000, B + 0x2000 and B + 0x3000; set 1 at
+B + 0x10 ...) in fixed patterns, and counted misses from the time per pass
+(a fill 21.2 cycles, 8 more when it opens another SDRAM row) [DEV]:
+
+| Pattern (per pass) | Cycles | Misses | Round robin per set | Random |
+| --- | --- | --- | --- | --- |
+| A B | 2 | 0 | 0 | 0 |
+| A B C | 87.3 | 3 | 3 | 2 |
+| A B A C | 88.3 | 3 | 3 | 2.4 |
+| A A B C | 88.3 | 3 | 3 | 2 |
+| A B C D | 116.6 | 4 | 4 | 3.4 |
+| A B A C A D | 132.4 | 4.5 | 4.5 | 4.3 |
+| A B A X C | 89.2 | 3 | 3 | 2.4 |
+| A X B Y C Z | 151.0 | 6 | 6 | 4.3 |
+| A X Y Z | 60.2 | about 2 | 3 | 2 (60.7) |
+| A B C X | 61.9 | about 2 | 3 | 2 (60.1) |
+| A B X C X | 61.1 | about 2 | 3 | 2 (61.1) |
+| A X B Y A Z | 62.1 | about 2 | 3 | 2 (62.1) |
+| A X B X C X | 48.0 | about 1.5 | 3 | 2.1 (62.7) |
+
+LRU is ruled out (A B A C would miss twice). Misses that follow each other
+alternate between the two ways, exactly as round robin; when a hit to
+another set comes between misses, the counts match a random choice to 2 %,
+and one pattern (A X B X C X) misses less often than either. [HYP] The
+victim comes from a free-running counter (control bit 14, RR, is clear: the
+ARM920T's "random" replacement), sampled at each miss, so it alternates
+when misses run back to back. The emulator keeps round robin in each set,
+which reproduces 9 of the 13 patterns; the I-cache's 24 KB loop sits between
+the two policies in the same way (above).
+
 ### Timers (ngbench)
 
 The kernel's busy-wait timer (timer 2) and timer 3, programmed with

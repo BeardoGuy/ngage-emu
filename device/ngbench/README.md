@@ -69,7 +69,7 @@ code that needs relocating.
 
 `tests/cpu.txt` to `cpu8.txt` are the tests behind the measurements in
 docs/HARDWARE.md ("CPU and memory timing"): instructions in `cpu` to `cpu3`,
-the memory system in `cpu4` to `cpu8`; `timers.txt` the ASIC's timers.
+the memory system in `cpu4` to `cpu8`; `cpu9` and `cpu10` further instruction forms and the D-cache's replacement; `timers.txt` the ASIC's timers.
 
 ## In the emulator
 

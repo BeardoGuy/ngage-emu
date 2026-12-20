@@ -224,6 +224,11 @@ static void push_pop(ArmCpu *c, u32 i)
             return;
         }
         c->r[13] = sp - 4u * (u32)n;
+        if (n == 1) {
+            /* [DEV] an STM of one register takes 2 cycles, its store in the first:
+             * the load after it loses no cycle (PUSH {r1}; POP {r1} takes 4) */
+            c->st_pc = 1u;
+        }
     }
 }
 
@@ -277,6 +282,9 @@ static void ldm_stm(ArmCpu *c, u32 i)
             return;
         }
         c->r[rb] = new_base;
+        if (n == 1) {
+            c->st_pc = 1u; /* as PUSH of one register */
+        }
     }
 }
 

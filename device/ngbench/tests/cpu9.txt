@@ -1,0 +1,65 @@
+# ngbench round 9: the instruction forms the earlier rounds left out
+# (see cpu.txt for the format). ARM tests compare with nop, Thumb tests
+# with t_nops; every access hits the D-cache.
+nop 16 500 :: :: mov r0, r0
+# ---- ARM loads and stores ----
+ldrsb 16 500 r0=B+0 :: :: ldrsb r1, [r0]
+ldrsh 16 500 r0=B+0 :: :: ldrsh r1, [r0]
+ldrsb_use 16 500 r0=B+0 :: :: ldrsb r1, [r0]; add r2, r1, r1
+ldrsh_use 16 500 r0=B+0 :: :: ldrsh r1, [r0]; add r2, r1, r1
+ldrh_reg_off 16 500 r0=B+0 r2=0 :: :: ldrh r1, [r0, r2]
+ldr_pre_wb 16 500 r0=B+0 r2=0 :: :: ldr r1, [r0, r2]!
+ldr_imm_wb 16 500 r0=B+0 :: :: ldr r1, [r0, #0]!
+str_pre_wb 16 500 r0=B+0 r2=0 :: :: str r1, [r0, r2]!
+strh_reg_off 16 500 r0=B+0 r2=0 :: :: strh r1, [r0, r2]
+ldr_neg_off 16 500 r0=B+10 :: :: ldr r1, [r0, #-16]
+str_data_use 16 500 r0=B+0 :: :: add r1, r1, #1; str r1, [r0]
+ldr_wb_use 16 500 r0=B+0 :: :: ldr r1, [r0, #0]!; add r2, r0, r0
+stm_user 16 500 r0=B+0 :: :: stmia r0, {r13, r14}^
+# ---- failed conditions: each copy sets Z first (the loop's SUBS clears
+# it), so compare with cmp_only; t_bcond_* with t_cmp ----
+cmp_only 16 500 :: :: cmp r0, r0
+ldr_cond_fail 16 500 r0=B+0 :: :: cmp r0, r0; ldrne r1, [r0]
+str_cond_fail 16 500 r0=B+0 :: :: cmp r0, r0; strne r1, [r0]
+ldm_cond_fail 16 500 r0=B+0 :: :: cmp r0, r0; ldmiane r0, {r1-r4}
+stm_cond_fail 16 500 r0=B+0 :: :: cmp r0, r0; stmiane r0, {r1-r4}
+mul_cond_fail 16 500 r2=12345678 :: :: cmp r0, r0; mulne r1, r2, r2
+umull_cond_fail 16 500 r2=12345678 :: :: cmp r0, r0; umullne r1, r3, r2, r2
+swp_cond_fail 16 500 r0=B+0 :: :: cmp r0, r0; swpne r1, r2, [r0]
+bl_untaken 16 500 :: :: cmp r0, r0; .word 0x1BFFFFFF
+bx_cond_fail 16 500 :: :: cmp r0, r0; bxne r14
+msr_cond_fail 16 500 :: :: cmp r0, r0; msrne cpsr_c, #0xDB
+mrc_cond_fail 16 500 :: :: cmp r0, r0; mrcne p15, 0, r1, c1, c0, 0
+dp_shift_reg_fail 16 500 r3=1 :: :: cmp r0, r0; addne r1, r2, r2, lsl r3
+# ---- data processing forms ----
+dp_rrx 16 500 :: :: mov r1, r2, rrx
+cmp_shift_reg 16 500 r3=1 :: :: cmp r1, r2, lsl r3
+dp_shift_reg_use 16 500 r3=1 :: :: add r1, r2, r2, lsl r3; add r4, r1, r1
+dp_ror_imm 16 500 :: :: mov r1, r2, ror #7
+adc_shift_reg 16 500 r3=1 :: :: adcs r1, r2, r2, ror r3
+mov_pc_s_none 16 500 :: :: add r1, pc, #0
+# ---- Thumb ----
+t_nops 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; mov r8, r8; .endr; bx pc; nop; .arm
+t_add_imm 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; adds r1, #1; .endr; bx pc; nop; .arm
+t_lsl_imm 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; lsls r1, r2, #3; .endr; bx pc; nop; .arm
+t_cmp_hi 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; cmp r8, r9; .endr; bx pc; nop; .arm
+t_mov_hi 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; mov r8, r9; .endr; bx pc; nop; .arm
+t_ldr_reg 1 500 r0=B+0 r2=0 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; ldr r1, [r0, r2]; .endr; bx pc; nop; .arm
+t_ldrsb 1 500 r0=B+0 r2=0 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; ldrsb r1, [r0, r2]; .endr; bx pc; nop; .arm
+t_ldrsh_use 1 500 r0=B+0 r2=0 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; ldrsh r1, [r0, r2]; adds r4, r1, r1; .endr; bx pc; nop; .arm
+t_ldrh_imm 1 500 r0=B+0 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; ldrh r1, [r0, #2]; .endr; bx pc; nop; .arm
+t_strh 1 500 r0=B+0 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; strh r1, [r0, #2]; .endr; bx pc; nop; .arm
+t_strb 1 500 r0=B+0 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; strb r1, [r0, #1]; .endr; bx pc; nop; .arm
+t_push_pop1 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 8; push {r1}; pop {r1}; .endr; bx pc; nop; .arm
+t_push_pop4 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 8; push {r1, r2, r4, r5}; pop {r1, r2, r4, r5}; .endr; bx pc; nop; .arm
+t_push_lr_pop 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 8; push {r1, lr}; pop {r1}; pop {r2}; .endr; bx pc; nop; .arm
+t_add_sp 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; add sp, #0; .endr; bx pc; nop; .arm
+t_add_sp_rd 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; add r1, sp, #4; .endr; bx pc; nop; .arm
+t_ldr_sp 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; ldr r1, [sp, #0]; .endr; bx pc; nop; .arm
+t_cmp 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; cmp r0, r0; .endr; bx pc; nop; .arm
+t_bcond_untaken 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; cmp r0, r0; bne 1f; 1:; .endr; bx pc; nop; .arm
+t_bcond_taken 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; cmp r0, r0; beq 1f; 1:; .endr; bx pc; nop; .arm
+t_neg 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; negs r1, r2; .endr; bx pc; nop; .arm
+t_ror_reg 1 500 r3=3 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; rors r1, r3; .endr; bx pc; nop; .arm
+t_mov_pc 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; mov pc, pc; nop; .endr; bx pc; nop; .arm
+t_bx_thumb 1 500 :: :: add r3, pc, #1; bx r3; .thumb; .rept 16; mov r1, pc; adds r1, #5; bx r1; nop; .endr; bx pc; nop; .arm

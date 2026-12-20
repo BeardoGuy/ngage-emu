@@ -602,6 +602,12 @@ static void block_transfer(ArmCpu *c, u32 i)
         if (w) {
             c->r[rn] = new_base;
         }
+        if (n == 1) {
+            /* [DEV, Thumb PUSH] [HYP, ARM STM] an STM of one register takes
+             * 2 cycles, its store in the first: the load after it loses
+             * no cycle */
+            c->st_pc = 1u;
+        }
     }
 }
 

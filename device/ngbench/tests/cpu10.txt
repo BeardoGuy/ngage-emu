@@ -1,0 +1,27 @@
+# ngbench round 10: D-cache replacement (see cpu.txt for the format).
+# B, B+0x1000, B+0x2000 and B+0x3000 fall in the same set of the 8 KB
+# 2-way D-cache (4 KB a way); the patterns tell LRU, round robin and
+# random replacement apart by how often they miss (a fill is 21.2 cycles).
+dset_ab 8 500 r0=B+0 r5=B+1000 :: :: ldr r1, [r0]; ldr r1, [r5]
+dset_abc 8 500 r0=B+0 r5=B+1000 r6=B+2000 :: :: ldr r1, [r0]; ldr r1, [r5]; ldr r1, [r6]
+dset_abac 8 500 r0=B+0 r5=B+1000 r6=B+2000 :: :: ldr r1, [r0]; ldr r1, [r5]; ldr r1, [r0]; ldr r1, [r6]
+dset_aabc 8 500 r0=B+0 r5=B+1000 r6=B+2000 :: :: ldr r1, [r0]; ldr r1, [r0]; ldr r1, [r5]; ldr r1, [r6]
+dset_abcd 8 500 r0=B+0 r5=B+1000 r6=B+2000 r7=B+3000 :: :: ldr r1, [r0]; ldr r1, [r5]; ldr r1, [r6]; ldr r1, [r7]
+dset_abacad 8 500 r0=B+0 r5=B+1000 r6=B+2000 r7=B+3000 :: :: ldr r1, [r0]; ldr r1, [r5]; ldr r1, [r0]; ldr r1, [r6]; ldr r1, [r0]; ldr r1, [r7]
+# ---- a load after a one-register STM (cache hits) ----
+stm1_ldr 16 500 r0=B+0 :: ldr r1, [r0] :: stmia r0, {r1}; ldr r2, [r0]
+stm2_ldr 16 500 r0=B+0 :: ldr r1, [r0] :: stmia r0, {r1, r2}; ldr r3, [r0]
+str_ldr_ref 16 500 r0=B+0 :: ldr r1, [r0] :: str r1, [r0]; ldr r2, [r0]
+# ---- one round-robin counter for the cache, or one per set? A, B in set 0
+# (B, B+0x1000); X, Y, Z in set 1 (B+0x10, +0x1010, +0x2010). The pattern
+# A X B Y A Z misses 3 times per pass with a counter per set, 1.5 with one
+# shared counter ----
+dset_axbyaz 8 500 r0=B+0 r5=B+1000 r8=B+10 r9=B+1010 r10=B+2010 :: :: ldr r1, [r0]; ldr r1, [r8]; ldr r1, [r5]; ldr r1, [r9]; ldr r1, [r0]; ldr r1, [r10]
+dset_xyz 8 500 r8=B+10 r9=B+1010 r10=B+2010 :: :: ldr r1, [r8]; ldr r1, [r9]; ldr r1, [r10]
+# ---- more patterns across two sets ----
+dset_abcx 8 500 r0=B+0 r5=B+1000 r6=B+2000 r8=B+10 :: :: ldr r1, [r0]; ldr r1, [r5]; ldr r1, [r6]; ldr r1, [r8]
+dset_axbxcx 8 500 r0=B+0 r5=B+1000 r6=B+2000 r8=B+10 :: :: ldr r1, [r0]; ldr r1, [r8]; ldr r1, [r5]; ldr r1, [r8]; ldr r1, [r6]; ldr r1, [r8]
+dset_abxcx 8 500 r0=B+0 r5=B+1000 r6=B+2000 r8=B+10 :: :: ldr r1, [r0]; ldr r1, [r5]; ldr r1, [r8]; ldr r1, [r6]; ldr r1, [r8]
+dset_abaxc 8 500 r0=B+0 r5=B+1000 r6=B+2000 r8=B+10 :: :: ldr r1, [r0]; ldr r1, [r5]; ldr r1, [r0]; ldr r1, [r8]; ldr r1, [r6]
+dset_axyz 8 500 r0=B+0 r8=B+10 r9=B+1010 r10=B+2010 :: :: ldr r1, [r0]; ldr r1, [r8]; ldr r1, [r9]; ldr r1, [r10]
+dset_axbycz 8 500 r0=B+0 r5=B+1000 r6=B+2000 r8=B+10 r9=B+1010 r10=B+2010 :: :: ldr r1, [r0]; ldr r1, [r8]; ldr r1, [r5]; ldr r1, [r9]; ldr r1, [r6]; ldr r1, [r10]
