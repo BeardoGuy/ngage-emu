@@ -219,30 +219,29 @@
  *              written (the kernel checks that with 0xAAAA in register
  *              0x36), others read 0, and transfers finish at once [CAL].
  *     +120A00 + 0x20*n       timer n (0..5)                     [ROM]
- *         +04  mode (the kernel writes it 6 times, reading it
- *              back in between, before relying on it)
- *         +08  served: software's own flag (the bootstrap's interrupt
- *              handler sets it, its wait loop at 0x3268 polls it)
- *         +0C  prescaler (0 in all six on a running phone)
+ *         +00  reads 0x64, +14 and +1C 0xFFFFFFFF, in all six [DEV]
+ *         +04  mode, 2 bits [DEV]: 0 stopped, 1 counting down through
+ *              0, 2 counting down and reloading (the kernel writes it 6
+ *              times, reading it back in between, before relying on it)
+ *         +08  served, 1 bit: set by the timer when it expires and
+ *              cleared by a write to the counter in mode 1 or 2 (not in
+ *              mode 0); writes to +08 leave it alone, whatever the value
+ *              [DEV] (the kernel's handlers
+ *              still write 0 or 1 there; the bootstrap's wait loop at
+ *              0x3268 and the kernel's at 0x50323F78 poll it)
+ *         +0C  prescaler, 12 bits: the timer counts at its input /
+ *              (prescaler + 1) [DEV] (0 in all six on a running phone)
  *         +10  counter, counting down
  *         +18  reload
- *              [DEV] Timer 0 is mode 2 with reload 406250. Five paired
- *              Timer0/Timer5 intervals, using timer 5's nominal 32768 Hz
- *              rate, strongly support a 26 MHz timer-0 input: predictions
- *              match within 689 cycles (less than one timer-5 tick, about
- *              793 timer-0 cycles). This supersedes the earlier ~0.8 MHz
- *              estimate based on coarse wall-clock intervals. Timer 5's
- *              rate is consistent with 32768 Hz [DEV].
- *              [HYP] Other mode-1 timers use that rate; other mode-2 timers
- *              use 26 MHz. Reaching zero raises interrupt source n and
- *              reloads; writing a counter of 0 leaves it idle.
- *              [ROM] The timer-event code (flash 0x50322A64-0x50322B74)
- *              configures timer selector 0x20 in mode 1, schedules deadlines
- *              in its counter, and scales milliseconds by 26000. [DEV] Five
- *              snapshots during a pending 5-second RTimer request still showed
- *              timer 1 mode 0; its counter was non-monotonic, so no rate was
- *              derived. [HYP] The ROM scale suggests 26 MHz, but the live
- *              mode-1 rate and the path that activates it remain unverified.
+ *              Rates, modes and periods: see timer_hz. [ROM] Timer 0 is
+ *              the kernel's tick (mode 2, reload 406250), timer 1 its
+ *              event timer (0x50322A64, mode 1, counter 0x7FFFFFFF
+ *              minus deadlines), timer 2 its busy wait (0x50323F4C:
+ *              mode 1 with a count, polling served), timer 4 its
+ *              software interrupt (0x50322968: mode 2, counter 1).
+ *              Timer 3 had reload 390 and counter 164 in mode 0 on a
+ *              phone: something else uses it (rewriting it restarted
+ *              the phone) [DEV]. Timer 5 runs at 32768 Hz in mode 1.
  *     +120C00                general-purpose pins [ROM]:
  *         +04  read: pin levels
  *         +0C  write: set output bits (1 = set)
@@ -816,8 +815,8 @@ static void sbus_write_data(NgAsic *a, u16 lo)
     a->sbus_cmd |= SBUS_DONE;
 }
 #define SYSCLK_HZ     26000000u
-#define TIMER_SLOW_HZ 32768u    /* timer 5 nominal rate [DEV]; other mode 1 timers [HYP] */
-#define TIMER_FAST_HZ SYSCLK_HZ /* timer 0 [DEV]; other mode 2 timers [HYP] */
+#define TIMER_SLOW_HZ 32768u    /* timer 5 [DEV] */
+#define TIMER_FAST_HZ SYSCLK_HZ /* timers 0, 2 and 3 [DEV]; 1 and 4 [HYP] */
 
 /* Registers the ROM only writes or read-modify-writes, so far: modelled as
  * storage that reads back what was written (reset value 0 [HYP]) until
@@ -2213,26 +2212,37 @@ static int sim_write(NgAsic *a, u32 r, u16 v)
 /* Timer rates. [ROM] The timer-0 interrupt handler (ekern 0x503225B0)
  * acknowledges the timer and increments the kernel tick count; the kernel
  * converts ticks to 15625 us (0x50323CC4). Timer 0 runs in mode 2 with reload
- * 406250 [DEV]. Five in-run phase intervals, timed against timer 5 at its
- * nominal 32768 Hz rate, support a 26 MHz timer-0 input within 689 cycles
- * (less than one timer-5 tick), giving a 64 Hz period at nominal rates.
- * [ROM] Timer-event code configures selector 0x20 in mode 1 and scales
- * milliseconds by 26000 (ekern 0x50322A64-0x50322B74). A pending 5-second
- * RTimer request left the live timer-1 mode at 0 in five snapshots [DEV], so
- * [HYP] its mode-1 input is 26 MHz; the activation path and rate are unverified.
- * Timer 5's rate is consistent with nominal 32768 Hz [DEV]; [HYP] other
- * mode-1 timers use the same rate. */
-#define TIMER_MS_HZ SYSCLK_HZ
-
+ * 406250 [DEV].
+ * [DEV] ngbench programmed the kernel's wait timer (timer 2) and a spare
+ * one (timer 3) with interrupts off: in modes 1 and 2 they count at 26 MHz
+ * / (prescaler + 1) (prescalers 0, 1, 2, 3, 7 and 15 against timer 0, to
+ * the tick); mode 0 holds the counter. Mode 1 counts down through 0 and
+ * on below it; mode 2 shows 0 for a tick and then loads the reload value,
+ * a period of reload + 1 ticks (from 995 with reload 500, 2055 ticks
+ * later it read 443, and 2087 after that 360). Both set served (+08) on
+ * expiry by themselves, with interrupts off. Timer 5 counts at 32768 Hz
+ * in mode 1 [DEV]: [HYP] it alone has a 32 kHz input. The expiry, its
+ * interrupt and served come with the underflow, the tick after 0: the
+ * kernel's event timer (timer 1) expects the counter to have passed 0
+ * when its interrupt comes, and its start-up waits never end when the
+ * interrupt comes at 0 [run]. With reload 0 a mode-2 timer underflows
+ * again on every tick: [HYP] its interrupt stays pending, and the kernel's
+ * software interrupt (timer 4 in mode 2 with counter 1, ekern 0x50322968)
+ * disables the source in its handler (0x50322860). Timers 1 and 4 are not
+ * measured; [HYP] as timers 2 and 3. */
 static u32 timer_hz(const NgAsic *a, const NgTimer *t)
 {
-    if (t->mode == 1) {
-        return t == &a->timer[1] ? TIMER_MS_HZ : TIMER_SLOW_HZ;
+    if (t->mode != 1 && t->mode != 2) {
+        return 0;
     }
-    if (t->mode == 2) {
-        return TIMER_FAST_HZ;
-    }
-    return 0;
+    return t == &a->timer[5] ? TIMER_SLOW_HZ : TIMER_FAST_HZ;
+}
+
+/* A timer's expiry: its interrupt source and its served flag. */
+static void timer_expire(NgAsic *a, int n)
+{
+    a->timer[n].served = 1;
+    ng_asic_set_source(a, n, 1);
 }
 
 void ng_asic_advance(NgAsic *a, u64 now)
@@ -2277,28 +2287,42 @@ void ng_asic_advance(NgAsic *a, u64 now)
         NgTimer *t = &a->timer[n];
         u32 hz = timer_hz(a, t);
         u64 ticks;
-        if (!hz || (!t->counter && t->mode == 2)) {
+        if (!hz) {
             continue;
         }
         t->frac += d * hz;
         ticks = t->frac / a->cpu_hz;
         t->frac %= a->cpu_hz;
+        if (t->prescaler) {
+            t->pre_left += ticks;
+            ticks = t->pre_left / (t->prescaler + 1u);
+            t->pre_left %= t->prescaler + 1u;
+        }
         if (t->mode == 1) {
             u32 old = t->counter;
             t->counter -= (u32)ticks;
             if ((s32)old >= 0 && ticks > (u64)old) {
-                ng_asic_set_source(a, n, 1);
+                timer_expire(a, n);
             }
             continue;
         }
-        while (ticks && t->counter) {
-            if (ticks < t->counter) {
+        while (ticks) {
+            if (!t->counter) {
+                /* the underflow: reload, and the expiry */
+                t->counter = t->reload;
+                ticks--;
+                timer_expire(a, n);
+                if (!t->reload) {
+                    break; /* again every tick: once is as good */
+                }
+                continue;
+            }
+            if (ticks <= t->counter) {
                 t->counter -= (u32)ticks;
                 break;
             }
             ticks -= t->counter;
-            t->counter = t->reload;
-            ng_asic_set_source(a, n, 1);
+            t->counter = 0;
         }
     }
 }
@@ -2310,19 +2334,17 @@ u64 ng_asic_next_event(const NgAsic *a)
     for (n = 0; n < NG_TIMERS; n++) {
         const NgTimer *t = &a->timer[n];
         u64 need, at;
+        u64 left;
         if (t->mode == 1 && (s32)t->counter >= 0) {
-            need = ((u64)t->counter + 1u) * a->cpu_hz;
-            need = need > t->frac ? need - t->frac : 0;
-            at = a->now + (need + timer_hz(a, t) - 1) / timer_hz(a, t);
-            if (at < best) {
-                best = at;
-            }
-            continue;
+            left = t->counter + 1u;
+        } else if (t->mode == 2 && (t->counter || t->reload)) {
+            left = t->counter + 1u;
+        } else {
+            continue; /* reload 0: expiring every tick, already pending */
         }
-        if (t->mode != 2 || !t->counter) {
-            continue;
-        }
-        need = (u64)t->counter * a->cpu_hz; /* in tick*cpu_hz units */
+        /* input ticks, after what the prescaler has counted already */
+        left = left * (t->prescaler + 1u) - t->pre_left;
+        need = left * a->cpu_hz; /* in tick*cpu_hz units */
         need = need > t->frac ? need - t->frac : 0;
         at = a->now + (need + timer_hz(a, t) - 1) / timer_hz(a, t);
         if (at < best) {
@@ -2392,6 +2414,7 @@ u64 ng_asic_next_event(const NgAsic *a)
  */
 #define GPIO_ADSP_ACK 0x00000001u
 #define GPIO_ADSP_REQ 0x00000002u
+#define GPIO_PIN23    0x00800000u /* reads high on a phone [DEV]; what for? */
 
 static u32 gpio_levels(const NgAsic *a)
 {
@@ -2738,6 +2761,12 @@ static u32 periph_read(void *ctx, u32 off, int size)
             NgTimer *t = &a->timer[(off - TIMER_BASE) / TIMER_STEP];
             u32 r = (off - TIMER_BASE) % TIMER_STEP;
             ng_asic_advance(a, a->cpu->cycles);
+            if (r == 0x00) {
+                return 0x64; /* [DEV] all six; [HYP] an identification */
+            }
+            if (r == 0x14 || r == 0x1C) {
+                return 0xFFFFFFFFu; /* [DEV] all six */
+            }
             if (r == 0x04) {
                 return t->mode;
             }
@@ -2759,7 +2788,9 @@ static u32 periph_read(void *ctx, u32 off, int size)
         return a->reg_150004;
     }
     if ((size == 2 || size == 4) && (i = dpll_index(off)) >= 0) {
-        return a->dpll[i];
+        /* [DEV] bit 1 reads as set in all three DPLLs on a phone, in
+         * bypass too (0x2492, 0x2213, 0x2C02), whatever was written */
+        return a->dpll[i] | 2u;
     }
     if (size == 2 && off == CHIP_REV) {
         return CHIP_REV_VALUE;
@@ -3222,19 +3253,24 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
             NgTimer *t = &a->timer[(off - TIMER_BASE) / TIMER_STEP];
             ng_asic_advance(a, a->cpu->cycles);
             switch ((off - TIMER_BASE) % TIMER_STEP) {
+            /* [DEV] the mode is 2 bits, the prescaler 12 */
             case 0x04:
-                t->mode = v;
+                t->mode = v & 3u;
                 t->frac = 0;
                 return;
             case 0x08:
-                t->served = v;
-                return;
+                return; /* [DEV] writes leave served as it is */
             case 0x0C:
-                t->prescaler = v;
+                t->prescaler = v & 0xFFFu;
+                t->pre_left = 0;
                 return;
             case 0x10:
                 t->counter = v;
+                if (t->mode) {
+                    t->served = 0; /* [DEV] only while it runs */
+                }
                 t->frac = 0;
+                t->pre_left = 0;
                 return;
             case 0x18:
                 t->reload = v;
@@ -3444,6 +3480,12 @@ void ng_asic_reset(NgAsic *a)
     a->frame_reload = a->frame_count = FRAME_RELOAD_RESET;
     a->genio_in[0] = 0x3C56u; /* idle levels read on a phone [DEV] */
     a->genio_in[1] = 0x119Fu;
+    /* [DEV] a running phone reads 0x2A118480 in both at stock speed, and
+     * nothing the emulator runs writes them: [HYP] their reset value */
+    a->clock[0] = a->clock[1] = 0x2A118480u;
+    /* [DEV] GPIO pin 23, an input, reads high on a running phone (no
+     * cable or charger); [HYP] pulled up */
+    a->gpio_in = GPIO_PIN23;
     ng_simcard_init(&a->sim, NULL, NULL);
     ng_mmc_reset(&a->mmc);
     mmc_lines(a);

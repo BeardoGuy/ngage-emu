@@ -70,7 +70,8 @@
 typedef struct NgTimer
 {
     u32 mode, served, prescaler, counter, reload;
-    u64 frac; /* clock-tick remainder, in tick*cpu_hz units */
+    u64 frac;     /* clock-tick remainder, in tick*cpu_hz units */
+    u32 pre_left; /* input ticks the prescaler has counted */
 } NgTimer;
 
 typedef struct NgAsic

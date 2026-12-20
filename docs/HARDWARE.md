@@ -441,8 +441,34 @@ emulator (the emulator's in brackets where they differ): MCU DPLL
 `0x0C120014` `0x2A118480` (0), GPIO `0x0C120C04` `0x00820008`
 (`0x00020008`), `0x0C150100` `0x0220` (`0x7200`), `0x0C1500B8` `0x1002` (0),
 `0x0C115000` `0x0006FFFF` (0), memory controller `0x08000000` `0x70371040`
-(`0x7037F800`). Bit 1 of both DPLLs reads as set on the phone only: [HYP] a
-lock status bit.
+(`0x7037F800`). Bit 1 of all three DPLLs reads as set, in bypass too
+(`0x2C02`), whatever was written: the emulator now returns it, and the clock
+pair's `0x2A118480` as its reset value, and pin 23 high. The rest are
+interrupt and DSP state of the moment.
+
+### Timers (ngbench)
+
+The kernel's busy-wait timer (timer 2) and timer 3, programmed with
+interrupts off and timed against timer 0 [DEV]:
+
+| What | Measured |
+| --- | --- |
+| Rate in modes 1 and 2 | 26 MHz / (prescaler + 1): prescalers 0, 1, 2, 3, 7 and 15 give ratios 1, 2, 3, 4, 8 and 16 to timer 0, to the tick over 250000 ticks |
+| Mode 0 | the counter holds (1000 written, 1000 read 2048 ticks later) |
+| Mode 1 | counts down through 0 and on (1000, then -1060 2048 ticks later) |
+| Mode 2 | shows 0 for a tick, then loads the reload value: a period of reload + 1 (995 with reload 500, then 443 after 2055 ticks and 360 after 2087 more) |
+| Served (+08) | set by the timer on expiry, with interrupts off; cleared by a counter write while the timer runs (modes 1 and 2), not in mode 0; writes to +08 change nothing |
+| Register widths | mode 2 bits (0xFF reads 3), prescaler 12 bits (0xFFF) |
+| +00, +14, +1C | `0x64`, `0xFFFFFFFF`, `0xFFFFFFFF` in all six timers |
+| State on a running phone | timer 1 mode 0; timer 2 mode 0, served 1; timer 3 mode 0, counter 164, reload 390; timer 4 mode 2, served 1, counter and reload 0 |
+
+Timer 5 counts at 32768 Hz in mode 1 (above), so its input differs. Timer 3
+is used by something outside the kernel's timer code: after a test left its
+reload changed, the phone restarted. The kernel's handlers write 0 (timer 0)
+or 1 (timers 1, 4) to +08, which changes nothing that can be read back
+[ROM][DEV]. The emulator raises a timer's interrupt at the underflow, the
+tick after 0: with it at 0 the kernel's start-up waits on its event timer
+(timer 1) never end.
 
 ## Audio DSP flash image
 

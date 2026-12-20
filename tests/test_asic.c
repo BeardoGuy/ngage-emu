@@ -31,6 +31,11 @@ static void test_dpll_clock_transition(void)
     ng_bus_write(&a_bus, DPLL_CPU, 0x2210u, 2, NULL);
     CHECK_EQ("dpll stock clock", a_asic.cpu_hz, 104000000u);
     CHECK_EQ("dpll reports locked", ng_bus_read(&a_bus, DPLL_CPU, 2, NULL) & 1u, 1u);
+    /* as read on a phone: 0x2210 written, 0x2213 read */
+    CHECK_EQ("dpll readback as on a phone", ng_bus_read(&a_bus, DPLL_CPU, 2, NULL), 0x2213u);
+    CHECK_EQ("clock pair at reset", ng_bus_read(&a_bus, 0x0C120014u, 4, NULL), 0x2A118480u);
+    ng_bus_write(&a_bus, GPIO_DIR, 0x00800B01u, 4, NULL); /* the phone's directions */
+    CHECK_EQ("gpio pin 23 reads high", ng_bus_read(&a_bus, GPIO_IN, 4, NULL) & 0x00800000u, 0x00800000u);
     ng_bus_write(&a_bus, DPLL_CPU, 0x2970u, 2, NULL);
     CHECK_EQ("dpll Pulse 117 MHz", a_asic.cpu_hz, 117000000u);
 
@@ -47,7 +52,63 @@ static void test_dpll_clock_transition(void)
     CHECK_EQ("dpll transition accounted at old rate", a_asic.timer[0].counter, 13000u);
     CHECK_EQ("slow timer phase rebased", (u32)a_asic.timer[5].frac, 49920000u);
     CHECK_EQ("frame phase rebased", (u32)a_asic.frame_frac, 49920000u);
-    CHECK_EQ("timer event retains wall-clock phase", ng_asic_next_event(&a_asic), 78000u);
+    /* 13000 ticks to 0 and one more to the underflow, at 5 cycles a tick */
+    CHECK_EQ("timer event retains wall-clock phase", ng_asic_next_event(&a_asic), 78005u);
+}
+
+/* As ngbench measured timers 2 and 3 on a phone, at 26 MHz (one tick a
+ * cycle here). */
+static void test_timer_modes(void)
+{
+    const u32 t2 = TIMER0 + 2 * 0x20;
+    ng_bus_init(&a_bus);
+    ng_asic_init(&a_asic, &a_bus, &a_cpu);
+    a_cpu.cycles = 0;
+    ng_asic_reset(&a_asic);
+    CHECK_EQ("timer: +00", ng_bus_read(&a_bus, t2, 4, NULL), 0x64u);
+    ng_bus_write(&a_bus, t2 + 0x04, 0xFF, 4, NULL);
+    CHECK_EQ("timer: mode is 2 bits", ng_bus_read(&a_bus, t2 + 0x04, 4, NULL), 3u);
+    ng_bus_write(&a_bus, t2 + 0x0C, 0xFFFFFFFFu, 4, NULL);
+    CHECK_EQ("timer: prescaler is 12 bits", ng_bus_read(&a_bus, t2 + 0x0C, 4, NULL), 0xFFFu);
+    ng_bus_write(&a_bus, t2 + 0x08, 0xFFFFFFFFu, 4, NULL);
+    CHECK_EQ("timer: served is not written", ng_bus_read(&a_bus, t2 + 0x08, 4, NULL), 0u);
+
+    /* mode 2: 1000 ticks to 0, then periods of reload + 1 */
+    ng_bus_write(&a_bus, t2 + 0x0C, 0, 4, NULL);
+    ng_bus_write(&a_bus, t2 + 0x18, 500, 4, NULL);
+    ng_bus_write(&a_bus, t2 + 0x10, 1000, 4, NULL);
+    ng_bus_write(&a_bus, t2 + 0x04, 2, 4, NULL);
+    a_cpu.cycles += 1000;
+    CHECK_EQ("timer: mode 2 shows 0", ng_bus_read(&a_bus, t2 + 0x10, 4, NULL), 0u);
+    CHECK_EQ("timer: not served yet", ng_bus_read(&a_bus, t2 + 0x08, 4, NULL), 0u);
+    a_cpu.cycles += 1;
+    CHECK_EQ("timer: then the reload", ng_bus_read(&a_bus, t2 + 0x10, 4, NULL), 500u);
+    CHECK_EQ("timer: served by the timer at the underflow", ng_bus_read(&a_bus, t2 + 0x08, 4, NULL), 1u);
+    a_cpu.cycles += 2054;
+    CHECK_EQ("timer: periods of 501", ng_bus_read(&a_bus, t2 + 0x10, 4, NULL), 450u);
+
+    ng_bus_write(&a_bus, t2 + 0x08, 0, 4, NULL);
+    CHECK_EQ("timer: writing 0 leaves served", ng_bus_read(&a_bus, t2 + 0x08, 4, NULL), 1u);
+
+    /* mode 1 counts through 0; writing the counter clears served */
+    ng_bus_write(&a_bus, t2 + 0x10, 1000, 4, NULL);
+    CHECK_EQ("timer: a counter write clears served", ng_bus_read(&a_bus, t2 + 0x08, 4, NULL), 0u);
+    ng_bus_write(&a_bus, t2 + 0x04, 1, 4, NULL);
+    a_cpu.cycles += 2055;
+    CHECK_EQ("timer: mode 1 goes below 0", ng_bus_read(&a_bus, t2 + 0x10, 4, NULL), (u32)-1055);
+    CHECK_EQ("timer: mode 1 served", ng_bus_read(&a_bus, t2 + 0x08, 4, NULL), 1u);
+
+    /* mode 0 holds, and a counter write then leaves served; the prescaler
+     * divides by its value + 1 */
+    ng_bus_write(&a_bus, t2 + 0x04, 0, 4, NULL);
+    ng_bus_write(&a_bus, t2 + 0x10, 100000, 4, NULL);
+    CHECK_EQ("timer: stopped, the counter write leaves served", ng_bus_read(&a_bus, t2 + 0x08, 4, NULL), 1u);
+    a_cpu.cycles += 5000;
+    CHECK_EQ("timer: mode 0 holds", ng_bus_read(&a_bus, t2 + 0x10, 4, NULL), 100000u);
+    ng_bus_write(&a_bus, t2 + 0x0C, 3, 4, NULL);
+    ng_bus_write(&a_bus, t2 + 0x04, 1, 4, NULL);
+    a_cpu.cycles += 4002;
+    CHECK_EQ("timer: prescaler 3", ng_bus_read(&a_bus, t2 + 0x10, 4, NULL), 99000u);
 }
 
 static void test_usb_pin(void)
@@ -98,6 +159,7 @@ static void test_uem_imei(void)
 void test_asic(void)
 {
     test_dpll_clock_transition();
+    test_timer_modes();
     test_usb_pin();
     test_uem_imei();
 }
