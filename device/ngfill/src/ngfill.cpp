@@ -5,7 +5,10 @@
 // the file server answers KErrDiskFull, and reports C:'s free space before
 // and after with RDebug::Print ("ngfill: ...") and in E:\ngfill\log.txt.
 // If E:\ngfill\leave.txt holds a decimal number, it stops that many bytes
-// short of full instead. Deleting C:\ngfill frees the space again.
+// short of full instead. If E:\ngfill\small.txt holds one, it first fills
+// C: with files of that many bytes, 64 to a folder (C:\ngfill\dNNN\), as
+// a phone's own messages and settings do, before the large files take the
+// rest. Deleting C:\ngfill frees the space again.
 #include <e32base.h>
 #include <e32std.h>
 #include <e32svr.h>
@@ -14,6 +17,7 @@
 _LIT(KLogDir, "E:\\ngfill\\");
 _LIT(KLogFile, "E:\\ngfill\\log.txt");
 _LIT(KLeaveFile, "E:\\ngfill\\leave.txt");
+_LIT(KSmallFile, "E:\\ngfill\\small.txt");
 _LIT(KFillDir, "C:\\ngfill\\");
 
 static RFs gFs;
@@ -48,10 +52,10 @@ static TInt FreeC()
     return (TInt)vi.iFree.Low();
 }
 
-static TInt ReadLeave()
+static TInt ReadNumber(const TDesC &aFile)
 {
     RFile f;
-    if (f.Open(gFs, KLeaveFile, EFileRead | EFileShareAny) != KErrNone) {
+    if (f.Open(gFs, aFile, EFileRead | EFileShareAny) != KErrNone) {
         return 0;
     }
     TBuf8<16> b;
@@ -61,6 +65,46 @@ static TInt ReadLeave()
     TInt v = 0;
     lex.Val(v);
     return v < 0 ? 0 : v;
+}
+
+// Files of aSize bytes until C: is full or only aLeave bytes are left.
+static void FillSmall(TInt aSize, TInt aLeave)
+{
+    HBufC8 *buf = HBufC8::New(aSize);
+    if (!buf) {
+        return;
+    }
+    TPtr8 p = buf->Des();
+    p.Fill(0x5A, aSize);
+    TInt files = 0, r = KErrNone;
+    for (;;) {
+        if (aLeave > 0 && FreeC() - aSize < aLeave) {
+            break;
+        }
+        TBuf<40> name;
+        name.Format(_L("C:\\ngfill\\d%03d\\"), files / 64);
+        if (files % 64 == 0) {
+            gFs.MkDirAll(name);
+        }
+        name.AppendFormat(_L("f%02d.bin"), files % 64);
+        RFile f;
+        r = f.Replace(gFs, name, EFileWrite);
+        if (r != KErrNone) {
+            break;
+        }
+        r = f.Write(p);
+        if (r == KErrNone) {
+            r = f.Flush();
+        }
+        f.Close();
+        if (r != KErrNone) {
+            gFs.Delete(name);
+            break;
+        }
+        files++;
+    }
+    delete buf;
+    Log(_L("%d small files of %d bytes, last result %d, C: free %d"), files, aSize, r, FreeC());
 }
 
 static TInt Fill(TInt aLeave)
@@ -130,9 +174,14 @@ GLDEF_C TInt E32Main()
     }
     gFs.MkDirAll(KLogDir);
     gHaveLog = gLog.Replace(gFs, KLogFile, EFileWrite | EFileShareAny) == KErrNone;
-    TInt leave = ReadLeave();
+    TInt leave = ReadNumber(KLeaveFile);
+    TInt small = ReadNumber(KSmallFile);
     TInt before = FreeC();
     Log(_L("C: free before %d bytes, leaving %d"), before, leave);
+    gFs.MkDirAll(KFillDir);
+    if (small > 0) {
+        FillSmall(small, leave);
+    }
     Fill(leave);
     TInt after = FreeC();
     Log(_L("C: free after %d bytes"), after);
