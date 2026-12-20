@@ -9,6 +9,9 @@ permissions:
 
 env:
   CI_RELEASE_TAG: continuous-integration
+  # ngage-toolchain release used for the N-Gage programs in device/ (pinned)
+  NGAGESDK_RELEASE: v2.0.5
+  NGAGESDK_SHA256: 061ad43dc4aef3eafdd20a2adf6dae2541abff2bcbfbf837a0eb311de47faccb
 
 jobs:
   windows-pgo:
@@ -59,9 +62,57 @@ jobs:
             dist/ngage-emu-windows-x64-pgo-source.zip
           if-no-files-found: error
 
+  # The N-Gage (Symbian) programs in device/, built with the Linux package of
+  # the pinned ngage-toolchain release through each project's CMake preset.
+  device:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Fetch N-Gage SDK
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/ngagesdk.tar.xz" \
+            "https://github.com/ngagesdk/ngage-toolchain/releases/download/$NGAGESDK_RELEASE/ngagesdk-linux-x64.tar.xz"
+          echo "$NGAGESDK_SHA256  $RUNNER_TEMP/ngagesdk.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/ngagesdk.tar.xz" -C "$RUNNER_TEMP"
+          echo "NGAGESDK=$RUNNER_TEMP/ngagesdk-linux-x64" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          for p in ngbench ngfill ngpeek ngrescue; do
+            cmake --preset ngage-release -S "device/$p"
+            cmake --build "device/$p/out/build/ngage-release"
+          done
+      - name: Package
+        run: |
+          set -euo pipefail
+          root=dist/ngage-emu-device
+          for p in ngbench ngfill ngpeek ngrescue; do
+            mkdir -p "$root/$p"
+            cp "device/$p/README.md" "$root/$p/"
+          done
+          cp device/ngbench/out/build/ngage-release/ngbench.exe "$root/ngbench/"
+          cp -r device/ngbench/tests "$root/ngbench/tests"
+          cp device/ngfill/out/build/ngage-release/ngfill.exe "$root/ngfill/"
+          cp device/ngpeek/out/build/ngage-release/ngpeek.exe "$root/ngpeek/"
+          cp device/ngrescue/out/build/ngage-release/ngrescue.mdl "$root/ngrescue/"
+          printf '%s\n' "N-Gage programs from device/, built by CI" \
+            "commit:          $GITHUB_SHA" \
+            "ngage-toolchain: $NGAGESDK_RELEASE" > "$root/BUILD-INFO.txt"
+          for f in ngbench/ngbench.exe ngfill/ngfill.exe ngpeek/ngpeek.exe ngrescue/ngrescue.mdl; do
+            test -s "$root/$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          find "$root" -type f | sort
+          (cd dist && zip -r -9 -X ngage-emu-device.zip ngage-emu-device)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ngage-emu-device
+          path: dist/ngage-emu-device.zip
+          if-no-files-found: error
+
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: windows-pgo
+    needs: [windows-pgo, device]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -85,6 +136,11 @@ jobs:
         with:
           name: ngage-emu-windows-x64-pgo-release
           path: dist
+      - uses: actions/download-artifact@v4
+        if: steps.latest.outputs.publish == 'true'
+        with:
+          name: ngage-emu-device
+          path: dist
       - name: Publish rolling pre-release
         if: steps.latest.outputs.publish == 'true'
         env:
@@ -94,6 +150,7 @@ jobs:
           set -euo pipefail
           test -s dist/ngage-emu-windows-x64-pgo.zip
           test -s dist/ngage-emu-windows-x64-pgo-source.zip
+          test -s dist/ngage-emu-device.zip
           api_status() {
             curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
               -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
@@ -116,8 +173,10 @@ jobs:
             '' "Commit: $GITHUB_SHA" \
             "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             '' 'Download `ngage-emu-windows-x64-pgo.zip` for Windows x64.' \
-            'The source archive includes the corresponding patched AaruFormat source. Neither archive contains firmware or games.' \
+            'The source archive includes the corresponding patched AaruFormat source.' \
+            '' '`ngage-emu-device.zip` holds the N-Gage programs from `device/` (ngbench, ngfill, ngpeek, ngrescue), built with ngage-toolchain '"$NGAGESDK_RELEASE"', each with its README.' \
+            '' 'None of the archives contains firmware or games.' \
             > release-notes.md
           gh release create "$CI_RELEASE_TAG" dist/ngage-emu-windows-x64-pgo.zip \
-            dist/ngage-emu-windows-x64-pgo-source.zip --repo "$GITHUB_REPOSITORY" \
+            dist/ngage-emu-windows-x64-pgo-source.zip dist/ngage-emu-device.zip --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title 'Continuous Integration' --notes-file release-notes.md --prerelease
