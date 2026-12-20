@@ -86,13 +86,28 @@ jobs:
       - name: Package
         run: |
           set -euo pipefail
-          # One zip per program: its folder from device/ as in the repository,
-          # with the built files where its README expects them
-          # (out/build/ngage-release/).
-          declare -A main=([ngbench]=ngbench.exe [ngfill]=ngfill.exe
-                           [ngpeek]=ngpeek.exe [ngrescue]=ngrescue.mdl)
+          info() {
+            printf '%s\n' "$1, built by ngage-emu CI" \
+              "commit:          $GITHUB_SHA" \
+              "ngage-toolchain: $NGAGESDK_RELEASE"
+          }
+          # ngrescue.zip is laid out as the memory card: extracted to the
+          # card's root it puts the recognizer in \system\recogs\ and its
+          # README in \ngrescue\, the folder it writes its log to.
+          card=dist/stage-card
+          mkdir -p "$card/system/recogs" "$card/ngrescue"
+          cp device/ngrescue/out/build/ngage-release/ngrescue.mdl "$card/system/recogs/"
+          test -s "$card/system/recogs/ngrescue.mdl" || { echo "::error::missing ngrescue.mdl"; exit 1; }
+          cp device/ngrescue/README.md "$card/ngrescue/"
+          info ngrescue > "$card/ngrescue/BUILD-INFO.txt"
+          (cd "$card" && zip -r -9 -X ../ngrescue.zip system ngrescue)
+          unzip -l dist/ngrescue.zip
+          # The others, which are run with ngage-link, one zip each: the
+          # program's folder from device/ as in the repository, with the built
+          # files where its README expects them (out/build/ngage-release/).
+          declare -A main=([ngbench]=ngbench.exe [ngfill]=ngfill.exe [ngpeek]=ngpeek.exe)
           mkdir -p dist/stage
-          for p in ngbench ngfill ngpeek ngrescue; do
+          for p in ngbench ngfill ngpeek; do
             git ls-files -z "device/$p" | (cd device && sed -z 's#^device/##' | xargs -0 cp --parents -t ../dist/stage)
             out="dist/stage/$p/out/build/ngage-release"
             mkdir -p "$out"
@@ -100,9 +115,7 @@ jobs:
               if [ -f "$f" ]; then cp "$f" "$out/"; fi
             done
             test -s "$out/${main[$p]}" || { echo "::error::missing $p/${main[$p]}"; exit 1; }
-            printf '%s\n' "$p, built by ngage-emu CI" \
-              "commit:          $GITHUB_SHA" \
-              "ngage-toolchain: $NGAGESDK_RELEASE" > "dist/stage/$p/BUILD-INFO.txt"
+            info "$p" > "dist/stage/$p/BUILD-INFO.txt"
             (cd dist/stage && zip -r -9 -X "../$p.zip" "$p")
             unzip -l "dist/$p.zip"
           done
@@ -180,7 +193,7 @@ jobs:
             "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             '' 'Download `ngage-emu-windows-x64-pgo.zip` for Windows x64.' \
             'The source archive includes the corresponding patched AaruFormat source.' \
-            '' '`ngbench.zip`, `ngfill.zip`, `ngpeek.zip` and `ngrescue.zip` hold the N-Gage programs from `device/`, built with ngage-toolchain '"$NGAGESDK_RELEASE"': each is the program'"'"'s folder from the repository with the built files in `out/build/ngage-release/`, where its README expects them.' \
+            '' '`ngbench.zip`, `ngfill.zip`, `ngpeek.zip` and `ngrescue.zip` hold the N-Gage programs from `device/`, built with ngage-toolchain '"$NGAGESDK_RELEASE"': `ngrescue.zip` is laid out as the memory card (extract it to the card'"'"'s root); the others are the program'"'"'s folder from the repository with the built files in `out/build/ngage-release/`, where its README expects them.' \
             '' 'None of the archives contains firmware or games.' \
             > release-notes.md
           gh release create "$CI_RELEASE_TAG" dist/ngage-emu-windows-x64-pgo.zip \
