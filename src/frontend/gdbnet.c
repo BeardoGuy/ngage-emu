@@ -54,8 +54,8 @@ GdbNet *gdbnet_open(ArmCpu *cpu, int port, int wait)
         return NULL;
     }
     ng_log(NG_LOG_INFO, "gdb: listening on 127.0.0.1:%d (target remote :%d)%s", port, port,
-           wait == 1 ? ", the phone waits for the debugger" :
-           wait == 2 ? ", waiting for the application" : "");
+           wait == 1 ? ", the phone waits for the debugger" : wait == 2 ? ", waiting for the application"
+                                                                        : "");
     return n;
 }
 

@@ -1,5 +1,5 @@
-#include "host.h"
 #include "gdbnet.h"
+#include "host.h"
 #include "input.h"
 #include "layout.h"
 #include "log.h"
@@ -726,7 +726,7 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         if (fullscreen != !!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)) {
             fullscreen = !fullscreen;
             if (!SDL_SetRenderLogicalPresentation(ren, FRAME_W, FRAME_H,
-                    fullscreen ? SDL_LOGICAL_PRESENTATION_DISABLED : SDL_LOGICAL_PRESENTATION_INTEGER_SCALE)) {
+                                                  fullscreen ? SDL_LOGICAL_PRESENTATION_DISABLED : SDL_LOGICAL_PRESENTATION_INTEGER_SCALE)) {
                 ng_log(NG_LOG_ERROR, "render presentation: %s", SDL_GetError());
                 render_error = 1;
                 break;

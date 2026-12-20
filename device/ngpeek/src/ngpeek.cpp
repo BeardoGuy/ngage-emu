@@ -22,8 +22,8 @@
 // spins for a time that encodes 4 of its bits (see ngpeek_k.c). A word takes
 // 8 loads, about 3 seconds.
 #include <e32base.h>
-#include <e32std.h>
 #include <e32hal.h>
+#include <e32std.h>
 #include <f32file.h>
 
 extern "C" {
@@ -134,7 +134,7 @@ static TInt ReadRanges(NgPeekBlock *aB)
                 lex.Peek() == 'r') {
                 TBuf8<16> directive;
                 while (!lex.Eos() && lex.Peek() != ' ' && lex.Peek() != '\t' &&
-                    lex.Peek() != '\r' && lex.Peek() != '\n') {
+                       lex.Peek() != '\r' && lex.Peek() != '\n') {
                     if (directive.Length() < directive.MaxLength()) {
                         directive.Append((TUint8)lex.Peek());
                     }
@@ -143,7 +143,7 @@ static TInt ReadRanges(NgPeekBlock *aB)
                 dump = directive.Compare(_L8("dump")) == 0;
                 wait = directive.Compare(_L8("wait")) == 0;
                 hold = directive.Compare(_L8("hold")) == 0 || directive.Compare(_L8("holdat")) == 0 ||
-                    directive.Compare(_L8("holdinactivity")) == 0 || directive.Compare(_L8("holdlock")) == 0;
+                       directive.Compare(_L8("holdinactivity")) == 0 || directive.Compare(_L8("holdlock")) == 0;
                 holdAt = directive.Compare(_L8("holdat")) == 0;
                 holdInactivity = directive.Compare(_L8("holdinactivity")) == 0;
                 holdLock = directive.Compare(_L8("holdlock")) == 0;
@@ -209,8 +209,7 @@ static TInt ReadRanges(NgPeekBlock *aB)
                 continue;
             }
             if (hold) {
-                TBool validValue = holdLock ? (v[0] >= 1 && v[0] <= 12) :
-                    (v[0] > 0 && v[0] <= 0x7FFFFFFFu / 1000u);
+                TBool validValue = holdLock ? (v[0] >= 1 && v[0] <= 12) : (v[0] > 0 && v[0] <= 0x7FFFFFFFu / 1000u);
                 if (k == 1 && (gDumps > 0 || gWalkMaxNodes > 0) && validValue) {
                     gTimerHoldValue = v[0];
                     gTimerHoldAt = holdAt;
@@ -645,7 +644,7 @@ static TInt ReadRomInfo()
         return r;
     }
     for (TInt i = 0; i < KMaxRomDevices; i++) {
-        const TRomInfoEntryV1& entry = info().iEntry[i];
+        const TRomInfoEntryV1 &entry = info().iEntry[i];
         Log(_L8("ROM device %d: size %d width %d iSpeed %d (0x%08x) iType %d"), i,
             entry.iSize, entry.iWidth, entry.iSpeed, (TUint32)entry.iSpeed, (TInt)entry.iType);
     }

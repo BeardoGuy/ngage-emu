@@ -692,7 +692,7 @@ ArmStop arm_run(ArmCpu *c, u64 budget)
         }
         if (f > 0 && c->dbg_app_wait && !thumb && (c->cpsr & 0x1Fu) == ARM_MODE_USR &&
             insn == 0xE1A08008u) {
-            static const u32 marker[] = {0xE1A09009u, 0xE1A0A00Au, 0xE1A0B00Bu, 0xE12FFF1Eu};
+            static const u32 marker[] = { 0xE1A09009u, 0xE1A0A00Au, 0xE1A0B00Bu, 0xE12FFF1Eu };
             u32 v, info[5], addr = c->r[0];
             int i, valid = addr <= 0xFFFFFFECu && c->pc <= 0xFFFFFFECu;
             for (i = 0; valid && i < 4; i++) {

@@ -334,7 +334,7 @@ static int installed_file_exists(const char *name)
 {
     char *dir = data_dir(), *path = NULL;
     SDL_PathInfo pi;
-    InstalledFile file = {name, 0};
+    InstalledFile file = { name, 0 };
     if (!dir) {
         return -1;
     }
@@ -707,7 +707,7 @@ static void SDLCALL firmware_folder_selected(void *userdata, const char *const *
 
 static int prompt_for_firmware(void)
 {
-    FirmwareDialog dialog = {0};
+    FirmwareDialog dialog = { 0 };
     int code;
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "cannot open firmware folder dialog: %s\n", SDL_GetError());
@@ -730,10 +730,10 @@ static int prompt_for_firmware(void)
     }
     if (has_installed_firmware() > 0) {
         static const SDL_MessageBoxButtonData buttons[] = {
-            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
-            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Replace"},
+            { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel" },
+            { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Replace" },
         };
-        SDL_MessageBoxData box = {0};
+        SDL_MessageBoxData box = { 0 };
         int button = 0;
         box.flags = SDL_MESSAGEBOX_WARNING;
         box.title = "Firmware setup";
@@ -1213,9 +1213,9 @@ static int cmd_run(int argc, char **argv)
         return 1;
     }
     if (opt.gdb_wait == 2) {
-        static const u8 marker[] = {0x08, 0x80, 0xA0, 0xE1, 0x09, 0x90, 0xA0, 0xE1,
-                                    0x0A, 0xA0, 0xA0, 0xE1, 0x0B, 0xB0, 0xA0, 0xE1,
-                                    0x1E, 0xFF, 0x2F, 0xE1};
+        static const u8 marker[] = { 0x08, 0x80, 0xA0, 0xE1, 0x09, 0x90, 0xA0, 0xE1,
+                                     0x0A, 0xA0, 0xA0, 0xE1, 0x0B, 0xB0, 0xA0, 0xE1,
+                                     0x1E, 0xFF, 0x2F, 0xE1 };
         const char *ext = app ? strrchr(app, '.') : NULL;
         size_t size = 0, pos;
         u8 *bytes = app ? (u8 *)SDL_LoadFile(app, &size) : NULL;

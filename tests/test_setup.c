@@ -25,7 +25,7 @@ static void test_quit(void) {}
 static void test_folder_dialog(SDL_DialogFileCallback callback, void *userdata, SDL_Window *window,
                                const char *location, bool many)
 {
-    const char *files[2] = {selected_folder, NULL};
+    const char *files[2] = { selected_folder, NULL };
     (void)window;
     (void)location;
     (void)many;
@@ -43,20 +43,24 @@ static bool test_message_box(SDL_MessageBoxFlags flags, const char *title, const
 }
 
 #define SDL_MAIN_HANDLED
-#define SDL_GetPrefPath test_pref_path
-#define SDL_Init test_init
-#define SDL_Quit test_quit
+#define SDL_GetPrefPath          test_pref_path
+#define SDL_Init                 test_init
+#define SDL_Quit                 test_quit
 #define SDL_ShowOpenFolderDialog test_folder_dialog
 #define SDL_ShowSimpleMessageBox test_message_box
-#define main ngage_program_main
+#define main                     ngage_program_main
 #include "main.c"
 #undef main
 
 static int failures;
 
-#define CHECK(name, condition) do { \
-    if (!(condition)) { fprintf(stderr, "FAIL: %s\n", name); failures++; } \
-} while (0)
+#define CHECK(name, condition)                   \
+    do {                                         \
+        if (!(condition)) {                      \
+            fprintf(stderr, "FAIL: %s\n", name); \
+            failures++;                          \
+        }                                        \
+    } while (0)
 
 static int exists(const char *path)
 {
@@ -74,12 +78,12 @@ int main(void)
     };
     char root[1024], pref[1100], input[1100], rom_path[1200], installed_rom[1200];
     char nested[1200], nested_path[1300], flash[1200], changes[1200], adsp[1200], imei[1200], missing[1200];
-    char *headless[] = {"--headless", "--fresh", "--cycles", "1"};
-    char *graphical[] = {missing};
-    char *writable[] = {"--headless", "--mmc-writable"};
-    char *folder[] = {input};
-    u8 rom[256] = {0};
-    Input audio = {0};
+    char *headless[] = { "--headless", "--fresh", "--cycles", "1" };
+    char *graphical[] = { missing };
+    char *writable[] = { "--headless", "--mmc-writable" };
+    char *folder[] = { input };
+    u8 rom[256] = { 0 };
+    Input audio = { 0 };
     size_t size;
     void *data;
 

@@ -425,7 +425,8 @@ void gdb_input(GdbStub *g, const u8 *data, size_t len)
             g->in_hi = hexval(b);
             g->in_state = 3;
             break;
-        case 3: {
+        case 3:
+        {
             int lo = hexval(b);
             g->in_state = 0;
             {
