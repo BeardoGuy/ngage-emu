@@ -1,0 +1,8 @@
+# ngbench: the UEM's watchdog. The phone writes 0x20 to UEM register 0x12
+# (serial bus address 0x32, 8-bit frame) every 2.9 s. This test writes 1
+# there once (iters 0: one run). If the value is the time-out in seconds,
+# the phone switches off about 1 s later, unless its own next write comes
+# first (about one time in three); time it from the PC by the ngage-link
+# connection dropping. r4 counts the done-bit polls down from 4096.
+# THIS SWITCHES THE PHONE OFF.
+uem_watchdog_1s 1 0 r0=58150420 :: ldrh r9, [r0, #0x00]; mov r10, #7; strh r10, [r0, #0x00]; mov r10, #0x32; strh r10, [r0, #0x02]; mov r10, #1; strh r10, [r0, #0x06]; mov r4, #4096; 1: ldrh r10, [r0, #0x02]; tst r10, #0x400; bne 2f; subs r4, r4, #1; bne 1b; 2: strh r9, [r0, #0x00] :: mov r0, r0
