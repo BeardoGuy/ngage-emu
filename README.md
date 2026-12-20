@@ -32,7 +32,7 @@ Download the [CI pre-release](https://github.com/ngagesdk/ngage-emu/releases/tag
 
 The Windows Visual C++ Redistributable may be required.
 
-The same pre-release has `ngage-emu-device.zip` with the N-Gage programs from `device/` (ngbench, ngfill, ngpeek and ngrescue), built for the phone.
+The same pre-release has the N-Gage programs from `device/` built for the phone, one zip each: `ngbench.zip`, `ngfill.zip`, `ngpeek.zip` and `ngrescue.zip`.
 
 ## Build
 
