@@ -2,6 +2,7 @@
 #include "flash.h"
 #include "test.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static u8 array[0x10000];
@@ -17,6 +18,46 @@ static void program(NgBus *bus, u32 addr, u16 v)
     cmd(bus, 0x2AA, 0x55);
     cmd(bus, 0x555, 0xA0);
     ng_bus_write(bus, addr, v, 2, NULL);
+}
+
+/* Erases the sector holding `addr` (AA 55 80 AA 55 30). */
+static void erase(NgBus *bus, u32 addr)
+{
+    cmd(bus, 0x555, 0xAA);
+    cmd(bus, 0x2AA, 0x55);
+    cmd(bus, 0x555, 0x80);
+    cmd(bus, 0x555, 0xAA);
+    cmd(bus, 0x2AA, 0x55);
+    ng_bus_write(bus, addr, 0x30, 2, NULL);
+}
+
+/* The top 128 KB are eight 16 KB boot sectors, the rest 64 KB sectors:
+ * ENOS's settings store moves between neighbouring 16 KB sectors. */
+static void test_flash_sectors(void)
+{
+    const u32 size = 0x00800000u;
+    u8 *big = (u8 *)malloc(size);
+    NgBus bus;
+    NgFlash f;
+    if (!big) {
+        CHECK_EQ("8 MB for the sector test", 0, 1);
+        return;
+    }
+    memset(big, 0x00, size);
+    memset(&f, 0, sizeof f);
+    ng_bus_init(&bus);
+    ng_flash_map(&f, &bus, "flash", 0, big, size, 1, 1);
+    erase(&bus, 0x7F4000);
+    CHECK_EQ("boot sector erased", ng_bus_read(&bus, 0x7F4000, 2, NULL), 0xFFFFu);
+    CHECK_EQ("boot sector end erased", ng_bus_read(&bus, 0x7F7FFE, 2, NULL), 0xFFFFu);
+    CHECK_EQ("sector below kept", ng_bus_read(&bus, 0x7F3FFE, 2, NULL), 0u);
+    CHECK_EQ("sector above kept", ng_bus_read(&bus, 0x7F8000, 2, NULL), 0u);
+    erase(&bus, 0x7D2000);
+    CHECK_EQ("64 KB sector erased", ng_bus_read(&bus, 0x7D0000, 2, NULL), 0xFFFFu);
+    CHECK_EQ("64 KB sector end erased", ng_bus_read(&bus, 0x7DFFFE, 2, NULL), 0xFFFFu);
+    CHECK_EQ("first boot sector kept", ng_bus_read(&bus, 0x7E0000, 2, NULL), 0u);
+    ng_flash_free(&f);
+    free(big);
 }
 
 void test_flash(void)
@@ -78,4 +119,5 @@ void test_flash(void)
     }
 
     ng_flash_free(&f);
+    test_flash_sectors();
 }

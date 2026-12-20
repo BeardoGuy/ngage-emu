@@ -37,11 +37,15 @@
 
 #define FLASH_PART_SIZE 0x00800000u
 
-/* [HYP] Main-array sector erased by a sector-erase (0x30) command. The real
- * Am29N643G has a mix of 4 KB-word and larger sectors; 64 KB covers what the
- * Symbian driver programs after an erase, and only ever touches the writable
- * C: partition, never the ROM image. */
-#define FLASH_SECTOR 0x00010000u
+/* [DS] The sectors a sector erase (0x30) clears: the Am29BDS643G has 126
+ * sectors of 32 Kwords (64 KB) and eight boot sectors of 8 Kwords (16 KB);
+ * [HYP] the top-boot part, its boot sectors in the top 128 KB of the chip.
+ * [ROM] ENOS keeps its settings in 16 KB sectors at 0x7F0000-0x7FFFFF and
+ * erases the next one before moving its records there (0x7F4000 after
+ * 0x7F0000); clearing 64 KB there took the settings it was moving from. */
+#define FLASH_SECTOR      0x00010000u
+#define FLASH_BOOT_SECTOR 0x00004000u
+#define FLASH_BOOT_START  (FLASH_PART_SIZE - 8u * FLASH_BOOT_SECTOR)
 
 /* [DS] Sector erase time, typical (data sheet "Erase and Programming
  * Performance": 0.4 s typical, 5 s maximum, per 32 Kword sector). */
@@ -56,6 +60,18 @@
 
 /* [ROM] Word 03: bit 0 must be clear for this part (see above). */
 #define BDS643_WORD3 0x0010u
+
+/* The size of the sector holding `off`. */
+static u32 sector_size(u32 off)
+{
+    return off >= FLASH_BOOT_START ? FLASH_BOOT_SECTOR : FLASH_SECTOR;
+}
+
+/* The first byte of the sector holding `off`. */
+static u32 sector_base(u32 off)
+{
+    return off & ~(sector_size(off) - 1u);
+}
 
 static u16 id_word(u32 w)
 {
@@ -128,7 +144,7 @@ static void erase_update(NgFlash *f)
  * read 0 [HYP]. */
 static u16 erase_status(NgFlash *f, u32 off)
 {
-    int in_sector = (off & ~(FLASH_SECTOR - 1u)) == f->erase_sector;
+    int in_sector = sector_base(off) == f->erase_sector;
     u16 s;
     if (f->suspended) {
         if (in_sector) {
@@ -152,7 +168,7 @@ static int reads_status(NgFlash *f, u32 off)
         return 0;
     }
     if (f->suspended) {
-        return (off & ~(FLASH_SECTOR - 1u)) == f->erase_sector;
+        return sector_base(off) == f->erase_sector;
     }
     return (off & ~(FLASH_BANK - 1u)) == (f->erase_sector & ~(FLASH_BANK - 1u));
 }
@@ -201,7 +217,7 @@ static u32 flash_read(void *ctx, u32 off, int size)
 
 /* Reads that return the array unchanged can bypass flash_read (bus.h).
  * While an erase runs, only sectors outside the bank (or, suspended, the
- * sector) that reads status qualify; 64 KB spans keep that simple. */
+ * sector) that reads status qualify, one sector at a time. */
 static const u8 *flash_direct(void *ctx, u32 off, u32 *avail)
 {
     NgFlash *f = (NgFlash *)ctx;
@@ -214,7 +230,7 @@ static const u8 *flash_direct(void *ctx, u32 off, u32 *avail)
         if (reads_status(f, off)) {
             return NULL;
         }
-        end = (off & ~(FLASH_SECTOR - 1u)) + FLASH_SECTOR;
+        end = sector_base(off) + sector_size(off);
         if (end > f->size) {
             end = f->size;
         }
@@ -362,10 +378,10 @@ static void flash_write(void *ctx, u32 off, u32 v, int size)
         if (v == 0x10) { /* chip erase */
             memset(f->ram, 0xFF, f->size);
         } else if (v == 0x30) { /* sector erase */
-            u32 s = off & ~(FLASH_SECTOR - 1u);
+            u32 s = sector_base(off), n = sector_size(off);
             if (s < f->size) {
                 memset(f->ram + s, 0xFF,
-                       f->size - s < FLASH_SECTOR ? f->size - s : FLASH_SECTOR);
+                       f->size - s < n ? f->size - s : n);
             }
             /* The data is erased at once; the part reads status until the
              * erase time has passed. */
