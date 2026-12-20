@@ -814,6 +814,33 @@ static void sbus_command(NgAsic *a, u16 cmd)
 
 static void sim_uem(NgAsic *a, u32 v);
 static void adsp_power(NgAsic *a);
+
+/* The UEM's watchdog. [ROM] From 2.9 s after power-on the phone writes 0x20
+ * to UEM register 0x12 every 2.9 s (through cbus.dll's write at 0x503822BC),
+ * in a normal boot and with a full C: alike, and writes nothing else there.
+ * [HYP] The value is the time-out in seconds (6 bits, 0x20 = 32 s, also the
+ * time-out from power-on), each write starts it again, and when it runs out
+ * the UEM switches the phone's supplies off: a phone that hangs then goes
+ * dark, its display fading as the supply falls. A write of 0 switches the
+ * phone off at once. */
+#define UEM_WATCHDOG         0x12u
+#define UEM_WATCHDOG_RESET_S 32u
+#define UEM_WATCHDOG_MASK    0x3Fu
+#define UEM_WATCHDOG_HZ      32768u /* the sleep clock, clock32k */
+
+static void uem_watchdog(NgAsic *a, u32 v)
+{
+    a->uem_wd_end = a->clock32k + (u64)(v & UEM_WATCHDOG_MASK) * UEM_WATCHDOG_HZ;
+}
+
+static void uem_watchdog_check(NgAsic *a)
+{
+    if (!a->power_off && a->clock32k >= a->uem_wd_end) {
+        ng_log(NG_LOG_INFO, "UEM watchdog ran out at %.1f s: the phone switches off [HYP]",
+               (double)a->clock32k / UEM_WATCHDOG_HZ);
+        a->power_off = 1;
+    }
+}
 #define UEM_ADSP_RUN 0x0020u
 
 static void sbus_write_data(NgAsic *a, u16 lo)
@@ -832,6 +859,9 @@ static void sbus_write_data(NgAsic *a, u16 lo)
     }
     if (sbus_index(a->sbus_cmd) == UEM_REG(UEM_ADSP)) {
         adsp_power(a);
+    }
+    if (sbus_index(a->sbus_cmd) == UEM_REG(UEM_WATCHDOG)) {
+        uem_watchdog(a, lo);
     }
     if ((sbus_index(a->sbus_cmd) & 0x1E0u) == LPRF_BASE) {
         lprf_write(a, sbus_index(a->sbus_cmd) & 0x1Fu, lo);
@@ -2296,6 +2326,7 @@ void ng_asic_advance(NgAsic *a, u64 now)
         ticks = a->frame_frac / a->cpu_hz;
         a->frame_frac %= a->cpu_hz;
         a->clock32k += ticks;
+        uem_watchdog_check(a);
         while (ticks) {
             if (ticks <= a->frame_count) {
                 a->frame_count -= (u16)ticks;
@@ -3582,6 +3613,7 @@ void ng_asic_reset(NgAsic *a)
     memcpy(battery, &a->sbus_regs[UEM_REG(2)], sizeof battery);
     memset(a, 0, sizeof *a);
     a->rtc_start = rtc;
+    a->uem_wd_end = (u64)UEM_WATCHDOG_RESET_S * UEM_WATCHDOG_HZ;
     a->keys = keys;
     memcpy(&a->sbus_regs[UEM_REG(2)], battery, sizeof battery);
     a->bus = bus;

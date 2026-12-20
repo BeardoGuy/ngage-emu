@@ -156,10 +156,47 @@ static void test_uem_imei(void)
     a_asic.imei = NULL;
 }
 
+/* The UEM's watchdog: 32 s from reset, then the seconds last written to
+ * UEM register 0x12 (ENOS writes 0x20 every 2.9 s); when it runs out the
+ * UEM switches the phone off, and a write of 0 does so at once. */
+static void uem_write8(u32 reg, u32 v)
+{
+    ng_bus_write(&a_bus, SBUS + 0x00, 7, 2, NULL); /* 8 bits */
+    ng_bus_write(&a_bus, SBUS + 0x02, reg, 2, NULL);
+    ng_bus_write(&a_bus, SBUS + 0x06, v, 2, NULL);
+}
+
+static void advance_s(u32 s)
+{
+    a_cpu.cycles += (u64)a_asic.cpu_hz * s;
+    ng_asic_advance(&a_asic, a_cpu.cycles);
+}
+
+static void test_uem_watchdog(void)
+{
+    ng_bus_init(&a_bus);
+    ng_asic_init(&a_asic, &a_bus, &a_cpu);
+    ng_asic_reset(&a_asic);
+    advance_s(31);
+    CHECK_EQ("watchdog: on at 31 s", a_asic.power_off, 0);
+    uem_write8(0x32u, 0x20u);
+    advance_s(31);
+    CHECK_EQ("watchdog: a write starts it again", a_asic.power_off, 0);
+    advance_s(2);
+    CHECK_EQ("watchdog: off 32 s after the last write", a_asic.power_off, 1);
+
+    ng_asic_reset(&a_asic);
+    CHECK_EQ("watchdog: on again after reset", a_asic.power_off, 0);
+    uem_write8(0x32u, 0);
+    advance_s(1);
+    CHECK_EQ("watchdog: 0 switches off at once", a_asic.power_off, 1);
+}
+
 void test_asic(void)
 {
     test_dpll_clock_transition();
     test_timer_modes();
     test_usb_pin();
     test_uem_imei();
+    test_uem_watchdog();
 }

@@ -420,6 +420,8 @@ static const char *stop_name(ArmStop s)
         return "guest used a feature that is not modelled yet";
     case ARM_STOP_BREAK:
         return "breakpoint";
+    case ARM_STOP_POWER_OFF:
+        return "the phone switched off";
     default:
         return "stopped";
     }
@@ -427,6 +429,12 @@ static const char *stop_name(ArmStop s)
 
 static int report_stop(NgMachine *m, ArmStop s)
 {
+    if (s == ARM_STOP_POWER_OFF) {
+        /* The UEM cut the supplies: the display goes dark. Not a fault. */
+        SDL_memset(m->framebuffer, 0, sizeof m->framebuffer);
+        ng_log(NG_LOG_INFO, "the phone switched off at cycle %llu", (unsigned long long)m->cpu.cycles);
+        return 0;
+    }
     ng_log(NG_LOG_ERROR, "emulation stopped: %s", stop_name(s));
     arm_dump(&m->cpu);
     return 2;

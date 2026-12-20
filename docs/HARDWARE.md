@@ -618,6 +618,14 @@ by kind. Which bits of 0x04, 0x06 and 0x16 are the UEM's own state is not
 known; finding out would take writing to a power-management chip, which
 these tests avoid.
 
+The UEM's watchdog [HYP: register 0x12]: from 2.9 s after power-on the
+phone writes 0x20 there every 2.9 s (a trace of every serial bus write in
+a 20 G cycle boot; the only register written on such a steady beat), from
+the kernel side through cbus.dll's write at 0x503822BC, and never writes
+anything else to it. The emulator takes 0x20 as a 32 s time-out that each
+write starts again and, when it runs out, switches the phone off (see
+ACCURACY.md). A phone with a full C: keeps writing it in the emulator.
+
 ### More instruction forms (round 9)
 
 `device/ngbench/tests/cpu9.txt` timed the forms the first rounds left out

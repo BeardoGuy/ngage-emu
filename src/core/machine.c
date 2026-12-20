@@ -339,6 +339,10 @@ ArmStop ng_machine_run(NgMachine *m, u64 cycles)
                 break;
             }
         }
+        if (m->asic.power_off) {
+            stop = ARM_STOP_POWER_OFF;
+            break;
+        }
         if (stop == ARM_STOP_RESET) {
             /* [HYP] The phone starts again as from power-on: the reset
              * register reads 0 again, so the bootstrap takes it for one.

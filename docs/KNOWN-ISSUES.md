@@ -18,10 +18,18 @@ filled to 0 bytes free by `device/ngfill`, the phone mounts C: normally
 shows "App. closed MsvServer" and "Telephone: Not enough memory to perform
 operation", and once both are dismissed the idle screen stays white under
 the status bar. The phone was still in that state after 90 G cycles,
-about 15 minutes. Why a real phone switches off is not known: [HYP] its C:
-holds the phone's own growing files (messages, logs) as well, and a
-server that cannot write at start-up ends in a restart or a switch-off
-that the emulator does not reach.
+about 15 minutes.
+
+On a real phone the display fades out slowly before it switches off, as
+when the supply is cut rather than in an ordinary switch-off. [HYP] That
+is the UEM's watchdog running out: the phone must write its time-out
+again every few seconds (it does, every 2.9 s, see HARDWARE.md), and a
+phone that hangs stops doing so and loses its supplies. The emulator now
+models the watchdog, but with a full C: the phone goes on writing it
+there, so whatever hangs a real phone is not reproduced: [HYP] C: then
+holds the phone's own growing files (messages, logs) as well as large
+ones, or the flash driver's clean-up of a nearly full LFFS takes much
+longer on worn flash than the emulator's data sheet erase time.
 
 `device/ngrescue` is a memory card that fixes it without other hardware:
 a recognizer on the card, which apparc loads at every boot before the

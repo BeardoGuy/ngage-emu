@@ -133,9 +133,11 @@ typedef struct NgAsic
     u16 clkmode;                                        /* 0x150002, see asic.c */
     u16 fbus[NG_FBUS_REGS];                             /* FBUS serial port, see asic.c */
     u64 frame_frac;
-    u64 clock32k;  /* 32768 Hz ticks since reset */
-    u64 rtc_start; /* UEM real-time clock at reset, in seconds; see asic.c */
-    u16 adc_sel;   /* UEM ADC control (channel), see asic.c */
+    u64 clock32k;   /* 32768 Hz ticks since reset */
+    u64 uem_wd_end; /* clock32k tick the UEM's watchdog runs out at, see asic.c */
+    int power_off;  /* the watchdog ran out: the UEM switched the phone off */
+    u64 rtc_start;  /* UEM real-time clock at reset, in seconds; see asic.c */
+    u16 adc_sel;    /* UEM ADC control (channel), see asic.c */
     /* Keypad and the pin ports D and E it is wired to, see asic.c. */
     u32 keys;           /* NG_KEY_BIT mask of the keys held */
     u16 port_data[2];   /* 0x150400, 0x15040C: output data */
