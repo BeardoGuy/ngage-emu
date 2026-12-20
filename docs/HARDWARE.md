@@ -674,6 +674,36 @@ when misses run back to back. The emulator keeps round robin in each set,
 which reproduces 9 of the 13 patterns; the I-cache's 24 KB loop sits between
 the two policies in the same way (above).
 
+A later search tried more models. The emulator ran the 14 patterns
+(`device/ngbench/tests/cpu10.txt`, with A B, X Y Z added) with the victim
+taken from one counter for the whole cache advanced on each miss, and
+from bits 0-3 of the cycle counter at the miss; a simulation tried about
+a thousand counter rules besides (steps for hits and misses, in the same
+set or another, either counter bit, every starting phase) [run]:
+
+| Pattern | Phone | Round robin per set | One counter | Cycle bit 0 | Cycle bit 1 |
+| --- | --- | --- | --- | --- | --- |
+| A A B C | 88.3 | 87.9 | 4.0 | 59.9 | 60.0 |
+| A B A C | 88.3 | 88.0 | 87.9 | 59.9 | 59.7 |
+| A B C | 87.3 | 87.0 | 45.0 | 87.0 | 45.0 |
+| A B C X | 61.9 | 88.0 | 46.0 | 60.0 | 60.0 |
+| A B X C X | 61.1 | 89.0 | 47.0 | 61.0 | 75.0 |
+| A X B X C X | 48.0 | 90.0 | 132.0 | 62.0 | 90.0 |
+| A X B Y A Z | 62.1 | 90.0 | 132.0 | 62.0 | 90.0 |
+| A X Y Z | 60.2 | 88.0 | 46.0 | 60.0 | 60.0 |
+| A X B Y C Z | 151.0 | 150.0 | 110.0 | 102.0 | 150.0 |
+
+(cycles a pass). None fits all of them. Round robin per set fits every
+pattern that stays in one set; the cycle counter's bit 0 fits the patterns
+with hits to another set between the misses, but not the ones in one set.
+The closest simulated rule (a two-bit counter, bit 1 the victim, stepping
+by 2 on a miss after an access to the same set and by 1 after an access to
+another set, hits not counting) misses A B A X C (2.5 misses, not 3) and
+A X B X C X (2, not 1.5), and has nothing in the hardware behind it. The
+phone's own results for the patterns that cross sets vary from run to run
+(20-86 ticks, against 2-7 within one set), as a choice that depends on
+timing would. The emulator keeps round robin per set.
+
 ### Timers (ngbench)
 
 The kernel's busy-wait timer (timer 2) and timer 3, programmed with
