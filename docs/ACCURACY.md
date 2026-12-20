@@ -144,8 +144,9 @@ the bootstrap region table at `0x50000830` contains the memory-controller row
 `0x33400023, 0, 0x08000000, 0x1000` and SDRAM row
 `0x30000023, 0, 0x0A000000, 0x01000000`; the leading fields are not decoded and
 do not establish aliases by themselves. The latest CP15 timing read returned
-TTB `0x0A074000`, with a maximum timing error of 29% of a step [DEV, tentative].
-A 4 KiB read at virtual `0x80074000` was mostly `0x55555555` (997 of 1024
+TTB `0x0A074000`, with a maximum timing error of 29% of a step [DEV, tentative];
+the page directory there is mapped at virtual `0x41000000`, found later
+(below). A 4 KiB read at virtual `0x80074000` was mostly `0x55555555` (997 of 1024
 words), not a useful table view. If that address were the TTB alias, samples at
 `0x80075600` and `0x80076000` would cover entries for virtual `0x58000000` and
 `0x80000000`; instead, all four words at those addresses were respectively
@@ -186,32 +187,36 @@ No registers were written; reading `+50` does not establish that it is normally
 readable. The temporary `ranges.txt` was removed and the original `ngpeek.txt`
 restored with a matching SHA-256. Existing dumps and kernel driver files were
 untouched; the phone-side executable was restored from a build of committed
-HEAD and its deployed hash verified. The TTB/RAM page-table aliases remain
-unresolved; do not retry `0x30074000` or `0x0A074000` without first establishing
-their mappings.
+HEAD and its deployed hash verified. The TTB/RAM page-table alias was
+found since: the kernel maps the page directory uncached at virtual
+`0x41000000` (emulator page walks, confirmed by an exact 16 KB dump on the
+phone; HARDWARE.md, "CPU and memory timing"). `0x30074000` and `0x0A074000`
+are unmapped and must not be read.
 
 ## CPU (ARM920T)
 
 | Item | Current behaviour | Source / plan |
 | --- | --- | --- |
-| Instruction timing | ARM9TDMI TRM issue cycles, load-use interlocks per register | values tagged [CAL] in `timing.h` need measuring |
-| Multiply timing | base + Booth steps of Rs | [CAL] |
-| LDM/STM timing | max(n, 2) cycles, +4 when PC is loaded | [CAL] |
-| STR/STM of PC | stores PC + 12 | believed correct for ARM9TDMI, to verify |
-| STM with the base in the list (writeback) | stores the base as it was, wherever it is in the list (ARM9TDMI: written back after the transfer; an ARM7TDMI stores the new base unless it is first); LDM: a loaded base overrides the writeback | [GAME] Glimmerati's span renderer saves and restores sp with STMDB/LDMIA sp!, {r4-r12, sp, lr} and works on the phone only so |
-| MULS / MULLS C flag | left unchanged (ARMv4: UNPREDICTABLE) | verify on hardware |
-| MSR writing T | ignored and logged (UNPREDICTABLE) | verify |
-| Unaligned LDRH | aligned read, logged | verify |
+| Instruction timing | [DEV] every value in `timing.h` measured with `device/ngbench` (cache hits, the table in HARDWARE.md, "CPU and memory timing"): data processing, branches, loads and their result latencies, LDM/STM, SWP, MRS/MSR, MRC/MCR, ARM and Thumb | back-to-back MRCs take 2 cycles each (modelled as 1); MCR costs other than DACR and drain write buffer (clean D entry 8, invalidate I-cache 24.5, invalidate TLBs 49) are modelled as 5 |
+| Multiply timing | [DEV] MUL/MLA 2 + steps, long multiplies 3 + steps (signed steps for MUL, SMULL, SMLAL; unsigned for UMULL, UMLAL; Thumb MUL by Rd's value); the accumulate is free, no result latency | none |
+| LDM/STM timing | [DEV] max(n, 2) cycles; with PC n + 4 (PC counted); only the last loaded register has a result latency, and not when it is the only one | none |
+| STR/STM of PC | [DEV] stores PC + 12 | none |
+| STM with the base in the list (writeback) | [DEV] stores the base as it was, wherever it is in the list (also Thumb STMIA). ARM LDM: the base holds the written-back address unless it is the last of two or more registers, when the loaded word wins; Thumb LDMIA: the loaded word always wins [DEV]. [GAME] Glimmerati's span renderer saves and restores sp with STMDB/LDMIA sp!, {r4-r12, sp, lr} (both rules give the same sp) | none |
+| MULS / MULLS C flag | [DEV] C and V keep their values | none |
+| MSR writing T | ignored and logged (UNPREDICTABLE) | not measured: a T change under MSR could leave the phone in a state the test cannot recover from |
+| Unaligned accesses | [DEV] CP15 control A is set in the running system (control `0x127F`, read exactly by ngbench), so an unaligned LDR, LDRH, STRH or LDM takes a data abort; the emulator checks A on every access. With A clear an LDRH is read aligned and logged | the behaviour with A clear (bootstrap before the MMU is on) |
+| Interworking on loads into PC | [DEV] LDR PC, LDM {pc} and MOV PC with bit 0 set stay in ARM state, as the emulator does | none |
+| Self-modifying code | no instruction cache: a store to code takes effect at once | [DEV] the phone runs the stale instruction when it is 8 bytes ahead of the store (already fetched), the new one 1 KB ahead: model the I-cache and prefetch |
 | Registers at reset | zero (UNPREDICTABLE on hardware) | deterministic by choice |
 | CP14 debug channel | reads 0 (no debugger) | correct without JTAG |
-| CPU ID | 0x54029152 (TI ARM915T r2), cache type 0x05109149 [DEV] | live `ngpeek` confirms both values; the ARM915T matches TI's ARM925T (ARM9TDMI core, 16 KB I / 8 KB D caches, 2-way) [EXT]: cache maintenance operations are still to model from the ARM925T reference |
+| CPU ID | 0x54029152 (TI ARM915T r2), cache type 0x05109149 [DEV] | live `ngpeek` confirms both values; the ARM915T matches TI's ARM925T (ARM9TDMI core, 16 KB I / 8 KB D caches, 2-way, 16-byte lines) [EXT][DEV]: cache maintenance operations are still to model from the ARM925T reference |
 
 ## Memory system
 
 | Item | Current behaviour | Plan |
 | --- | --- | --- |
-| I-cache / D-cache | cacheable accesses cost no memory cycles ("always hit"); maintenance ops are no-ops | full 64-way model with round-robin/random replacement, lockdown and cache-visible effects (stale data, self-modifying code) |
-| Write buffer | bufferable writes cost nothing at issue | 16-entry buffer draining at bus speed |
+| I-cache / D-cache | cacheable accesses cost no memory cycles ("always hit"); maintenance ops are no-ops | [DEV] the TI ARM915T's caches are not the ARM920T's: 16 KB I and 8 KB D, 2-way, 16-byte lines, random replacement; the D-cache is write-back and allocates on reads only. Line fills: SDRAM 21.2 cycles, flash 47 (HARDWARE.md). Model them, then lockdown and stale data |
+| Write buffer | bufferable writes cost nothing at issue | [DEV] stores that miss the D-cache drain at 6.09 cycles a word (5.08 a byte or halfword) to SDRAM; an uncached read waits for the buffer to drain. Depth not measured yet |
 | FCSE | applied whether or not the MMU is on | verify |
 | Page table walk cost | two bus reads, uncached | correct in principle; costs depend on SDRAM timing |
 | TLB replacement | round-robin from the lockdown base | ARM920T TRM |
@@ -224,7 +229,7 @@ their mappings.
 | Flash | all three chips filled from the Nokia firmware files, AMD command interface (reset, autoselect, word program, chip and sector erase: 64 KB sectors, the top 128 KB in eight 16 KB boot sectors [DS], ENOS moving its settings between the 16 KB sectors at 0x7F0000-0x7FFFFF [ROM]) and the Intel lock/status commands the Symbian driver uses. A sector erase takes the data sheet's typical 0.4 s [DS]; while it runs, its bank (2 MB [DS]) reads the status bits medint.pdd polls (DQ7 0, DQ6 and DQ2 toggling, DQ3 1), and erase suspend (0xB0) and resume (0x30) work. The phone's writes are kept between runs: blocks that differ from the installed firmware go to FLASH-CHANGES.BIN (`--fresh` ignores and keeps nothing; installing firmware deletes it). Burst mode not yet Erase Suspend (B0) and Erase Resume (30) are ignored when no erase is running or suspended [DS]; the Symbian driver suspends an erase that has just finished (0x50384D58) [ROM]. | measure erase and program times; [HYP] the boot sectors at the top of each chip (a top-boot part; the C: driver uses 16 KB blocks in the top 64 KB of chip 1); [HYP] the 50 us erase-start window (DQ3 0) |
 | Flash chip identification | [ROM] the bootstrap accepts 257E/2502/2500 or 267E/2602/2600 with word 03 bit 0 clear for the NEM-4 layout; the emulator answers 257E/2502/2500, 0010 [HYP] | read the chip IDs on a real NEM-4 |
 | On-chip RAM | [DEV] one 2 KB block at 0x0C004000 repeats through 0x0C007FFF and again at 0x0C00C000-0x0C00FFFF; bootstrap code runs at 0x0C004748 [ROM] | characterize retuning code; a 2 KiB read at 0x58004700 yielded no local dump after a temporary link loss [DEV] |
-| Flash / SDRAM / on-chip RAM wait states | 4/2, 4/1, 1/1 cycles, placeholders | decode the controller fields and verify bus timing on hardware; `UserHal::RomInfo` returned negative `iSpeed` values, not usable wait-state counts [DEV] |
+| Flash / SDRAM / on-chip RAM wait states | 4/2, 4/1, 1/1 cycles, placeholders | [DEV] measured from the core: flash line fill 47 cycles, SDRAM line fill 21.2, SDRAM word write 6.09, on-chip RAM read 36 (9 ticks of 26 MHz), memory controller read 5; peripheral reads 8-13 ticks by block (HARDWARE.md). Still to model; instruction fetch misses and peripheral writes not measured |
 | Memory controller | [ROM] PA 0x08000000, kernel VA 0x59E00000; initial bootstrap values and later flash-ID profiles are in HARDWARE.md. ROM maps +10/+14/+18 to the three fitted flash selects and +1C to the unpopulated 0x06000000 slot; field effects remain undecoded. The kernel reads +40 and masks reset-cause bits 1 and 7-9, reads +44 and clears it with 0, and writes four 6-bit fields minus one to +50. [DEV] read-only live values: +00=0x70371040, +04=0xBAAA0589, +08=0x00000037, +10=0x10222132, +14=0x00022132, +18=0x00222132, +1C=0x00202112, +40=0, +44=0, +50=0; the +50 read does not establish that it is normally readable | decode +00..+1C fields and wait-state effects; establish +44 clear/read semantics and +50 read behavior |
 | Interrupt controller | [ROM] 3 banks of 32 sources at 0x0C120100 (IRQ) and 0x0C1201C0 (FIQ): +08 enable (write 1s), +0C disable, +10 pending, +14 lowest pending + 1; drives the CPU's IRQ/FIQ lines. Reading +14 acknowledges a timer source; a source held by an interrupt group stays until the group's handler clears it [HYP], because ENOS's idle loop polls +14 with interrupts masked [ROM] | source numbering, acknowledge, priorities |
 | Interrupt groups | [ROM] 7 groups of 16 lines (pending, disable, enable registers at 0x0C1500xx/0x0C1501xx). Groups 0 and 1 hold FIQ source 26, groups 2 to 6 hold source 25 [HYP: from the kernel bindings ENOS makes]. Live ngpeek pending snapshot for groups 0-6: 1002, 0800, 0220, 0001, 0002, 2011, 0400 [DEV]. Group 2 bits 12, 13 and 14 (ids 0x403, 0x402, 0x401) are ENOS's software interrupts for deferred calls [ROM: ENOS enables the bit to request one, its handler disables it again] and read as always pending [HYP]. Bit 12 carries the Symbian helper driver's requests to ENOS (EStart's start-up query) | correlate pending-bit changes with individual sources and confirm group-to-INTC wiring and acknowledgement |

@@ -285,6 +285,81 @@ static void stm_saves_base(void)
     CHECK_EQ("ldm sp in list: r4 back", c->r[4], 0x104);
 }
 
+static void bare_rig(void)
+{
+    memset(&rig, 0, sizeof rig);
+    ng_bus_init(&rig.bus);
+    ng_bus_map(&rig.bus, "ram", 0, TEST_RAM_SIZE, rig.ram, 1, 0, 0); /* as cache hits */
+    arm_init(&rig.cpu, &rig.bus);
+}
+
+/* LDM with the base in the list and writeback, as ngbench measured on a
+ * real N-Gage: the base gets the written-back address unless it is the
+ * last of two or more registers; a Thumb LDMIA leaves the loaded word. */
+static u32 ldm_base(u32 insn, int base, int thumb)
+{
+    ArmCpu *c = &rig.cpu;
+    int k;
+    bare_rig();
+    for (k = 0; k < 4; k++) {
+        rig.ram[0x40 + 4 * k] = (u8)(0x11 * (k + 1));
+        rig.ram[0x41 + 4 * k] = 0;
+        rig.ram[0x42 + 4 * k] = 0;
+        rig.ram[0x43 + 4 * k] = 0;
+    }
+    c->r[base] = 0x40;
+    if (thumb) {
+        c->cpsr |= PSR_T;
+        arm_exec_thumb(c, insn);
+    } else {
+        arm_exec_arm(c, insn);
+    }
+    return c->r[base];
+}
+
+static void ldm_writeback(void)
+{
+    CHECK_EQ("ldmia r1!, {r1}: written back", ldm_base(0xE8B10002u, 1, 0), 0x44);
+    CHECK_EQ("ldmia r1!, {r1-r3}: written back", ldm_base(0xE8B1000Eu, 1, 0), 0x4C);
+    CHECK_EQ("ldmia r2!, {r1-r3}: written back", ldm_base(0xE8B2000Eu, 2, 0), 0x4C);
+    CHECK_EQ("ldmia r3!, {r1-r3}: loaded", ldm_base(0xE8B3000Eu, 3, 0), 0x33);
+    CHECK_EQ("ldmia r2!, {r1, r2}: loaded", ldm_base(0xE8B20006u, 2, 0), 0x22);
+    CHECK_EQ("ldmdb r2!, {r1, r2}: loaded", ldm_base(0xE9320006u, 2, 0), 0);
+    CHECK_EQ("thumb ldmia r1!, {r1}: loaded", ldm_base(0xC902u, 1, 1), 0x11);
+    CHECK_EQ("thumb ldmia r1!, {r1, r2}: loaded", ldm_base(0xC906u, 1, 1), 0x11);
+}
+
+static int cycles_of(u32 insn, u32 r1, u32 r2)
+{
+    ArmCpu *c = &rig.cpu;
+    bare_rig();
+    c->r[1] = r1;
+    c->r[2] = r2;
+    c->insn_cycles = 0;
+    arm_exec_arm(c, insn);
+    return c->insn_cycles;
+}
+
+/* Cycle counts ngbench measured on a real N-Gage (cache hits). */
+static void timing(void)
+{
+    CHECK_EQ("mul, Rs 1", cycles_of(0xE0030291u, 7, 1), 3);
+    CHECK_EQ("mul, Rs 0xFFFF", cycles_of(0xE0030291u, 7, 0xFFFF), 4);
+    CHECK_EQ("mul, Rs 0x10000", cycles_of(0xE0030291u, 7, 0x10000), 5);
+    CHECK_EQ("mul, Rs -1", cycles_of(0xE0030291u, 7, 0xFFFFFFFFu), 3);
+    CHECK_EQ("mul, Rs 0x80000000", cycles_of(0xE0030291u, 7, 0x80000000u), 6);
+    CHECK_EQ("mla, Rs 1", cycles_of(0xE0234291u, 7, 1), 3);
+    CHECK_EQ("umull, Rs 1", cycles_of(0xE0843291u, 7, 1), 4);
+    CHECK_EQ("umull, Rs -1", cycles_of(0xE0843291u, 7, 0xFFFFFFFFu), 7);
+    CHECK_EQ("smull, Rs -1", cycles_of(0xE0C43291u, 7, 0xFFFFFFFFu), 4);
+    CHECK_EQ("smull, Rs 0x10000", cycles_of(0xE0C43291u, 7, 0x10000), 6);
+    CHECK_EQ("umlal, Rs 1", cycles_of(0xE0A43291u, 7, 1), 4);
+    CHECK_EQ("mrs", cycles_of(0xE10F1000u, 0, 0), 1);
+    CHECK_EQ("msr cpsr_f", cycles_of(0xE128F001u, 0, 0), 1);
+    CHECK_EQ("ldmia r1, {r2}", cycles_of(0xE8910004u, 0x40, 0), 2);
+    CHECK_EQ("ldmia r1, {r2-r5}", cycles_of(0xE891003Cu, 0x40, 0), 4);
+}
+
 void test_cpu(void)
 {
     alu();
@@ -296,4 +371,6 @@ void test_cpu(void)
     idle_skip();
     decode_table();
     stm_saves_base();
+    ldm_writeback();
+    timing();
 }

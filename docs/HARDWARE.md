@@ -144,7 +144,7 @@ which supports the timing-channel readings.
 | TTB (second and latest runs) | 0x0A074000 | matches the emulator's bootstrap page-table base; the latest timing-channel read had 29% maximum error, so treat it as tentative |
 | CP15 ID | 0x54029152 | TI ARM915T, revision 2: the CPU is not an ARM920T |
 | CP15 cache type | 0x05109149 | 16 KB instruction cache, 8 KB data cache, both 2-way, 16-byte lines, write-back |
-| CP15 control | 0x0000127F | MMU, alignment checks, both caches, write buffer and R (ROM protection) on; V off, so the vectors are at virtual 0 |
+| CP15 control | 0x0000127F | MMU, alignment checks, both caches, write buffer and R (ROM protection) on; V off, so the vectors are at virtual 0; RR off (random replacement). Exact: ngbench reads it as `0x127F` [DEV] |
 | CP15 TTB | 0x09064000 | first run; two nibbles read one level low: a second run reads 0x0A074000 |
 | CP15 DACR | 0x45555517 | in the file server's context |
 | CP15 PID | 0 | no fast context switching |
@@ -238,8 +238,9 @@ is normally readable. The temporary `ranges.txt` was removed and the original
 `ngpeek.txt` restored with a matching SHA-256. Existing dumps and kernel driver
 files were untouched; the phone-side executable was restored from a build of
 committed HEAD and its deployed hash verified. The controller alias is
-established, but the TTB/RAM page-table alias is still unknown; do not retry
-`0x30074000` or `0x0A074000` without establishing their mappings.
+established. The page-table alias was found later: virtual `0x41000000` (see
+CPU and memory timing below); `0x30074000` and `0x0A074000` are not mapped
+and must not be read.
 
 Later dumps with `dump` lines (memory copied with interrupts off, so the
 values are exact):
@@ -307,6 +308,92 @@ A pending 86,400-second `RTimer::Inactivity` request added node `0x80456274`
 with delta `0x00546000` (86,400 x 64) to queue head `0x80006C1C` (object
 `0x80404824`). Timer 1 remained mode 0 and callback head `0x80006628` remained
 zero [DEV].
+
+## CPU and memory timing (ngbench)
+
+Measured with `device/ngbench` on Michael's NEM-4 (December 2026): test code
+runs in supervisor mode with interrupts off, timed by timer 0 (26 MHz). The
+MCU DPLL read `0x2213` (104 MHz) in every run, and a loop of 32 NOPs took
+36.00 cycles per iteration (32 + SUBS + a taken BNE), which confirms the
+1:4 ratio of timer 0 to the core clock. Each figure is the difference of two
+loop lengths, so call and set-up costs cancel; most are exact to a hundredth
+of a cycle. The test lists are `device/ngbench/tests/cpu*.txt` [DEV].
+
+Instruction timings with every access hitting the caches (cycles):
+
+| Instruction | Cycles | Notes |
+| --- | --- | --- |
+| Data processing | 1 | +1 for a register-specified shift (ARM and Thumb); a failed condition 1 |
+| ALU op writing PC, MOV PC | 3 | |
+| B, BL, BX (ARM and Thumb) | 3 | untaken B 1; Thumb BL pair 4 (1 + 3) |
+| LDR, LDRB, LDRH, STR (hit) | 1 | result latency: word 1 cycle, byte and halfword 2 (an immediately dependent instruction stalls 1 or 2) |
+| LDR PC | 5 | |
+| LDM / STM, n registers | max(n, 2) | only the last register loaded has a result latency (1), and not when n = 1 |
+| LDM with PC | n + 4 | n counts PC: {pc} 5, {r1, pc} 6, {r1, r2, pc} 7 |
+| SWP, SWPB | 2 | result latency 1 |
+| MUL, MLA, MULS | 2 + steps | steps 1-4 from Rs, signed: 1 if bits 31-8 are all 0 or all 1, 2 for bits 31-16, 3 for bits 31-24, else 4. The accumulate is free; the result has no extra latency |
+| UMULL, UMLAL | 3 + steps | steps from Rs, unsigned (top bits all 0 only) |
+| SMULL, SMLAL | 3 + steps | steps from Rs, signed |
+| Thumb MUL Rd, Rm | 2 + steps | Rd's value sets the steps |
+| MRS (CPSR or SPSR) | 1 | no result latency |
+| MSR CPSR flags | 1 | |
+| MSR CPSR control | 3 | |
+| MSR SPSR (flags or control) | 3 | |
+| MRC p15 | 1 | result latency 1; back-to-back MRCs take 2 each |
+| MCR p15: DACR, drain write buffer | 5 | |
+| MCR p15: clean D-cache entry | 8 | |
+| MCR p15: invalidate I-cache | 24.5 | |
+| MCR p15: invalidate TLBs | 49 | |
+
+Instruction results:
+
+| Case | Result |
+| --- | --- |
+| MULS, MLAS, UMULLS, SMLALS | C (and V for the long forms) keep their old values, set or clear |
+| STR PC, STM with PC | store the instruction's address + 12 |
+| STM with the base in the list and writeback | always stores the base as it was, first or not (STMIA, STMDB, Thumb STMIA) |
+| ARM LDM with the base in the list and writeback | the base holds the written-back address, unless it is the last of two or more registers (PC counting), when it holds the loaded word; checked for IA, IB and DB, with 1 to 4 registers and with PC after the base |
+| Thumb LDMIA with the base in the list | the base always holds the loaded word |
+| LDR PC, LDM {pc}, MOV PC with bit 0 set | stay in ARM state (ARMv4T: no interworking but BX) |
+| MUL with Rd = Rm, UMULL with RdLo = RdHi | Rd = Rm x Rs; RdLo = RdHi gets the high word |
+| Unaligned LDR, LDRH, STRH, LDM | data abort: CP15 control A (bit 1) is set in the running system, so alignment faults are on |
+| Storing over an instruction 8 bytes ahead | the old instruction runs (it was already fetched); 1 KB ahead the new one runs, from memory |
+
+The caches (cache type `0x05109149`, control `0x127F`, random
+replacement since RR is clear): 16 KB instruction cache and 8 KB data cache,
+2-way, 16-byte lines. The data cache is write-back and allocates on reads
+only: user chunk pages are C=1 B=1 (page descriptors `...55E`), and a store
+to a line not in the cache costs as much as a store to uncached memory,
+while stores after a load of the same line cost 1 cycle.
+
+| Access | Cycles | Notes |
+| --- | --- | --- |
+| D-cache line fill from SDRAM (16 bytes) | 21.2 | an LDR that misses; an LDM4 of one line 24.3 (fill + 3); same for byte loads and for 32-byte strides |
+| D-cache line fill from flash (16 bytes) | 47.0 | ROM at 0x50100000 / 0x50200000 (C=1 B=1 sections), whatever the stride; an LDM4 of one line 50 |
+| Store through the write buffer to SDRAM | 6.09 per word, 5.08 per byte or halfword | the sustained rate of stores that miss the D-cache: STR, STRB, STM of 1 to 12 words; the core runs on while fewer are pending; sequential addresses are no faster |
+| Uncached read after buffered stores | waits for the write buffer to drain | 8 stores, then a timer read: 48.8 + 32 cycles |
+| Memory controller 0x59E00000 (uncached) | 5 | |
+| 0x0C120000 block: timers, clock control, GPIO | 32 (8 ticks of 26 MHz) | any width; an LDM4 is 4 reads (128); the last 4 cycles overlap with following instructions |
+| On-chip RAM 0x0C004000 | 36 (9 ticks) | any width |
+| Chip revision 0x0C14B000 | 44 (11 ticks) | |
+| DPLLs 0x0C148000 / 0x0C149000, interrupt groups 0x0C150000, 0x0C115000 | 52 (13 ticks) | |
+
+Every uncached peripheral read is a whole number of 26 MHz ticks, so the
+peripheral bus runs on the 26 MHz reference whatever the core clock; the
+costs in ns are 308 (8 ticks) to 500 (13 ticks).
+
+Writes to peripherals and instruction fetch misses were not measured (a
+write could change hardware state).
+
+The kernel keeps the page directory (physical `0x0A074000`, the TTB) mapped
+uncached at virtual `0x41000000`, and second-level tables from virtual
+`0x42000000` (physical `0x0A078000` onwards). The emulator's page walks gave
+the alias; an exact 16 KB dump on the phone confirms it, decoding to the
+expected sections:
+`0x58000000` -> `0x0C000432`, the ROM sections at `0x50400000` onwards,
+`0x59800000` -> flash `0x02400000` with C=1 B=0. The phone's and the emulator's
+page directories at the home screen agree in every global entry; they differ
+only in process and chunk tables [DEV].
 
 ## Audio DSP flash image
 

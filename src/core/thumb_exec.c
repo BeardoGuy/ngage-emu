@@ -92,7 +92,8 @@ static void alu_op(ArmCpu *c, u32 i)
         break; /* ORR */
     case 0xD:  /* MUL */
         r = a * b;
-        c->insn_cycles += T_MUL_BASE + alu_mul_steps(a, 1) - 1 - T_DP;
+        /* Rd sets the early termination [DEV] */
+        c->insn_cycles += T_MUL_BASE + alu_mul_steps(a, 1) - T_DP;
         set_nz(c, r);
         c->r[rd] = r;
         break;
@@ -168,9 +169,12 @@ static void push_pop(ArmCpu *c, u32 i)
         c->insn_cycles += T_LDM_MIN;
         return;
     }
-    c->insn_cycles += n < T_LDM_MIN ? T_LDM_MIN : n;
+    /* POP with PC: n + 4 cycles, n counting PC [DEV] */
+    c->insn_cycles += (load && extra) ? n : n < T_LDM_MIN ? T_LDM_MIN
+                                                          : n;
     if (load) {
         u32 vals[9];
+        int last = -1;
         int k = 0;
         addr = sp;
         for (r = 0; r < 8; r++) {
@@ -191,8 +195,12 @@ static void push_pop(ArmCpu *c, u32 i)
         for (r = 0; r < 8; r++) {
             if (list & (1u << r)) {
                 c->r[r] = vals[k++];
-                arm_loaded_reg(c, r, T_LOAD_LAT);
+                last = r;
             }
+        }
+        /* only the last register loaded has a result latency (arm_exec.c) */
+        if (n >= 2 && !extra) {
+            arm_loaded_reg(c, last, T_LOAD_LAT);
         }
         c->r[13] = addr;
         if (extra) {
@@ -243,12 +251,18 @@ static void ldm_stm(ArmCpu *c, u32 i)
             arm_exc_data_abort(c);
             return;
         }
-        c->r[rb] = new_base; /* a loaded base overrides this */
+        /* A loaded base overrides the writeback in Thumb, whatever its
+         * place in the list (unlike ARM's LDM) [DEV, ngbench] */
+        c->r[rb] = new_base;
         for (r = 0; r < 8; r++) {
             if (list & (1u << r)) {
                 c->r[r] = vals[r];
-                arm_loaded_reg(c, r, T_LOAD_LAT);
             }
+        }
+        if (n >= 2) {
+            for (r = 7; !(list & (1u << r)); r--) {
+            }
+            arm_loaded_reg(c, r, T_LOAD_LAT);
         }
     } else {
         for (r = 0; r < 8; r++) {

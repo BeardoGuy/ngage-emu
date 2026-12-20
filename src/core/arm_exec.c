@@ -291,7 +291,7 @@ static void multiply(ArmCpu *c, u32 i)
     if (rd == 15 || rd == rm) {
         ng_log(NG_LOG_WARN, "cpu: UNPREDICTABLE MUL operands at %08X", c->pc);
     }
-    c->insn_cycles += T_MUL_BASE + alu_mul_steps(vs, 1) - 1 + acc;
+    c->insn_cycles += T_MUL_BASE + alu_mul_steps(vs, 1);
     c->r[rd] = res;
     /* ARMv4 leaves C UNPREDICTABLE after MULS; kept unchanged here. */
     if (s) {
@@ -314,7 +314,7 @@ static void multiply_long(ArmCpu *c, u32 i)
     if (acc) {
         res += ((u64)R(c, rdhi) << 32) | R(c, rdlo);
     }
-    c->insn_cycles += T_MULL_BASE + alu_mul_steps(vs, sgn) - 1 + acc;
+    c->insn_cycles += T_MULL_BASE + alu_mul_steps(vs, sgn);
     c->r[rdlo] = (u32)res;
     c->r[rdhi] = (u32)(res >> 32);
     if (s) {
@@ -509,7 +509,9 @@ static void block_transfer(ArmCpu *c, u32 i)
     } else {
         addr = p ? new_base : new_base + 4u;
     }
-    c->insn_cycles += n < T_LDM_MIN ? T_LDM_MIN : n;
+    /* Loading PC: n + 4 cycles, even for PC alone [DEV] */
+    c->insn_cycles += (load && (list & 0x8000u)) ? n : n < T_LDM_MIN ? T_LDM_MIN
+                                                                     : n;
 
     if (load) {
         u32 vals[16];
@@ -539,9 +541,6 @@ static void block_transfer(ArmCpu *c, u32 i)
             arm_exc_data_abort(c);
             return;
         }
-        if (w) {
-            c->r[rn] = new_base; /* a loaded base overrides this */
-        }
         for (r = 0; r < 15; r++) {
             if (!(list & (1u << r))) {
                 continue;
@@ -550,6 +549,18 @@ static void block_transfer(ArmCpu *c, u32 i)
                 arm_set_user_reg(c, r, vals[r]);
             } else {
                 c->r[r] = vals[r];
+            }
+        }
+        /* The base in the list with writeback [DEV, ngbench]: it holds the
+         * written-back address, unless it is the last of two or more
+         * registers (PC counting), when it holds the loaded word. */
+        if (w && (!(list & (1u << rn)) || n == 1 || (list >> rn) != 1u)) {
+            c->r[rn] = new_base;
+        }
+        /* Only the last register loaded has a result latency, and not when
+         * it is the only one: an LDM of one register takes two cycles. */
+        if (n >= 2 && !(list & 0x8000u)) {
+            for (r = 14; !(list & (1u << r)); r--) {
             }
             arm_loaded_reg(c, r, T_LOAD_LAT);
         }
@@ -636,7 +647,7 @@ static void msr(ArmCpu *c, u32 i)
             return;
         }
         c->spsr = (c->spsr & ~mask) | (v & mask);
-        c->insn_cycles += T_MSR;
+        c->insn_cycles += T_MSR_SPSR;
         return;
     }
     if ((c->cpsr & 0x1Fu) == ARM_MODE_USR) {
@@ -689,6 +700,9 @@ static void coproc_reg(ArmCpu *c, u32 i)
             c->cpsr = (c->cpsr & 0x0FFFFFFFu) | (v & 0xF0000000u);
         } else {
             c->r[rd] = v;
+            c->insn_cycles += T_MRC;
+            arm_loaded_reg(c, rd, T_LOAD_LAT);
+            return;
         }
         c->insn_cycles += T_MRC;
     } else {
