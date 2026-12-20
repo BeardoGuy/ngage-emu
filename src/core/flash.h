@@ -33,6 +33,11 @@ typedef struct NgFlash
     u64 erase_end;    /* cycle the erase finishes (while not suspended) */
     u64 erase_left;   /* cycles still to go while suspended */
     u16 toggle;       /* DQ6/DQ2 toggle-bit state */
+    /* Embedded word program in progress (see flash.c). */
+    int programming; /* 1 from the data cycle until the word is written */
+    u32 prog_off;    /* byte offset of the word */
+    u16 prog_data;   /* the value written to it */
+    u64 prog_end;    /* cycle the program finishes */
 } NgFlash;
 
 /* Maps the part at `base` with room for 8 MB; `array` may be shorter (the

@@ -100,6 +100,20 @@ void test_flash(void)
         u32 hz = 1000000u, s1, s2;
         ng_flash_set_clock(&f, &now, &hz);
         program(&bus, 0x2000, 0x1234);
+        /* [DS] The word program takes 11.5 us: meanwhile its bank reads
+         * DQ7 = the datum's complement, DQ6 toggling, and ignores
+         * commands; other banks read the array. */
+        s1 = ng_bus_read(&bus, 0x2000, 2, NULL);
+        s2 = ng_bus_read(&bus, 0x2002, 2, NULL);
+        CHECK_EQ("program: DQ7 complement", s1 & 0x80u, 0x80u);
+        CHECK_EQ("program: DQ6 toggles", (s1 ^ s2) & 0x40u, 0x40u);
+        CHECK_EQ("program: other bank reads array", ng_bus_read(&bus, 0x200000, 2, NULL), 0xFFFFu);
+        cmd(&bus, 0, 0xF0);
+        CHECK_EQ("program: reset ignored", ng_bus_read(&bus, 0x2000, 2, NULL) & 0x80u, 0x80u);
+        now = 10u;
+        CHECK_EQ("program: still busy at 10 us", ng_bus_read(&bus, 0x2000, 2, NULL) & 0x80u, 0x80u);
+        now = 12u;
+        CHECK_EQ("program done", ng_bus_read(&bus, 0x2000, 2, NULL), 0x1234u);
         cmd(&bus, 0x555, 0xAA);
         cmd(&bus, 0x2AA, 0x55);
         cmd(&bus, 0x555, 0x80);

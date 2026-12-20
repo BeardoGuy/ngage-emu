@@ -62,6 +62,11 @@
  * Performance": 0.4 s typical, 5 s maximum, per 32 Kword sector). */
 #define FLASH_ERASE_US 400000u
 
+/* [DS] Word programming time, typical ("Erase and Programming
+ * Performance": 11.5 us typical, 210 us maximum, excluding the command
+ * cycles), in nanoseconds. */
+#define FLASH_PROGRAM_NS 11500u
+
 /* [DS] The part has four banks of 16 Mbit (2 MB each, CFI bank region
  * information); an erase makes only its own bank read status, the others
  * still read the array (simultaneous read/write). On the NEM-4 the C:
@@ -146,6 +151,32 @@ static void erase_update(NgFlash *f)
     }
 }
 
+/* Ends the word program once its time is up. */
+static void program_update(NgFlash *f)
+{
+    if (f->programming && *f->now >= f->prog_end) {
+        f->programming = 0;
+    }
+}
+
+/* 1 if a read at `off` returns program status: it is in the bank of the
+ * word being programmed. */
+static int reads_program_status(NgFlash *f, u32 off)
+{
+    program_update(f);
+    return f->programming && (off & ~(FLASH_BANK - 1u)) == (f->prog_off & ~(FLASH_BANK - 1u));
+}
+
+/* [DS] Status word read from the programming bank (Table 12): DQ7 is the
+ * complement of the datum's DQ7 (Data# polling), DQ6 toggles on every
+ * read, DQ5 = 0 (within the time limit), DQ2 does not toggle. Other bits
+ * read 0 [HYP]. */
+static u16 program_status(NgFlash *f)
+{
+    f->toggle ^= 0x0040u;
+    return (u16)((~f->prog_data & 0x0080u) | (f->toggle & 0x0040u));
+}
+
 /* [DS] Status word read from the erasing bank ("Write Operation Status",
  * Table 12): during the erase DQ7 = 0 (complement of the erased data),
  * DQ6 toggles on every read, DQ3 = 1 (the sector erase timer has run out:
@@ -188,6 +219,16 @@ static u32 flash_read(void *ctx, u32 off, int size)
 {
     NgFlash *f = (NgFlash *)ctx;
     u32 lo, hi;
+    if (reads_program_status(f, off)) {
+        lo = program_status(f);
+        if (size == 1) {
+            return (off & 1) ? lo >> 8 : lo & 0xFF;
+        }
+        if (size == 2) {
+            return lo;
+        }
+        return lo | ((u32)program_status(f) << 16);
+    }
     if (reads_status(f, off)) {
         lo = erase_status(f, off);
         if (size == 1) {
@@ -236,6 +277,16 @@ static const u8 *flash_direct(void *ctx, u32 off, u32 *avail)
     if (f->status || f->autoselect || off >= f->size) {
         return NULL;
     }
+    if (f->programming) {
+        /* Not past the programming bank: its reads return status. */
+        if (reads_program_status(f, off)) {
+            return NULL;
+        }
+        if (f->programming) {
+            end = (off & ~(FLASH_BANK - 1u)) + FLASH_BANK;
+            end = end > f->size ? f->size : end;
+        }
+    }
     erase_update(f);
     if (f->erasing) {
         if (reads_status(f, off)) {
@@ -266,6 +317,15 @@ static void flash_write(void *ctx, u32 off, u32 v, int size)
     if (size != 2) {
         ng_bus_unhandled(f->bus, f->name, f->base + off, 1, size, v);
         return;
+    }
+
+    /* [DS] Commands written during the Embedded Program algorithm are
+     * ignored. */
+    if (f->programming) {
+        program_update(f);
+        if (f->programming) {
+            return;
+        }
     }
 
     /* [DS] While a sector erase runs the part takes only Erase Suspend
@@ -303,6 +363,13 @@ static void flash_write(void *ctx, u32 off, u32 v, int size)
             cur &= (u16)v;
             f->ram[off] = (u8)cur;
             f->ram[off + 1] = (u8)(cur >> 8);
+        }
+        /* The word's bank reads status until it is written. */
+        if (f->now && f->hz) {
+            f->programming = 1;
+            f->prog_off = off;
+            f->prog_data = (u16)v;
+            f->prog_end = *f->now + (u64)*f->hz * FLASH_PROGRAM_NS / 1000000000u;
         }
         return;
     }
@@ -422,6 +489,7 @@ void ng_flash_reset(NgFlash *f)
     f->lock_setup = 0;
     f->erasing = 0;
     f->suspended = 0;
+    f->programming = 0;
 }
 
 void ng_flash_set_clock(NgFlash *f, const u64 *cycles, const u32 *hz)
