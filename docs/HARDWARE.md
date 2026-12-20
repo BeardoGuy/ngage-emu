@@ -176,8 +176,25 @@ The service package's MCU file (`nem440.3c1`) and language pack
 | Part | Layout |
 | --- | --- |
 | File header | byte A2, big-endian u32 length, u32 count, then {tag, length, bytes} fields; C2 and C3 are names ("WD2 BT2", "STARSHIP & BT ALGORITHM", "WD2 ALGORITHM") |
-| Block 0x25 | MCU file only: the flash loader the phone's boot ROM runs, not flash contents. 15-byte header with its total length at offset 6, then chunks {0x20, u32 length, 0xFF minus the sum of the length bytes, data} |
+| Block 0x25 | MCU file only: the Bluetooth module's firmware, not flash contents of the main processor. 15-byte header with its total length at offset 6, then chunks {0x20, u32 length, 0xFF minus the sum of the length bytes, data}. V4.03 and V3.30 carry the same 0x2DD94 bytes [IMG]: ARM code linked at address 0, peripherals at 0x00060700, RAM and stacks at 0x00040000-0x00046F50 (not the UPP_WD2 map), with the strings bt_hw_specific/dev_flash.c, eeprom_emul/dev_eeemu.c, a flash part table naming STM28R400CB (the LRB-2 module's flash) and the version FLL_01_43_00. The N-Gage QD's MCU file carries the same kind of payload as a block 0x21. The header's other bytes are not a plain CRC-32 or byte sum of the data |
 | Block 0x14 | flash data: u32 physical address, two's complement of the data's byte sum, u24 length, 0xFF minus the sum of header bytes 1-8, data |
+
+Header fields, from the service package's loader and algorithm files
+(SarasSoft UFS, which reuses Nokia's FPS-10 files) [IMG]: C2 names the
+secondary boot loader the flashing tool sends first ("WD2 BT2": w2_2nd.fia
+for ASIC ID 0x0082, w3_2nd.fia for 0x1080 and 0x1081), D4 lists the ASIC
+IDs the file accepts (NEM-4: 0x0082 and 0x1081), C3 names the flash
+algorithm, and C8 lists the address ranges the file programs, exactly
+those of its 0x14 blocks. CB (32 bytes) has the layout of the plain
+prefix of the loader files and [HYP] is the memory controller set-up for
+flashing: its words 0x0485/0xBAAF and 0x0037 sit where a phone's
+controller reads +04 = 0xBAAA0589 and +08 = 0x37. CD, CE, CF and D1 hold
+100000, 333000, 2167000 and 51000 in every NEM-4 and QD file ([HYP]
+time-outs); D3 is 64 bytes that differ in every file ([HYP] a digest).
+The WD2 loaders and algorithms are encrypted after that prefix, so the
+boot ROM decrypts them with a key in the chip [HYP]. Every file writes
+chip 0 0x0000-0x012B and 0x0164-0xFFFF and skips 0x012C-0x0163, which
+holds the phone's own security record.
 
 All 2268 + 167 blocks of V4.03 pass both checksums. The language pack is
 written after the MCU file and replaces nine of its blocks (the ROM header,
