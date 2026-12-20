@@ -97,7 +97,15 @@ ID 0001 227E 2202 2200 and handshaking word 43h. The emulator was booted
 with exactly those answers: the bootstrap stops at 0x60C and the phone
 never starts, so the real chips answer something else, one of the pairs the
 bootstrap accepts [run]. Nokia's parts evidently carry their own device
-IDs; which of 257E/2502/2500 and 267E/2602/2600 still needs a read. [HYP] The
+IDs.
+
+They answer 257E/2502/2500 [DEV]. The bootstrap turns the answer into a
+type (0x50005AD8: 4 for 257E/2502/2500, 5 for 267E/2602/2600, 0 or 2 for
+227E/2202/2200, 6 for 22D1), and ENOS keeps the chips' type in a byte at
+0x8000CEB4. A phone reads 4 there (`device/ngbench/tests/flashtype.txt`);
+the emulator reads 4 with 257E/2502/2500 and 5 when it answers
+267E/2602/2600, so the byte follows the chips. Word 03 is known only to have
+bit 0 clear. [HYP] The
 cached reads are line fills, which the chips answer in burst mode, and a
 burst in autoselect repeats word 00 (the manufacturer, 0001 = AMD) at
 every address; the reset then did not reach the chip before the next

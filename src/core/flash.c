@@ -28,8 +28,11 @@
  * reads words 01, 0E, 0F and 03 of every chip and accepts, among others,
  * 257E/2502/2500 and 267E/2602/2600, each only with bit 0 of word 03
  * clear; any other answer from the chips at 0 or 0x02000000 halts the
- * phone. [HYP] 257E/2502/2500 and word 03 = 0010; the two candidates
- * differ only in a type number the bootstrap passes on. */
+ * phone. The bootstrap turns the answer into a type, 4 for 257E/2502/2500
+ * and 5 for 267E/2602/2600, which ENOS keeps at 0x8000CEB4: a phone reads
+ * 4 there [DEV, device/ngbench/tests/flashtype.txt], and the emulator 4
+ * with these answers, 5 with the other set. Word 03 = 0010 [HYP]: only
+ * its bit 0 is known to be clear. */
 #include "flash.h"
 #include "log.h"
 #include <stdlib.h>

@@ -1,0 +1,3 @@
+# ngbench: ENOS's record of the flash chips' type (0x8000CEB4), set from the
+# ID the bootstrap reads: 4 for 257E/2502/2500, 5 for 267E/2602/2600.
+enostype 1 1 r0=8000CEB0 :: ldrb r1, [r0, #4]; ldr r2, [r0, #0]; ldr r3, [r0, #4]; ldr r4, [r0, #8] :: mov r0, r0
