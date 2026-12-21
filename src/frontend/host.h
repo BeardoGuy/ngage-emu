@@ -20,6 +20,8 @@ typedef struct NgHostOptions
     int press_key[NG_HOST_PRESSES];
     const char *wav; /* also write the sound to this WAV file; NULL: none */
     int profile;     /* report where the time went when the run ends */
+    int lcd_only;    /* SBC: show only the 176x208 LCD, no bezel (integer scale) */
+    int lcd_fit;     /* like lcd_only, but stretch to fill the display (letterboxed) */
     int gdb_port;    /* serve the GDB remote protocol on this port; 0 = no */
     int gdb_wait;    /* 0 = run, 1 = wait at boot, 2 = wait for the application */
 } NgHostOptions;
