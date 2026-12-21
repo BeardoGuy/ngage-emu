@@ -34,8 +34,11 @@ typedef struct NgBtCpu
     int fl_mode;   /* the flash's read mode, see btcpu.c */
     u8 fl_cmd;     /* first cycle of a two-cycle command */
     u16 fl_status; /* its status register */
-    u64 clk_start; /* CPU cycle the Bluetooth clock (0x60240) started */
-    u32 clk_base;  /* its native clock then */
+    /* the phone's side of the link (see btcpu.c) */
+    u16 ph_status; /* status the phone reads in its reg 6 */
+    u16 ph_hdr;    /* header the phone reads in reg 8 */
+    u16 ph_hdr_in; /* header the phone last wrote */
+    u16 ph_reason; /* reset reason the phone reads in reg 9 */
 } NgBtCpu;
 
 /* Sets the module up with firmware fw (size bytes, linked at 0x8010) in
@@ -44,6 +47,10 @@ int ng_btcpu_init(NgBtCpu *b, const u8 *fw, u32 size);
 void ng_btcpu_reset(NgBtCpu *b);
 /* [HYP] Two freshly formatted EEPROM emulation blocks (see btcpu.c). */
 void ng_btcpu_format_eeprom(NgBtCpu *b);
+/* The phone's accesses to its link registers (btldd.ldd's numbering,
+ * see btmod.c): reg 0 data, 1 length, 8 header, 9 reset reason, 10 wake. */
+u16 ng_btcpu_link_read(NgBtCpu *b, u32 reg);
+void ng_btcpu_link_write(NgBtCpu *b, u32 reg, u16 v);
 ArmStop ng_btcpu_run(NgBtCpu *b, u64 cycles);
 
 #endif

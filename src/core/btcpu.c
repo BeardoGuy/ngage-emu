@@ -28,26 +28,162 @@
 
 #include <string.h>
 
-/* [HYP] 0x60240: the Bluetooth clock. Writing bit 0 of +0 starts it. +2
- * counts microseconds down from +12h (311: 312 us, a Bluetooth clock tick
- * of 312.5 us) and reloads; each reload steps the native clock, the 28
- * bits at +14h (low) and +16h (high). +18h/+1Ah read the native clock
- * plus +20h/+22h [HYP: the piconet clock and its offset]. The firmware
- * reads each pair until two reads agree, and its start-up waits for an
- * odd tick with the count under 100. */
+/* [HYP] 0x60240: the Bluetooth clock, running from reset (the firmware
+ * waits on it before its start-up writes 1 to +00h). +02h counts
+ * microseconds up to +12h (311: 312 us, a Bluetooth clock tick of
+ * 312.5 us) and wraps; each wrap steps the 28-bit native clock at +14h
+ * (low) and +16h (high). +18h/+1Ah read the native clock plus +20h/+22h
+ * [HYP: the piconet clock and its offset]. The firmware reads each pair
+ * until two reads agree, and its start-up waits for an odd tick with the
+ * count under 100. */
 static void clk_update(NgBtCpu *b)
 {
     u16 *r = b->io + 0x240 / 2;
-    if (r[0] & 1u) {
+    {
         u32 period = r[0x12 / 2] + 1u;
-        u64 us = (b->cpu.cycles - b->clk_start) * 1000000u / NG_BTCPU_HZ;
-        u32 clkn = (b->clk_base + (u32)(us / period)) & 0x0FFFFFFFu;
+        u64 us = b->cpu.cycles * 1000000u / NG_BTCPU_HZ;
+        u32 clkn = (u32)(us / period) & 0x0FFFFFFFu;
         u32 clk = (clkn + ((u32)r[0x22 / 2] << 16 | r[0x20 / 2])) & 0x0FFFFFFFu;
-        r[0x02 / 2] = (u16)(r[0x12 / 2] - (u32)(us % period));
+        r[0x02 / 2] = (u16)(us % period);
         r[0x14 / 2] = (u16)clkn;
         r[0x16 / 2] = (u16)(clkn >> 16);
         r[0x18 / 2] = (u16)clk;
         r[0x1A / 2] = (u16)(clk >> 16);
+    }
+}
+
+/* --- interrupts and the link to the phone [HYP] -------------------------
+ *
+ * Interrupt controller 0x607C0: +00h latches link and DMA sources (a
+ * write clears the bits written), +02h masks them (1 = masked); +12h
+ * reads the sources, bit 4 being any unmasked +00h source; +16h enables
+ * +12h sources onto the core's IRQ. 0x607DC bits 0 and 1 mask IRQ and FIQ
+ * (the firmware's handlers also check them on entry).
+ *
+ * Link 0x60640, as the firmware's handlers use it: +00h header, read the
+ * phone's (bit 15 set: 8000h|n wants to send n, C000h|n has sent n),
+ * write one to the phone (its reg 8); +02h the reset reason for the
+ * phone's reg 9; +04h the phone's wake word (8000h); +0Ch events to the
+ * phone: bit 0 message waiting (its status bit 4, length and data from
+ * the send DMA), bit 1 event (status bit 8), bit 2 header (bit 6), bit 3
+ * reset done (bit 7); +08h the phone's requests, bit 1 a header, bit 5
+ * a wake, each taken by reading +00h or +04h.
+ * 0x60600: sources (a write clears the bits written) under the mask at
+ * +02h, all on bit 5 of 0x607D2: bit 13 any link request, bit 5 the
+ * receive DMA's mark.
+ * Receive DMA 0x60760: +10h start and +16h next byte, as offsets into
+ * the RAM, +1Ah 0Ch on, +1Ch a mark (0x60600 bit 5). Each data
+ * word the phone writes lands there high byte first.
+ * Send DMA 0x60780: +04h next byte (RAM offset), +08h bit 3 on, +18h
+ * bytes left, read by the phone as the length; the phone's data reads
+ * take two bytes each; the last latches +00h bit 14. */
+#define LK_HDR    0x0002u /* 0x60648 */
+#define LK_WAKE   0x0020u
+#define IC_TXDONE 0x4000u /* 0x607C0 +00h */
+#define R(off)    b->io[(off) / 2]
+
+static void irq_update(NgBtCpu *b)
+{
+    u16 src = (u16)(R(0x7D2) & ~0x0030u);
+    R(0x600) = (u16)((R(0x600) & ~0x2000u) | (R(0x648) ? 0x2000u : 0u));
+    if (R(0x7C0) & ~R(0x7C2)) {
+        src |= 0x0010u;
+    }
+    if (R(0x600) & ~R(0x602)) {
+        src |= 0x0020u;
+    }
+    R(0x7D2) = src;
+    arm_set_irq(&b->cpu, (src & R(0x7D6)) != 0 && !(R(0x7DC) & 1u));
+}
+
+static void ic_latch(NgBtCpu *b, u16 bits)
+{
+    R(0x7C0) |= bits;
+    irq_update(b);
+}
+
+u16 ng_btcpu_link_read(NgBtCpu *b, u32 reg)
+{
+    u16 v = 0;
+    switch (reg) {
+    case 0:
+        if (R(0x788) & 8u && R(0x798)) {
+            u32 a = R(0x784) & (NG_BTCPU_RAM_SIZE - 1u);
+            v = (u16)(b->ram[a] << 8 | b->ram[(a + 1u) & (NG_BTCPU_RAM_SIZE - 1u)]);
+            R(0x784) = (u16)(R(0x784) + 2u);
+            R(0x798) = R(0x798) > 2u ? (u16)(R(0x798) - 2u) : 0u;
+            if (!R(0x798)) {
+                b->ph_status &= (u16)~0x0010u;
+                ic_latch(b, IC_TXDONE);
+            }
+        }
+        break;
+    case 1:
+        v = R(0x798);
+        break;
+    case 6:
+        v = b->ph_status;
+        b->ph_status &= (u16)((v & 0x0100u) ? ~0x0100u : ~0x0004u);
+        break;
+    case 8:
+        v = b->ph_hdr;
+        b->ph_status &= (u16)~0x0040u;
+        break;
+    case 9:
+        v = b->ph_reason;
+        b->ph_status &= (u16)~0x0080u;
+        break;
+    default:
+        break;
+    }
+    return v;
+}
+
+void ng_btcpu_link_write(NgBtCpu *b, u32 reg, u16 v)
+{
+    switch (reg) {
+    case 0:
+        if (R(0x77A) & 8u) {
+            u32 a = R(0x776) & (NG_BTCPU_RAM_SIZE - 1u);
+            b->ram[a] = (u8)(v >> 8);
+            b->ram[(a + 1u) & (NG_BTCPU_RAM_SIZE - 1u)] = (u8)v;
+            R(0x776) = (u16)(R(0x776) + 2u);
+            if (R(0x77C) && (R(0x776) & 0x7FFFu) >= R(0x77C)) {
+                R(0x600) |= 0x0020u;
+                irq_update(b);
+            }
+        }
+        break;
+    case 8:
+        b->ph_hdr_in = v;
+        R(0x640) = v;
+        R(0x648) |= LK_HDR;
+        irq_update(b);
+        break;
+    case 10:
+        R(0x644) = v;
+        R(0x648) |= LK_WAKE;
+        irq_update(b);
+        break;
+    default:
+        break;
+    }
+}
+
+static void link_events(NgBtCpu *b, u16 ev)
+{
+    if (ev & 1u) {
+        b->ph_status |= 0x0010u;
+    }
+    if (ev & 2u) {
+        b->ph_status |= 0x0100u;
+    }
+    if (ev & 4u) {
+        b->ph_status |= 0x0040u;
+    }
+    if (ev & 8u) {
+        b->ph_reason = R(0x642);
+        b->ph_status |= 0x0080u;
     }
 }
 
@@ -60,6 +196,11 @@ static u32 io_read(void *ctx, u32 off, int size)
         clk_update(b);
     }
     v = b->io[i];
+    /* [HYP] reading the phone's header or wake word takes its source */
+    if (off == 0x640u || off == 0x644u) {
+        b->io[0x648 / 2] &= (u16) ~(off == 0x640u ? LK_HDR : LK_WAKE);
+        irq_update(b);
+    }
     if (size == 4 && i + 1u < NG_BTCPU_IO_SIZE / 2) {
         v |= (u32)b->io[i + 1] << 16;
     } else if (size == 1) {
@@ -76,6 +217,7 @@ static void io_write(void *ctx, u32 off, u32 v, int size)
 {
     NgBtCpu *b = (NgBtCpu *)ctx;
     u32 i = (off & (NG_BTCPU_IO_SIZE - 1u)) >> 1;
+    u16 prev = b->io[i];
     if (size == 1) {
         b->io[i] = (u16)((off & 1u) ? (b->io[i] & 0x00FFu) | (v & 0xFFu) << 8 : (b->io[i] & 0xFF00u) | (v & 0xFFu));
     } else {
@@ -90,9 +232,20 @@ static void io_write(void *ctx, u32 off, u32 v, int size)
     if (off == 0x8D6u) {
         b->io[i] &= (u16)~1u;
     }
-    if (off == 0x240u && (v & 1u)) {
-        b->clk_base = (u32)b->io[0x256 / 2] << 16 | b->io[0x254 / 2];
-        b->clk_start = b->cpu.cycles;
+    if (off == 0x64Cu) {
+        link_events(b, (u16)v);
+    } else if (off == 0x640u) {
+        /* the module's header for the phone; +00h reads the phone's */
+        b->ph_hdr = (u16)v;
+        b->io[i] = b->ph_hdr_in;
+    } else if (off == 0x7C0u) {
+        b->io[i] = (u16)(prev & ~v);
+        irq_update(b);
+    } else if (off == 0x600u) {
+        b->io[i] = (u16)(prev & ~v);
+        irq_update(b);
+    } else if (off == 0x7C2u || off == 0x7D6u || off == 0x7DCu || off == 0x602u) {
+        irq_update(b);
     }
     if (b->log_io) {
         ng_log(NG_LOG_INFO, "btcpu: pc %08X write %05X (%d) = %X", b->cpu.pc, NG_BTCPU_IO_BASE + off, size, v);
@@ -227,6 +380,11 @@ void ng_btcpu_reset(NgBtCpu *b)
     b->fl_mode = FL_READ;
     b->fl_cmd = 0;
     b->fl_status = 0x80u;
+    b->ph_status = b->ph_hdr = b->ph_hdr_in = b->ph_reason = 0;
+    b->io[0x252 / 2] = 0x137; /* [HYP] as the firmware sets it */
+    /* [HYP] the reset cause the firmware reads at start-up: 8, its value
+     * that the phone's driver takes for a normal start */
+    b->io[0x508 / 2] = 8;
     arm_reset(&b->cpu);
     arm_set_clock(&b->cpu, NG_BTCPU_HZ);
     arm_write_pc(&b->cpu, 0);
@@ -249,6 +407,10 @@ int ng_btcpu_init(NgBtCpu *b, const u8 *fw, u32 size)
         b->flash[4 * n + 2] = (u8)(insn >> 16);
         b->flash[4 * n + 3] = (u8)(insn >> 24);
     }
+    /* 55FFh at 0x8000: the mark the firmware itself programs once its image
+     * is loaded (0xD63A), and checks before it reports its reset done */
+    b->flash[NG_BTCPU_APP_BASE - 0x10u] = 0xFF;
+    b->flash[NG_BTCPU_APP_BASE - 0x0Fu] = 0x55;
     ng_bus_init(&b->bus);
     /* [HYP] the flash is seen up to the RAM; all timings are guesses */
     {

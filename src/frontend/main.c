@@ -995,13 +995,69 @@ static int hex_digit(char ch)
 
 /* Runs the Bluetooth module's firmware on its own and shows where it
  * stops and which registers it used. */
+/* Runs the module until the phone's status shows one of `bits`, for at
+ * most a second of module time. Returns the status, 0 on time-out. */
+static u16 btfw_wait(NgBtCpu *b, u16 bits)
+{
+    int n;
+    for (n = 0; n < 1000; n++) {
+        if (b->ph_status & bits) {
+            return b->ph_status;
+        }
+        ArmStop st = ng_btcpu_run(b, NG_BTCPU_HZ / 1000u);
+        if (st != ARM_STOP_NONE && st != ARM_STOP_BUDGET) {
+            break;
+        }
+    }
+    return (u16)(b->ph_status & bits);
+}
+
+/* Sends one HCI command to the module as btldd.ldd does (wake, header,
+ * data, header) and prints what comes back. */
+static void btfw_command(NgBtCpu *b, const u8 *cmd, unsigned n)
+{
+    u8 msg[300];
+    unsigned len = n + 2, i;
+    u16 ok;
+    msg[0] = 1;
+    msg[1] = 0;
+    memcpy(msg + 2, cmd, n);
+    if (len & 1u) {
+        msg[len] = 0;
+    }
+    ng_btcpu_link_write(b, 10, 0x8000u);
+    ok = btfw_wait(b, 0x40);
+    printf("wake: %s, header %04X\n", ok ? "granted" : "no answer", ng_btcpu_link_read(b, 8));
+    ng_btcpu_link_write(b, 8, (u16)(0x8000u | len));
+    ok = btfw_wait(b, 0x40);
+    printf("send %u: %s, header %04X\n", len, ok ? "answered" : "no answer", ng_btcpu_link_read(b, 8));
+    for (i = 0; i < len; i += 2) {
+        ng_btcpu_link_write(b, 0, (u16)(msg[i] << 8 | msg[i + 1]));
+    }
+    ng_btcpu_link_write(b, 8, (u16)(0xC000u | len));
+    ok = btfw_wait(b, 0x40);
+    printf("sent: %s, header %04X\n", ok ? "answered" : "no answer", ng_btcpu_link_read(b, 8));
+    if (btfw_wait(b, 0x10)) {
+        u16 m = ng_btcpu_link_read(b, 1);
+        printf("message %u:", m);
+        for (i = 0; i < m; i += 2) {
+            u16 w = ng_btcpu_link_read(b, 0);
+            printf(" %02X %02X", w >> 8, w & 0xFF);
+        }
+        printf("\n");
+    } else {
+        printf("no message (status %04X)\n", b->ph_status);
+    }
+}
+
 static int cmd_btfw(int argc, char **argv)
 {
     NgBtCpu *b;
     NgFwInfo info;
     const char *file = NULL;
     u64 cycles = 13000000ull;
-    int i, trace = 0, io_log = 0, nbreak = 0, format = 0, npeek = 0;
+    int i, trace = 0, io_log = 0, nbreak = 0, format = 0, npeek = 0, ncmd = 0;
+    const char *cmds[8];
     u32 peeks[8];
     u32 breaks[8];
     size_t size = 0;
@@ -1018,6 +1074,8 @@ static int cmd_btfw(int argc, char **argv)
             cycles = strtoull(argv[++i], NULL, 0);
         } else if (!strcmp(argv[i], "--peek") && i + 1 < argc && npeek < 8) {
             peeks[npeek++] = (u32)strtoul(argv[++i], NULL, 0);
+        } else if (!strcmp(argv[i], "--hci") && i + 1 < argc && ncmd < 8) {
+            cmds[ncmd++] = argv[++i];
         } else if (!strcmp(argv[i], "--format")) {
             format = 1;
         } else if (!strcmp(argv[i], "--break") && i + 1 < argc && nbreak < 8) {
@@ -1063,6 +1121,24 @@ static int cmd_btfw(int argc, char **argv)
         arm_bp_add(&b->cpu, breaks[i]);
     }
     stop = ng_btcpu_run(b, cycles);
+    if (b->ph_status & 0x80u) {
+        printf("reset done, reason %X\n", ng_btcpu_link_read(b, 9));
+    }
+    for (i = 0; i < ncmd; i++) {
+        u8 cmd[256];
+        unsigned k = 0;
+        const char *p = cmds[i];
+        while (p[0] && p[1] && k < sizeof cmd) {
+            char hex[3];
+            hex[0] = p[0];
+            hex[1] = p[1];
+            hex[2] = 0;
+            cmd[k++] = (u8)strtoul(hex, NULL, 16);
+            p += 2;
+        }
+        printf("command %s\n", cmds[i]);
+        btfw_command(b, cmd, k);
+    }
     printf("stopped (%d) after %llu cycles at pc %08X\n", (int)stop, (unsigned long long)b->cpu.cycles, b->cpu.pc);
     arm_dump(&b->cpu);
     for (i = 0; i < npeek; i++) {
