@@ -78,7 +78,8 @@ int main(void)
     };
     char root[1024], pref[1100], input[1100], rom_path[1200], installed_rom[1200];
     char nested[1200], nested_path[1300], flash[1200], changes[1200], adsp[1200], imei[1200], missing[1200];
-    char modem[1200];
+    char modem[1200], btaddr[1200];
+    u8 addr[6], again[6];
     char *headless[] = { "--headless", "--fresh", "--cycles", "1" };
     char *graphical[] = { missing };
     char *writable[] = { "--headless", "--mmc-writable" };
@@ -89,7 +90,7 @@ int main(void)
     void *data;
 
     SDL_snprintf(root, sizeof root, "%sngage-setup-test-%llu", SDL_GetBasePath(),
-                 (unsigned long long)SDL_GetTicksNS());
+                 (unsigned long long)SDL_GetPerformanceCounter());
     if (exists(root) || !SDL_CreateDirectory(root)) {
         fprintf(stderr, "cannot create isolated test directory: %s\n", SDL_GetError());
         return 1;
@@ -172,6 +173,17 @@ int main(void)
     SDL_free(data);
     CHECK("invalid replacement retains saved changes and audio", exists(changes) && exists(adsp));
 
+    /* the Bluetooth address: made once and kept, random only when set */
+    SDL_snprintf(btaddr, sizeof btaddr, "%s/%s", pref, BT_ADDR_FILE);
+    SDL_RemovePath(btaddr);
+    CHECK("a Bluetooth address is made", load_bt_addr(addr) == 0 && exists(btaddr));
+    CHECK("it has Murata's vendor part", addr[0] == 0x00 && addr[1] == 0x60 && addr[2] == 0x57);
+    CHECK("it is kept", load_bt_addr(again) == 0 && !memcmp(addr, again, 6));
+    CHECK("random is set", cmd_btaddr("random") == 0 && load_bt_addr(again) == 1);
+    CHECK("random leaves the kept one", !memcmp(addr, again, 6));
+    CHECK("no address is refused", cmd_btaddr("12345") == 1 && load_bt_addr(again) == 1);
+    CHECK("fixed is set again", cmd_btaddr("fixed") == 0 && load_bt_addr(again) == 0 && !memcmp(addr, again, 6));
+    CHECK("an address is set", cmd_btaddr("00:60:57:12:34:56") == 0 && load_bt_addr(again) == 0 && again[5] == 0x56);
     SDL_RemovePath(rom_path);
     SDL_RemovePath(installed_rom);
     SDL_RemovePath(flash);
@@ -179,6 +191,7 @@ int main(void)
     SDL_RemovePath(adsp);
     SDL_RemovePath(imei);
     SDL_RemovePath(modem);
+    SDL_RemovePath(btaddr);
     SDL_RemovePath(nested_path);
     SDL_RemovePath(nested);
     SDL_RemovePath(input);

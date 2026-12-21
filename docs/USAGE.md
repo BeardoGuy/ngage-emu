@@ -154,7 +154,8 @@ phone again. To see or change it:
 
 ```text
 ngage-emu btaddr                    # show it
-ngage-emu btaddr random             # make and keep a new one
+ngage-emu btaddr random             # use a new random one at each start
+ngage-emu btaddr fixed              # use the kept one again (the default)
 ngage-emu btaddr 00:60:57:12:34:56  # keep this one: 12 hex digits, colons or not
 ```
 
