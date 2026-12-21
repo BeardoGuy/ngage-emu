@@ -581,6 +581,25 @@ void ng_btcpu_format_eeprom(NgBtCpu *b)
     put16(s + 0xE, 0);
 }
 
+/* The first record after the block's header (0x9870 reads them): a header
+ * word of length << 10 and the data's checksum, bits 9 and 8 clear once it
+ * is complete; the EEPROM offset; the data, filled up to a word. EEPROM
+ * bytes 0 to 5 are the address, first byte first, and byte 6 is 0Fh once
+ * one was given (0xB4C0) [IMG]. */
+void ng_btcpu_set_address(NgBtCpu *b, const u8 addr[6])
+{
+    u8 *r = b->flash + NG_BTCPU_EE_BASE + 0x20u;
+    u8 sum = 0;
+    int i;
+    memcpy(r + 4, addr, 6);
+    r[10] = 0x0F;
+    for (i = 0; i < 7; i++) {
+        sum = (u8)(sum + r[4 + i]);
+    }
+    put16(r, (u16)(7u << 10 | sum));
+    put16(r + 2, 0);
+}
+
 ArmStop ng_btcpu_run(NgBtCpu *b, u64 cycles)
 {
     u64 end = b->cpu.cycles + cycles;

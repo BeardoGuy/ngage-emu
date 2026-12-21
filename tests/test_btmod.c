@@ -323,6 +323,15 @@ static void test_module(void)
     CHECK_EQ("bt module: timer interrupt", ng_bus_read(&g_fw.bus, 0x607D2u, 2, NULL), 0x80);
     CHECK_EQ("bt module: timer out", ng_bus_read(&g_fw.bus, 0x607EAu, 2, NULL), 4);
     CHECK_EQ("bt module: reading takes it", ng_bus_read(&g_fw.bus, 0x607D2u, 2, NULL), 0);
+    {
+        static const u8 addr[6] = { 0x00, 0x60, 0x57, 0x12, 0x34, 0x56 };
+        const u8 *r = g_fw.flash + NG_BTCPU_EE_BASE + 0x20;
+        ng_btcpu_format_eeprom(&g_fw);
+        ng_btcpu_set_address(&g_fw, addr);
+        CHECK_EQ("bt module: address record", ng_rd32le(r), 7u << 10 | 0x62u); /* 0x162 in 8 bits */
+        CHECK_EQ("bt module: address in it", memcmp(r + 4, addr, 6), 0);
+        CHECK_EQ("bt module: nothing after it", ng_rd32le(r + 12), 0xFFFFFFFFu);
+    }
     /* no slots until the baseband is on; then one every two clock ticks */
     ng_btcpu_run(&g_fw, 13 * 2000);
     CHECK_EQ("bt module: no slots while off", ng_bus_read(&g_fw.bus, 0x607D0u, 2, NULL), 0);
@@ -332,6 +341,24 @@ static void test_module(void)
     CHECK_EQ("bt module: slot starts", ng_bus_read(&g_fw.bus, 0x607D0u, 2, NULL), 0x400);
     CHECK_EQ("bt module: on an even clock tick", ng_bus_read(&g_fw.bus, 0x60254u, 2, NULL) & 1u, 0);
     CHECK_EQ("bt module: next slot", g_fw.slot_at - at, 2 * 312 * 13);
+}
+
+/* The stand-in gives the address it was set, last byte first. */
+static void test_address(void)
+{
+    static const u8 addr[6] = { 0x00, 0x60, 0x57, 0x12, 0x34, 0x56 };
+    static const u8 read_addr[] = { 1, 0x09, 0x10, 0 };
+    u8 m[64];
+    u64 now = 0;
+    start(NULL);
+    memcpy(g_bt.addr, addr, sizeof addr);
+    ng_bt_reset(&g_bt);
+    release(&now);
+    phone_send(read_addr, sizeof read_addr, now);
+    CHECK_EQ("bt address: answer", phone_read(m, now), 14);
+    CHECK_EQ("bt address: first byte sent", m[8], 0x56);
+    CHECK_EQ("bt address: last byte sent", m[13], 0x00);
+    CHECK_EQ("bt address: vendor part", m[12] << 8 | m[11], 0x6057);
 }
 
 /* The module's processor runs only while Bluetooth is on. */
@@ -375,6 +402,7 @@ static void test_firmware_gate(void)
 void test_btmod(void)
 {
     test_module();
+    test_address();
     test_firmware_gate();
     test_standin();
     test_bridge();

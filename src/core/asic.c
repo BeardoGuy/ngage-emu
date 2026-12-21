@@ -3426,10 +3426,12 @@ void ng_asic_reset(NgAsic *a)
     const char *imei = a->imei;
     const NgBtHost *bt_host = a->bt.host; /* the host's controller stays attached */
     struct NgBtCpu *bt_fw = a->bt.fw;     /* and so does the module's firmware */
-    u64 rtc = rtc_seconds(a);             /* the UEM clock runs on */
-    u32 battery[3], keys = a->keys;       /* the keys stay held */
+    u8 bt_addr[6];
+    u64 rtc = rtc_seconds(a);       /* the UEM clock runs on */
+    u32 battery[3], keys = a->keys; /* the keys stay held */
     /* [HYP] Everything reads as zero after reset until measured. */
     static u8 sram[NG_SRAM_SIZE]; /* the on-chip RAM keeps its contents */
+    memcpy(bt_addr, a->bt.addr, sizeof bt_addr);
     memcpy(battery, &a->sbus_regs[UEM_REG(2)], sizeof battery);
     memcpy(sram, a->sram, NG_SRAM_SIZE);
     memset(a, 0, sizeof *a);
@@ -3445,6 +3447,7 @@ void ng_asic_reset(NgAsic *a)
     a->imei = imei;
     a->bt.host = bt_host;
     a->bt.fw = bt_fw;
+    memcpy(a->bt.addr, bt_addr, sizeof bt_addr);
     a->bt.irq = lprf_irq;
     a->bt.irq_ctx = a;
     /* [HYP] the panel's window is the whole screen until set */

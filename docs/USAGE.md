@@ -142,8 +142,21 @@ for a phone installed before this, `module:FILE` takes it from the file
 without touching the installed phone. The firmware passes the phone's
 start-up tests and answers its commands, but there is no radio yet: a
 search for devices finds none and goes on until cancelled, and nothing
-finds the phone. It runs only while
-Bluetooth is on in the phone and for the start-up tests.
+finds the phone. It runs only while Bluetooth is on in the phone and for
+the start-up tests.
+
+The module of a real phone has a Bluetooth address of its own, in its
+flash. To give the emulated phone one, such as your own phone's:
+
+```text
+ngage-emu btaddr 00:60:57:12:34:56  # 12 hex digits, with or without colons
+ngage-emu btaddr                    # show it
+```
+
+It is kept, and the stand-in and the module's own firmware both report
+it. Its first three bytes name the maker of the module (006057 is
+Murata), the other three are the module's serial number. A host
+controller keeps its own address.
 
 `--bluetooth WHERE` does the same for one run. On Windows the controller
 must be bound to the WinUSB driver (Zadig does this), which takes it away

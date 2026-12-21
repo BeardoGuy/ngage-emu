@@ -86,6 +86,7 @@ typedef struct NgBtModule
     u64 fw_until;  /* it runs at least to here */
     u8 fw_starting, fw_on, fw_dead;
     /* set by the owner */
+    u8 addr[6]; /* the stand-in's address, as printed; zeros for its own */
     NgBtIrq *irq;
     void *irq_ctx;
     u32 hz; /* CPU clock, for timings */

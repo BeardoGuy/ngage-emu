@@ -50,6 +50,9 @@ int ng_btcpu_init(NgBtCpu *b, const u8 *fw, u32 size);
 void ng_btcpu_reset(NgBtCpu *b);
 /* [HYP] Two freshly formatted EEPROM emulation blocks (see btcpu.c). */
 void ng_btcpu_format_eeprom(NgBtCpu *b);
+/* Writes Bluetooth address addr (as printed, first byte first) into the
+ * freshly formatted EEPROM. */
+void ng_btcpu_set_address(NgBtCpu *b, const u8 addr[6]);
 /* The phone's accesses to its link registers (btldd.ldd's numbering,
  * see btmod.c): reg 0 data, 1 length, 8 header, 9 reset reason, 10 wake. */
 u16 ng_btcpu_link_read(NgBtCpu *b, u32 reg);

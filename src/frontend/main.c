@@ -51,6 +51,8 @@
  * module's own firmware (btcpu.h), kept in BT_FW_FILE. */
 #define BLUETOOTH_FILE "BLUETOOTH.txt"
 #define BT_FW_FILE     "BTMODULE.BIN"
+/* The Bluetooth module's address, 12 hex digits. */
+#define BT_ADDR_FILE "BTADDR.txt"
 
 static void usage(void)
 {
@@ -85,6 +87,8 @@ static void usage(void)
             "                                  or tcp:HOST:PORT (H4 packets over TCP) (kept);\n"
             "                                  or module, the Bluetooth module's own firmware\n"
             "                                  (module:MCUFILE takes it from that file)\n"
+            "  ngage-emu btaddr [ADDR]         show or set the phone's Bluetooth address, 12 hex\n"
+            "                                  digits (kept); a host controller keeps its own\n"
             "  ngage-emu btfw MCUFILE [--cycles N] [--format] [--io] [--trace]\n"
             "                 [--break ADDR] [--peek ADDR]\n"
             "                                  run the Bluetooth module's firmware (block\n"
@@ -468,6 +472,78 @@ static NgBtCpu *open_bt_module(const char *file, char *err, int errlen)
         ng_btcpu_format_eeprom(b);
     }
     return b;
+}
+
+/* The value of hex digit ch, or -1. */
+static int hex_digit(char ch)
+{
+    if (ch >= '0' && ch <= '9') {
+        return ch - '0';
+    }
+    if (ch >= 'a' && ch <= 'f') {
+        return ch - 'a' + 10;
+    }
+    if (ch >= 'A' && ch <= 'F') {
+        return ch - 'A' + 10;
+    }
+    return -1;
+}
+
+/* A Bluetooth address: 12 hex digits, with or without : or - between the
+ * bytes. */
+static int parse_bt_addr(const char *s, u8 addr[6])
+{
+    int n;
+    for (n = 0; n < 6; n++) {
+        int hi, lo;
+        if (n && (*s == ':' || *s == '-')) {
+            s++;
+        }
+        hi = hex_digit(s[0]);
+        lo = hi < 0 ? -1 : hex_digit(s[1]);
+        if (lo < 0) {
+            return 0;
+        }
+        addr[n] = (u8)(hi << 4 | lo);
+        s += 2;
+    }
+    return !*s;
+}
+
+/* The kept address; 0 if none is. */
+static int load_bt_addr(u8 addr[6])
+{
+    char text[32];
+    if (!load_setting(BT_ADDR_FILE, text, sizeof text) || !text[0]) {
+        return 0;
+    }
+    if (!parse_bt_addr(text, addr)) {
+        ng_log(NG_LOG_WARN, "%s holds no Bluetooth address", BT_ADDR_FILE);
+        return 0;
+    }
+    return 1;
+}
+
+static int cmd_btaddr(const char *value)
+{
+    u8 a[6];
+    char text[16];
+    if (value) {
+        if (!parse_bt_addr(value, a)) {
+            fprintf(stderr, "%s is not a Bluetooth address: give 12 hex digits\n", value);
+            return 1;
+        }
+        SDL_snprintf(text, sizeof text, "%02X%02X%02X%02X%02X%02X", a[0], a[1], a[2], a[3], a[4], a[5]);
+        if (!save_setting(BT_ADDR_FILE, text)) {
+            return 1;
+        }
+    }
+    if (!load_bt_addr(a)) {
+        printf("no Bluetooth address set\n");
+        return 0;
+    }
+    printf("Bluetooth address %02X:%02X:%02X:%02X:%02X:%02X\n", a[0], a[1], a[2], a[3], a[4], a[5]);
+    return 0;
 }
 
 static int cmd_bluetooth(const char *value)
@@ -1102,21 +1178,6 @@ static u8 *load_installed_flash(int *from_rom)
 
 /* Boots the audio DSP alone and runs it until it meets something not
  * modelled (or for --cycles N), then shows where it is. */
-/* The value of hex digit ch, or -1. */
-static int hex_digit(char ch)
-{
-    if (ch >= '0' && ch <= '9') {
-        return ch - '0';
-    }
-    if (ch >= 'a' && ch <= 'f') {
-        return ch - 'a' + 10;
-    }
-    if (ch >= 'A' && ch <= 'F') {
-        return ch - 'A' + 10;
-    }
-    return -1;
-}
-
 /* Runs the Bluetooth module's firmware on its own and shows where it
  * stops and which registers it used. */
 /* Runs the module until the phone's status shows one of `bits`, for at
@@ -1934,6 +1995,11 @@ static int cmd_run(int argc, char **argv)
     {
         char where[1024];
         const char *file;
+        u8 addr[6];
+        int have_addr = load_bt_addr(addr);
+        if (have_addr) {
+            memcpy(m->asic.bt.addr, addr, sizeof addr);
+        }
         if (bt_arg) {
             SDL_strlcpy(where, bt_arg, sizeof where);
         } else {
@@ -1946,6 +2012,9 @@ static int cmd_run(int argc, char **argv)
             bt_link = ng_bthost_open(where, err, (int)sizeof err);
         }
         if (bt_module) {
+            if (have_addr) {
+                ng_btcpu_set_address(bt_module, addr);
+            }
             ng_bt_attach_firmware(&m->asic.bt, bt_module);
         } else if (bt_link) {
             ng_bt_attach(&m->asic.bt, ng_bthost(bt_link));
@@ -2013,6 +2082,9 @@ int main(int argc, char **argv)
     }
     if (!strcmp(argv[1], "btfw")) {
         return cmd_btfw(argc - 2, argv + 2);
+    }
+    if (!strcmp(argv[1], "btaddr") && argc <= 3) {
+        return cmd_btaddr(argc == 3 ? argv[2] : NULL);
     }
     if (!strcmp(argv[1], "bluetooth") && argc <= 3) {
         return cmd_bluetooth(argc == 3 ? argv[2] : NULL);

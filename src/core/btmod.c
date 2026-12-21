@@ -268,7 +268,7 @@ static void standin_command(NgBtModule *b, const u8 *in, unsigned len)
     static const u8 bdaddr[] = { 0x01, 0x00, 0x00, 0xE0, 0x00, 0x00 };
     const u8 *ret = NULL;
     unsigned n = 0, op, i, ret_len = 0;
-    u8 ev[64];
+    u8 ev[64], own[6], given = 0;
 
     op = in[1] | ((unsigned)in[2] << 8);
     switch (op) {
@@ -285,7 +285,11 @@ static void standin_command(NgBtModule *b, const u8 *in, unsigned len)
         ret_len = sizeof buffers;
         break;
     case 0x1009:
-        ret = bdaddr;
+        for (i = 0; i < 6; i++) {
+            own[i] = b->addr[5 - i];
+            given |= b->addr[i];
+        }
+        ret = given ? own : bdaddr;
         ret_len = sizeof bdaddr;
         break;
     default:
@@ -802,11 +806,14 @@ void ng_bt_attach_firmware(NgBtModule *b, struct NgBtCpu *fw)
 void ng_bt_reset(NgBtModule *b)
 {
     struct NgBtCpu *fw = b->fw;
+    u8 addr[6];
     const NgBtHost *host = b->host;
     NgBtIrq *irq = b->irq;
     void *irq_ctx = b->irq_ctx;
     u32 hz = b->hz;
+    memcpy(addr, b->addr, sizeof addr);
     memset(b, 0, sizeof *b);
+    memcpy(b->addr, addr, sizeof addr);
     b->host = host;
     b->fw = fw;
     b->irq = irq;
