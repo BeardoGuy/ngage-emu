@@ -206,7 +206,7 @@ linux-firmware collection (Debian: firmware-iwlwifi for Intel,
 firmware-realtek for Realtek).
 
 Tried with that Intel adapter: the emulated phone finds a real N-Gage and
-its name. Pairing and connections have not been tried yet.
+pairs with it. Sending files and multiplayer have not been tried yet.
 
 The emulator builds tools/bthci.c in WSL for this, a server that hands the
 adapter's HCI packets to 127.0.0.1:9254. It also runs by itself (`bthci
