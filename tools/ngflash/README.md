@@ -111,6 +111,44 @@ ROM hello.
   UFS's "Rd PM" shows one exists, its message is not decoded yet.
 - Flashing without the Twister box and flashing the emulator, see
   docs/ACCURACY.md (service mode).
+- fwtool: a ROM linker, so that executables (apps, dlls) can be changed and
+  added to drive Z: (bundled apps); and a C: drive image with default
+  contents (preinstalled apps and settings on the user drive).
+
+## fwtool: edit drive Z: (files in the ROM)
+
+    py fwtool.py extract nem440.3c1 nem440.303 work
+    (change work\Z with Explorer: replace, delete or add files and folders)
+    py fwtool.py build work out
+    py ngflash.py flash --dir out --ppm nem440.303
+
+extract unpacks both files (work\_unpacked) and writes every file of the
+phone's drive Z: to work\Z, as normal files and folders. build compares
+work\Z with what was extracted and changes the ROM to match:
+
+  - a changed file that is not bigger is written where it was;
+  - a bigger or new file goes to the free flash after the main ROM (about
+    490 KB in V4.03, flash 0x046B5000-0x0472FFFF, which no NEM-4 file
+    uses); the MCU file's last area grows to cover it;
+  - deleted files and folders are taken out of the directory;
+  - the directory is written back (in place if it fits, else in the free
+    space), then both files are packed as with pack, MD5s included.
+
+Always flash both output files. Only data files can be changed or added
+(resources, bitmaps, ini, txt, sounds, ...). Executables (exe, dll, app and
+the other XIP images) can be deleted but not changed or added yet: in ROM
+they are linked to their address and to the other ROM files, which needs a
+ROM linker that is not written yet. build refuses them. V4.33 (nem433)
+cannot be built, because its DSP area coding and so its ROM check is not
+known.
+
+The phone uses the language pack's directory, which lists every file of the
+main ROM plus the language and variant files; the main ROM's own directory
+is left as it is. Checked in the emulator: deleting EStart.exe this way makes
+the phone restart over and over, and a bigger SplashScreen.mbm placed in the
+free space shows on the start-up screen. Not yet checked on a phone: that
+the bootstrap maps the free space after the main ROM like the rest of the
+flash (the emulator maps all of it).
 
 ## fwtool: unpack and repack firmware files
 

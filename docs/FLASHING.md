@@ -362,3 +362,34 @@ where stated, in the emulator.
   [FILE]
 - Some language packs end their last C8 range one byte before the end of
   their last block (0x0075DFFE for a block ending at 0x0075DFFF). [FILE]
+
+## 11. Drive Z: inside the firmware (2026-12-21)
+
+- The main ROM (MCU file) is an EKA1 ROM at 0x50000000: TRomHeader in flash
+  sector 0, 0x94 iRomRootDirectoryList = 0x50317000, 0xA8 iCheckSum
+  0x8053D430. Its directory tree lists 1107 entries (main ROM files only).
+  [ROM]
+- The language pack starts at ROM 0x51230000 with an extension ROM header:
+  0x0C base 0x51230000, 0x10 size 0x00130000, 0x14 root directory list
+  0x51230080, 0x18 own checksum, 0x1C..0x2B the kernel ROM's version, time
+  and iCheckSum (0x8053D430), which tie it to the MCU image. Its directory
+  tree has 1620 entries: all main ROM files plus the language and variant
+  files (.r03, .r05, ini, ringing tones). [ROM]
+- The phone uses the language pack's tree: deleting EStart.exe from it alone
+  makes the phone restart over and over (reset reason 26). [EMU]
+- Directory format: TInt count, { u32 hardware variant 0x05040001, u32
+  TRomDir }. TRomDir: TInt size of the entries, entries 4-byte aligned:
+  u32 size, u32 address, u8 attributes (0x10 directory, 0x01 file), u8 name
+  length, UTF-16 name. Subdirectories come before their parents. Rewriting
+  the tree from the parsed entries gives the same bytes. [ROM]
+- Executables are XIP images (TRomImageHeader, UID1 0x1000007A or
+  0x10000079, code address inside the file); 587 of the 1524 files. [ROM]
+- Free flash: 0x046B5000-0x0472FFFF (ROM 0x511B5000-0x5122FFFF, about
+  490 KB) between the MCU file's last area and the language pack is used by
+  no NEM-4 file. A file placed there is read by the phone in the emulator
+  (a bigger SplashScreen.mbm shows on the start-up screen). [EMU] Whether
+  the bootstrap maps it on a real phone is [OPEN]; the language pack after
+  it is read from the same chip.
+- fwtool extract / build turn this into a folder of files and back (see
+  tools/ngflash/README.md). A build with no changes gives both files byte
+  for byte; a changed build extracts again to the same folder.

@@ -7,6 +7,12 @@
   py fwtool.py pack   mcu nem440.3c1 --with ppm
   py fwtool.py pack   ppm nem440.303 --with mcu
 
+Drive Z: as files (see fwrom.py and README.md):
+
+  py fwtool.py extract nem440.3c1 nem440.303 work
+  (replace, delete or add files in work\\Z)
+  py fwtool.py build work out
+
 After changing the MCU file's contents, repack and flash BOTH files: the
 phone keeps the language pack's copy of flash sector 0, and that copy holds
 the MD5 of the main image too.
@@ -437,6 +443,67 @@ def cmd_pack(args):
         print("      whether the phone checks them against changed contents is not known yet. Test in the emulator first.")
 
 
+def cmd_extract(args):
+    import fwrom
+
+    work = args.work
+    os.makedirs(work, exist_ok=True)
+    halves = {}
+    for f in (args.mcu, args.ppm):
+        d = os.path.join(work, "_unpacked", os.path.basename(f))
+        cmd_unpack(argparse.Namespace(file=f, dir=d, raw=False))
+        man = json.load(open(os.path.join(d, "manifest.json")))
+        halves["mcu" if any(a == 0x10000 for a, e in man["areas"]) else "ppm"] = d
+    if set(halves) != {"mcu", "ppm"}:
+        raise FwError("give the MCU file (.3c1, .0c1) and one language pack (.3xx, .0xx)")
+    json.dump(halves, open(os.path.join(work, "_unpacked", "halves.json"), "w"))
+    zdir = os.path.join(work, "Z")
+    if os.path.exists(zdir) and os.listdir(zdir):
+        raise FwError("%s is not empty; extract into a new folder" % zdir)
+    try:
+        rom, listing = fwrom.extract(halves["mcu"], halves["ppm"], zdir, os.path.join(work, "_unpacked", fwrom.LIST))
+    except fwrom.RomError as e:
+        raise FwError(str(e))
+    nf = sum(1 for v in listing.values() if not v.get("dir"))
+    nx = sum(1 for v in listing.values() if v.get("xip"))
+    print("drive Z: written to %s: %d files (%d of them executables), %d folders" % (zdir, nf, nx, len(listing) - nf))
+    for d in halves.values():
+        if json.load(open(os.path.join(d, "manifest.json"))).get("coded_area_unknown"):
+            print("note: this firmware's coded area uses a key fwtool does not know; build cannot fix its ROM check")
+
+
+def cmd_build(args):
+    import shutil
+    import tempfile
+
+    import fwrom
+
+    work = args.work
+    halves = json.load(open(os.path.join(work, "_unpacked", "halves.json")))
+    for d in halves.values():
+        if json.load(open(os.path.join(d, "manifest.json"))).get("coded_area_unknown"):
+            raise FwError("this firmware's coded area uses a key fwtool does not know, so the ROM check cannot be fixed (V4.03 / nem440 works)")
+    os.makedirs(args.out, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="fwtool-")
+    try:
+        mcu = shutil.copytree(halves["mcu"], os.path.join(tmp, "mcu"))
+        ppm = shutil.copytree(halves["ppm"], os.path.join(tmp, "ppm"))
+        try:
+            changes = fwrom.apply_changes(mcu, ppm, os.path.join(work, "Z"), os.path.join(work, "_unpacked", fwrom.LIST))
+        except fwrom.RomError as e:
+            raise FwError(str(e))
+        for c in changes:
+            print(c)
+        if not changes:
+            print("Z: is unchanged")
+        for d, other in ((mcu, ppm), (ppm, mcu)):
+            src = json.load(open(os.path.join(d, "manifest.json")))["source"]
+            cmd_pack(argparse.Namespace(dir=d, out=os.path.join(args.out, src), with_dirs=[other]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("flash both files together (ngflash.py flash --dir %s ...)" % args.out)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -450,9 +517,16 @@ def main():
     k.add_argument("dir")
     k.add_argument("out")
     k.add_argument("--with", dest="with_dirs", action="append", help="the other unpacked file (MCU or PPM), for the ROM check MD5s")
+    x = sub.add_parser("extract", help="unpack an MCU file and a language pack and write drive Z: as a folder")
+    x.add_argument("mcu")
+    x.add_argument("ppm")
+    x.add_argument("work")
+    b = sub.add_parser("build", help="build flashable files from an extracted folder after editing its Z folder")
+    b.add_argument("work")
+    b.add_argument("out")
     args = p.parse_args()
     try:
-        {"info": cmd_info, "unpack": cmd_unpack, "pack": cmd_pack}[args.cmd](args)
+        {"info": cmd_info, "unpack": cmd_unpack, "pack": cmd_pack, "extract": cmd_extract, "build": cmd_build}[args.cmd](args)
     except (FwError, OSError) as e:
         print("ERROR:", e)
         sys.exit(1)
