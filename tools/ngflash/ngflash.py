@@ -1,0 +1,765 @@
+"""ngflash: our own N-Gage (NEM-4) flasher for the UFS3 / Twister box.
+
+Commands (phone on the flash cable, UFS closed):
+  probe  boot ROM hello, secondary loader, flash chip report. Writes nothing.
+  msid   probe, then the flash algorithm (with a correct chip table), the
+         image signature and the phone's MSID. Writes nothing.
+  faid   compute the FAID for an MSID offline (no box needed).
+  erase  msid, then the FAID and the erase of the image's flash areas.
+         DESTROYS the phone's firmware. For already dead phones only.
+  flash  msid, FAID, then erase and program the MCU file and any --ppm
+         files, then the P_Data step (message 18) as UFS does. DESTROYS the
+         phone's firmware. For dead phones only.
+  finish msid, FAID, then only the P_Data step (message 18).
+
+The FAID is computed from the MSID the phone reports (faid.py, ported from
+UFS), so --msid and --faid are optional. If given, they are checked against
+the phone and the computed value before anything is written.
+
+Nokia files and the box driver are found automatically (see README.md):
+  py ngflash.py msid
+  py ngflash.py flash --ppm nem440.303
+
+The phone is switched off at the end of every command.
+"""
+
+import argparse
+import os
+import sys
+import time
+
+from faid import faid_from_msid, format_faid, self_test
+from ufsbox import BoxError, Ftdi, PyFtdiBox, UfsBox
+
+ALGORITHM = "s2_amd_b.fia"  # what UFS 2.0.3 loads for these phones [LOG]
+
+
+def nokia_header(data):
+    """Parse the A0/A1/A2 header. Returns (fields dict, payload offset)."""
+    hlen = int.from_bytes(data[1:5], "big")
+    count = int.from_bytes(data[5:9], "big")
+    o = 9
+    fields = {}
+    for _ in range(count):
+        tag, ln = data[o], data[o + 1]
+        fields.setdefault(tag, data[o + 2 : o + 2 + ln])
+        o += 2 + ln
+    if o != 5 + hlen:
+        raise ValueError("header fields do not fill the header")
+    return fields, 5 + hlen
+
+
+def read_header(path):
+    with open(path, "rb") as fh:
+        return nokia_header(fh.read(65536))[0]
+
+
+def build_loader(files_dir, mcu_file, asic_id):
+    name = "w2_2nd.fia" if asic_id == 0x0082 else "w3_2nd.fia"
+    fia = open(os.path.join(files_dir, name), "rb").read()
+    _, off = nokia_header(fia)
+    payload = fia[off:]
+    cb = read_header(mcu_file)[0xCB]
+    if len(cb) != 32:
+        raise ValueError("MCU file has no 32-byte CB field")
+    body = cb + payload[32:]
+    # Seen in the capture: FF FF FF, u16 BE length, loader. [FILE]
+    return name, b"\xff\xff\xff" + len(body).to_bytes(2, "big") + body
+
+
+def chip_records(rec):
+    """The 0x35-byte flash report: 9-byte records <chip select> <8-byte ID>,
+    ended by FF. Returns [(cs, id8)] for chips that answered 0001."""
+    out = []
+    for i in range(0, len(rec) - 8, 9):
+        cs = rec[i]
+        if cs == 0xFF:
+            break
+        ident = rec[i + 1 : i + 9]
+        if ident[0:2] == b"\x01\x00":
+            out.append((cs, ident))
+    return out
+
+
+def build_algorithm(files_dir, mcu_file, rec):
+    """The 0x0C upload: u16 BE length, then the algorithm with the MCU file's
+    CB block over its first 32 bytes and the chip table at 32.
+
+    Chip table (from the capture and the template in the file): byte 32 =
+    number of chips - 1, byte 33 = 0, then one 8-byte entry per chip, copied
+    from the flash report. UFS 2.0.3 copied the third entry 4 bytes late
+    (02 25 40 00 06 00 00 01); here every entry is the chip's own ID. After
+    the entries the template has FF FF FF FF; UFS wrote 00 00 FF FF FF FF
+    FF FF there [HYP: the algorithm reads only count + 1 entries, so this
+    slot should not matter; we follow the template]."""
+    fia = open(os.path.join(files_dir, ALGORITHM), "rb").read()
+    _, off = nokia_header(fia)
+    payload = bytearray(fia[off:])
+    cb = read_header(mcu_file)[0xCB]
+    chips = chip_records(rec)
+    if not 1 <= len(chips) <= 3:
+        raise BoxError("unexpected flash report: %d chips" % len(chips))
+    table = bytes([len(chips) - 1, 0]) + b"".join(c[1] for c in chips) + b"\xff\xff\xff\xff"
+    table = table.ljust(34, b"\x00")
+    payload[0:32] = cb
+    payload[32:66] = table
+    return bytes(len(payload).to_bytes(2, "big") + payload), chips
+
+
+def erase_steps(areas):
+    """UFS's erase steps for each C8 area (seen in the capture): ranges of up
+    to 128 KB, the first one starting at the area start, the next ones at
+    128 KB boundaries (0x10000-0x2FFFF, then 0x20000-0x3FFFF, ...)."""
+    steps = []
+    for start, end in areas:
+        s = start
+        while s <= end:
+            e = min(s + 0x1FFFF, end)
+            steps.append((s, e))
+            s = (e + 1) & ~0x1FFFF
+            if s <= steps[-1][0]:
+                s = e + 1
+    return steps
+
+
+def image_areas(paths):
+    areas = []
+    for p in paths:
+        c8 = read_header(p).get(0xC8)
+        if not c8:
+            raise BoxError("%s has no C8 (flash areas) field" % p)
+        for i in range(0, len(c8) - 7, 8):
+            a = (int.from_bytes(c8[i : i + 4], "big"), int.from_bytes(c8[i + 4 : i + 8], "big"))
+            if a not in areas:
+                areas.append(a)
+    return areas
+
+
+class Session:
+    def __init__(self, args, kind):
+        self.args = args
+        log_path = args.log or "ngflash-%s-%s.log" % (kind, time.strftime("%Y%m%d-%H%M%S"))
+        self.log_path = log_path
+        self.logf = open(log_path, "w")
+        self.t0 = time.time()
+        self.f = None
+        self.box = None
+
+    def log(self, msg):
+        line = "%9.3f %s" % (time.time() - self.t0, msg)
+        print(line)
+        self.logf.write(line + "\n")
+        self.logf.flush()
+
+    def open(self):
+        self.f = open_box(self.args, self.log)
+        self.box = UfsBox(self.f, self.log)
+
+    def close(self):
+        if self.box:
+            self.log("switching the phone off")
+            try:
+                self.box.repower_off()
+            except BoxError as e:
+                self.log("power-off sequence: %s" % e)
+        if self.f:
+            self.f.close()
+        self.logf.close()
+        print("log written to", self.log_path)
+
+    def ack(self, what):
+        """After each algorithm step UFS reads register 0x22 (1 byte); it was
+        always 00 in the capture."""
+        v, st = self.box.read(0xFF, 0x22, 1)
+        if v != b"\x00":
+            raise BoxError("%s: phone answered %s (status %02x)" % (what, v.hex(), st))
+
+    def probe(self):
+        a = self.args
+        box = self.box
+        self.f.reset()
+        self.f.timeouts(1000, 1000)
+        self.log("identifying the box (as UFS does on connect)")
+        box.identify()
+        self.log("box idle mode")
+        box.repower_off()
+        box.idle_mode()
+        self.log("session start")
+        box.session_start()
+        asic = box.boot_rom_hello()
+        self.log("boot ROM answered, ASIC ID %04X" % asic)
+        name, loader = build_loader(a.files, a.mcu, asic)
+        self.log("sending %s (%d bytes)" % (name, len(loader)))
+        box.send(0x80, loader)
+        r = box._rx(2, 15.0)
+        if len(r) != 2 or r[1] != 0x72:
+            raise BoxError("no answer after loader upload: %s" % r.hex())
+        box.wait_status((0xA3,), 15.0)
+        self.log("loader running")
+        box.read(0xFF, 0x82, 1)
+        box.read(0xFF, 0x80, 1)
+        box.wait_status((0xA3,), 5.0)
+        box.read(0xFF, 0x82, 1)
+        b1, _ = box.read(0x00, 0xFF, 1)
+        b2, _ = box.read(0x00, 0xFF, 2)
+        rec, _ = box.read(0x00, 0xFF, 0x35)
+        self.log("loader reply %s %s" % (b1.hex(), b2.hex()))
+        self.log("flash report %s" % rec.hex())
+        for i in range(0, 36, 9):
+            cs = rec[i]
+            w = [int.from_bytes(rec[i + 1 + 2 * k : i + 3 + 2 * k], "little") for k in range(4)]
+            self.log("  chip select %d at 0x%08X: %04X %04X %04X %04X" % (cs, cs * 0x01000000, *w))
+        return rec
+
+    def algorithm(self, rec):
+        a = self.args
+        box = self.box
+        algo, chips = build_algorithm(a.files, a.mcu, rec)
+        self.log("chip table for %s: %s" % (ALGORITHM, " ".join(c[1].hex() for c in chips)))
+        box.wait_status((0xC3,), 5.0)
+        self.log("sending %s (%d bytes)" % (ALGORITHM, len(algo)))
+        box.send(0x0C, algo)
+        r = box._rx(2, 30.0)
+        if len(r) != 2 or r[1] != 0x72:
+            raise BoxError("no answer after algorithm upload: %s" % r.hex())
+        # In the capture: C3 for about 6 s, then 83 when the algorithm runs.
+        box.wait_status((0x83,), 30.0)
+        self.ack("algorithm start")
+        self.log("algorithm running")
+        sig = read_header(a.mcu).get(0xD3)
+        if not sig or len(sig) != 64:
+            raise BoxError("MCU file has no 64-byte D3 signature")
+        self.log("message 17 (image signature)")
+        box.message(0x17, sig)
+        self.ack("signature")
+        self.log("message 16 (read MSID)")
+        box.message(0x16, bytes(7))
+        reply = b""
+        for _ in range(64):
+            v, _ = box.read(0xFF, 0x80, 1)
+            if not reply and v != b"\x96":
+                continue  # UFS read a 00 before the 96 [CAPTURE]
+            reply += v
+            if len(reply) == 15:
+                break
+        if len(reply) != 15:
+            raise BoxError("no MSID reply (got %s)" % reply.hex())
+        msid = reply[1:14]
+        if (0xFF - sum(msid)) & 0xFF != reply[14]:
+            raise BoxError("MSID reply checksum wrong: %s" % reply.hex())
+        self.log("MSID %s" % msid.hex().upper())
+        try:
+            dec, f = faid_from_msid(msid)
+            self.log("decoded MSID %s, FAID %s" % (dec.hex().upper(), format_faid(f)))
+        except ValueError as e:
+            self.log("cannot compute the FAID: %s" % e)
+        return msid
+
+
+def _erase_step(self, st, en):
+    box = self.box
+    t = time.time()
+    box.message(0x12, st.to_bytes(4, "big") + en.to_bytes(4, "big"))
+    box.read(0xFF, 0x0A, 1)
+    box.wait_status((0xE3,), 30.0, poll_s=0.002)
+    box.message(0x04)
+    self.ack("erase end")
+    res, _ = box.read(0xFF, 0xB4, 3)
+    self.log("erase 0x%08X-0x%08X: %s in %.2f s" % (st, en, res.hex(), time.time() - t))
+    if res != b"\x94\x00\xff":
+        raise BoxError("erase failed at 0x%08X: %s" % (st, res.hex()))
+
+
+Session.erase_step = _erase_step
+
+
+def _program_block(self, block, ready, mode_byte=0x7D, quiet=False):
+    """Send one block as UFS does. ready: what the previous answer said
+    (status bit 0x40). Returns the new ready flag."""
+    box = self.box
+    if not ready:
+        box.wait_status_mask(0x40, 0x40, 3000)
+    pkt = program_packet(block, mode_byte)
+    if quiet:
+        box.f.write(pkt)
+        r = box.f.read(2, 8.0)
+    else:
+        box.f.write(pkt)
+        r = box.f.read(2, 8.0)
+        self.log("block 0x%08X (%d bytes): answer %s" % (int.from_bytes(block[1:5], "big"), len(block) - 10, r.hex()))
+    if len(r) != 2 or r[1] != 0x72 or not (r[0] & 0x80):
+        raise BoxError("write error at 0x%08X: box answered %s" % (int.from_bytes(block[1:5], "big"), r.hex()))
+    return bool(r[0] & 0x40)
+
+
+Session.program_block = _program_block
+
+
+def _p_data(self):
+    """What UFS does after the last block when its P_Data options are off
+    (the default; routine 0x4A28A8, called from 0x4A6636): wait until the
+    status has bit 0x40, send algorithm message 18 with no parameters
+    (74 22 00 00 02 18 FF), wait until bit 0x40 clears (at most 1000 polls,
+    else UFS reports "Per 2"), then read one byte of register 0x2A (the
+    message flags 0x22 + 8). UFS only checks that the read is answered."""
+    box = self.box
+    box.wait_status_mask(0x40, 0x40, 1000)
+    self.log("message 18 (P_Data)")
+    box.send(0x22, bytes([0x18, 0xFF]))
+    r = box._rx(2, 10.0)
+    if len(r) != 2 or r[1] != 0x72:
+        raise BoxError("P_Data: no answer to message 18 (%s), UFS: Per 1" % r.hex())
+    try:
+        st = box.wait_status_mask(0x40, 0x00, 1000)
+        self.log("P_Data: status %02x" % st)
+    except BoxError as e:
+        raise BoxError("P_Data: %s (UFS: Per 2)" % e)
+    v, st = box.read(0xFF, 0x2A, 1)
+    self.log("P_Data: register 2A = %s (status %02x)" % (v.hex(), st))
+    # Not part of UFS: show how the phone finishes, for the log.
+    try:
+        box.wait_status((0xE3,), 30.0, poll_s=0.01)
+    except BoxError as e:
+        self.log("P_Data: %s" % e)
+    for reg, n in ((0x22, 1), (0xB4, 3)):
+        v, st = box.read(0xFF, reg, n)
+        self.log("after P_Data: register %02X = %s (status %02x)" % (reg, v.hex(), st))
+
+
+Session.p_data = _p_data
+
+
+def first_blocks(path, count):
+    """The first count 0x14 blocks of an image file, verbatim. Skips the
+    header and the 0x25 Bluetooth firmware block with its 0x20 chunks."""
+    d = open(path, "rb").read()
+    o = 5 + int.from_bytes(d[1:5], "big")
+    out = []
+    while o < len(d) and len(out) < count:
+        t = d[o]
+        if t == 0x14:
+            ln = int.from_bytes(d[o + 6 : o + 9], "big")
+            out.append(d[o : o + 10 + ln])
+            o += 10 + ln
+        elif t == 0x25:
+            o += 15
+        elif t == 0x20:
+            o += 6 + int.from_bytes(d[o + 1 : o + 5], "big")
+        else:
+            raise BoxError("unknown block type %02x at 0x%x" % (t, o))
+    return out
+
+
+def image_blocks(path):
+    """All 0x14 flash blocks of an image file, verbatim, in file order.
+    The 0x25 Bluetooth firmware block and its 0x20 chunks are skipped: they
+    go to the Bluetooth module's own flash, which the main flash erase does
+    not touch (UFS also has a "BT MCM Image Found & Skipped" path)."""
+    d = open(path, "rb").read()
+    o = 5 + int.from_bytes(d[1:5], "big")
+    while o < len(d):
+        t = d[o]
+        if t == 0x14:
+            ln = int.from_bytes(d[o + 6 : o + 9], "big")
+            blk = d[o : o + 10 + ln]
+            if (0xFF - sum(blk[1:9])) & 0xFF != blk[9] or (-sum(blk[10:])) & 0xFF != blk[5]:
+                raise BoxError("%s: checksum error in block at file offset 0x%x" % (path, o))
+            yield blk
+            o += 10 + ln
+        elif t == 0x25:
+            o += 15
+        elif t == 0x20:
+            o += 6 + int.from_bytes(d[o + 1 : o + 5], "big")
+        else:
+            raise BoxError("%s: unknown block type %02x at 0x%x" % (path, t, o))
+
+
+def program_packet(block, mode_byte=0x7D):
+    """The box packet UFS 2.0.3 builds for one 0x14 block (read from its
+    unpacked code, routine at 0x4A5BC6; see UFS-FLASHING-FINDINGS.md):
+      7D M 00 0A 00            box command, M = speed byte (0x7D for the
+                               speed setting that gives 74 22 messages)
+      14 aaaa dck lll hck      the block header from the file, unchanged
+      01 L2 M L1 L0 C2         L = data length + 1, M again between L2 and L1
+      data                     the block data
+      5A                       end mark
+    The box answers <status> 72; status bit 0x80 must be set, and bit 0x40
+    says whether the box can take the next block at once (else UFS polls
+    77 FF 40 until bit 0x40 is set)."""
+    n = len(block) - 10 + 1
+    head = bytes([0x7D, mode_byte, 0x00, 0x0A, 0x00]) + block[:10]
+    mid = bytes([0x01, (n >> 16) & 0xFF, mode_byte, (n >> 8) & 0xFF, n & 0xFF, 0xC2])
+    return head + mid + block[10:] + b"\x5a"
+
+
+LOADERS = ("w2_2nd.fia", "w3_2nd.fia", ALGORITHM)
+MCU_FILE = "nem440.3c1"
+
+
+def open_box(args, log):
+    """Open the box. auto tries the FTDI driver (d2xx) first, then WinUSB, so
+    it works whichever driver is installed for the box."""
+    tries = ("d2xx", "winusb") if args.backend == "auto" else (args.backend,)
+    errors = []
+    for kind in tries:
+        try:
+            f = Ftdi(args.dll or "ftd2xx.dll") if kind == "d2xx" else PyFtdiBox()
+        except (OSError, ImportError, AttributeError) as e:
+            errors.append("%s: not available (%s)" % (kind, e))
+            continue
+        try:
+            f.open(0)
+        except BoxError as e:
+            errors.append("%s: %s" % (kind, e))
+            continue
+        log("box opened with %s" % kind)
+        return f
+    raise BoxError("cannot open the box. Is it plugged in, powered, and UFS closed?\n  " + "\n  ".join(errors))
+
+
+SEARCH_DIR = None  # --dir
+
+
+def search_dirs():
+    """Folders searched for Nokia files when no path is given, in order:
+    --dir if given, NEM-4 next to ngflash.py, then the Phoenix folders."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    phoenix = [os.path.join(os.path.expanduser("~"), "Downloads", "SarasSoft", "UFS", "Phoenix"),
+               r"C:\Phoenix", r"C:\Program Files\Nokia\Phoenix", r"C:\Program Files (x86)\Nokia\Phoenix"]
+    dirs = ([SEARCH_DIR] if SEARCH_DIR else []) + [os.path.join(here, "NEM-4")]
+    for ph in phoenix:
+        dirs += [os.path.join(ph, "FLASH"), os.path.join(ph, "Products", "NEM-4")]
+    seen, out = set(), []
+    for d in dirs:
+        k = os.path.normcase(os.path.abspath(d))
+        if k not in seen and os.path.isdir(d):
+            seen.add(k)
+            out.append(d)
+    return out
+
+
+def find_file(name, what):
+    """name as given if it exists, else the first match in search_dirs()."""
+    if os.path.isfile(name):
+        return name
+    if os.path.dirname(name) == "":
+        for d in search_dirs():
+            p = os.path.join(d, name)
+            if os.path.isfile(p):
+                return p
+    raise BoxError("%s %s not found. Looked in:\n  %s\nGive the full path, set the folder with --dir, or copy the file into NEM-4 next to ngflash.py."
+                   % (what, name, "\n  ".join(search_dirs()) or "(no folders)"))
+
+
+def resolve_files(args):
+    """Fill in --files, --mcu and --image so the commands work without paths."""
+    global SEARCH_DIR
+    if args.dir:
+        if not os.path.isdir(args.dir):
+            raise BoxError("--dir %s is not a folder" % args.dir)
+        SEARCH_DIR = args.dir
+    if args.files:
+        for n in LOADERS:
+            if not os.path.isfile(os.path.join(args.files, n)):
+                raise BoxError("%s not found in --files folder %s" % (n, args.files))
+    else:
+        for d in search_dirs():
+            if all(os.path.isfile(os.path.join(d, n)) for n in LOADERS):
+                args.files = d
+                break
+        else:
+            raise BoxError("no folder with %s found. Looked in:\n  %s\nSet the folder with --dir (UFS keeps them in Phoenix\\FLASH)."
+                           % (", ".join(LOADERS), "\n  ".join(search_dirs()) or "(none of the usual folders exist)"))
+    args.mcu = find_file(args.mcu or MCU_FILE, "MCU file")
+    if getattr(args, "image", None):
+        args.image = [find_file(p, "image file") for p in args.image]
+    print("files: loaders from %s, MCU %s%s" % (args.files, args.mcu, "".join(", " + p for p in (getattr(args, "image", None) or []))))
+
+
+def confirm(flag, question):
+    """True if the --yes flag was given or the user types yes."""
+    if flag:
+        return True
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input("%s Type yes to go on: " % question).strip().lower() == "yes"
+    except EOFError:
+        return False
+
+
+def check_files(args, extra=()):
+    base = (os.path.join(args.files, "w2_2nd.fia"), os.path.join(args.files, "w3_2nd.fia"), args.mcu)
+    for need in base + tuple(extra):
+        if not os.path.isfile(need):
+            raise BoxError("file not found: %s" % need)
+
+
+def parse_ids(args):
+    """Check the optional --msid/--faid arguments; returns (msid, faid), each None if not given."""
+    want_msid = bytes.fromhex(args.msid) if args.msid else None
+    faid = bytes.fromhex(args.faid.replace("-", "")) if args.faid else None
+    if want_msid is not None and len(want_msid) != 13:
+        raise BoxError("--msid must be 13 bytes (26 hex digits)")
+    if faid is not None and len(faid) != 12:
+        raise BoxError("--faid must be 12 bytes (24 hex digits)")
+    if want_msid is not None and faid is not None and faid_from_msid(want_msid)[1] != faid:
+        raise BoxError("--faid %s does not belong to --msid %s (computed %s)" % (format_faid(faid), args.msid.upper(), format_faid(faid_from_msid(want_msid)[1])))
+    return want_msid, faid
+
+
+def unlock(s, args, rec):
+    """Algorithm, MSID check and FAID (message 1B). Raises before anything is
+    written if the phone does not match --msid/--faid."""
+    want_msid, faid = parse_ids(args)
+    msid = s.algorithm(rec)
+    if want_msid is not None and msid != want_msid:
+        raise BoxError("this phone's MSID is %s, not %s: stopping" % (msid.hex().upper(), args.msid.upper()))
+    try:
+        computed = faid_from_msid(msid)[1]
+    except ValueError as e:
+        raise BoxError("cannot compute the FAID for this phone (%s); stopping" % e)
+    if faid is not None and faid != computed:
+        raise BoxError("--faid %s is not this phone's FAID %s: stopping" % (format_faid(faid), format_faid(computed)))
+    s.log("message 1B (FAID %s)" % format_faid(computed))
+    s.box.message(0x1B, computed)
+    s.ack("FAID")
+    return s.box
+
+
+def cmd_faid(args):
+    for m in args.msids:
+        try:
+            dec, f = faid_from_msid(bytes.fromhex(m))
+        except ValueError as e:
+            raise BoxError("MSID %s: %s" % (m, e))
+        print("MSID %s  decoded %s  FAID %s" % (m.upper(), dec.hex().upper(), format_faid(f)))
+
+
+def cmd_probe(args):
+    check_files(args)
+    s = Session(args, "probe")
+    try:
+        s.open()
+        s.probe()
+    finally:
+        s.close()
+
+
+def cmd_msid(args):
+    check_files(args, (os.path.join(args.files, ALGORITHM),))
+    s = Session(args, "msid")
+    try:
+        s.open()
+        rec = s.probe()
+        s.algorithm(rec)
+    finally:
+        s.close()
+
+
+def cmd_erase(args):
+    images = [args.mcu] + (args.image or [])
+    check_files(args, [os.path.join(args.files, ALGORITHM)] + images)
+    parse_ids(args)
+    steps = erase_steps(image_areas(images))
+    print("%d erase steps over %s" % (len(steps), ", ".join(os.path.basename(p) for p in images)))
+    if not confirm(args.yes_erase, "This ERASES the phone's firmware (dead phones only)."):
+        for st, en in steps:
+            print("would erase 0x%08X-0x%08X" % (st, en))
+        raise BoxError("nothing erased (type yes at the question, or add --yes-erase)")
+    s = Session(args, "erase")
+    try:
+        s.open()
+        rec = s.probe()
+        box = unlock(s, args, rec)
+        t_all = time.time()
+        for st, en in steps:
+            s.erase_step(st, en)
+        s.log("erase done: %d steps in %.1f s" % (len(steps), time.time() - t_all))
+    finally:
+        s.close()
+
+
+def cmd_progtest(args):
+    """Experiment: find how the algorithm takes flash data. Erases 0x0-0xFFFF
+    (as UFS does first), then sends the first image block (address 0, 300
+    bytes) as chosen by --variant and logs the status and the registers UFS
+    reads after an erase. The file's 0x14 block header has the same shape as
+    the erase message (id, 8 bytes, check = 0xFF - sum).
+    Result 2026-12-21, verbatim: box answered C3, the status stayed C3 for
+    10 s, then registers 22 and 0A read FF and B4 read 00 00 FF."""
+    check_files(args, [os.path.join(args.files, ALGORITHM)])
+    parse_ids(args)
+    block = first_blocks(args.mcu, 1)[0]
+    s = Session(args, "progtest")
+    try:
+        s.open()
+        rec = s.probe()
+        box = unlock(s, args, rec)
+        s.erase_step(0x00000000, 0x0000FFFF)
+        hdr, data = block[:10], block[10:]
+        s.log("TEST %s: block 0x14 at 0x%08X, %d data bytes" % (args.variant, int.from_bytes(block[1:5], "big"), len(data)))
+
+        def settle(what):
+            try:
+                box.wait_status((0xE3,), 10.0, poll_s=0.002)
+            except BoxError as e:
+                s.log("TEST: after %s: %s" % (what, e))
+            for reg, n in ((0x22, 1), (0x0A, 1), (0xB4, 3)):
+                v, st = box.read(0xFF, reg, n)
+                s.log("TEST: after %s: register %02X = %s (status %02x)" % (what, reg, v.hex(), st))
+
+        def push(flags, payload, what):
+            try:
+                box.wait_status((0xE3,), 3.0)
+            except BoxError as e:
+                s.log("TEST: before %s: %s, sending anyway" % (what, e))
+            box.send(flags, payload)
+            r = box._rx(2, 10.0)
+            s.log("TEST: %s sent with flags %02X, box answered %s" % (what, flags, r.hex()))
+            settle(what)
+
+        if args.variant == "ufs":
+            ready = s.program_block(block, True, args.mode_byte)
+            s.log("TEST: ready flag after the block: %s" % ready)
+            settle("ufs block")
+        elif args.variant == "verbatim":
+            push(0x22, block, "whole block")
+        elif args.variant == "hdr":
+            push(0x22, hdr, "header only")
+        elif args.variant in ("hdr-data21", "hdr-data22"):
+            push(0x22, hdr, "header")
+            push(0x21 if args.variant == "hdr-data21" else 0x22, data, "data")
+        try:
+            if args.variant == "ufs":
+                raise BoxError("skipped for the ufs variant")
+            s.log("TEST: message 04 (end), then registers")
+            box.message(0x04)
+            settle("message 04")
+        except BoxError as e:
+            s.log("TEST: message 04: %s" % e)
+    finally:
+        s.close()
+
+
+def cmd_flash(args):
+    """Erase the flash areas of all given images, then program their 0x14
+    blocks, the way UFS does it. For dead phones (or a known good setup)."""
+    images = [args.mcu] + (args.image or [])
+    check_files(args, [os.path.join(args.files, ALGORITHM)] + images)
+    parse_ids(args)
+    steps = [x for p in images for x in erase_steps(image_areas([p]))]
+    nblocks = sum(1 for p in images for _ in image_blocks(p))
+    print("%d erase steps, %d blocks from %s" % (len(steps), nblocks, ", ".join(os.path.basename(p) for p in images)))
+    if not confirm(args.yes_flash, "This ERASES and rewrites the phone's firmware (dead phones only)."):
+        raise BoxError("nothing written (type yes at the question, or add --yes-flash)")
+    s = Session(args, "flash")
+    try:
+        s.open()
+        rec = s.probe()
+        box = unlock(s, args, rec)
+        # File by file: erase the file's C8 areas, then program its blocks.
+        # MCU and PPM files both carry the first 64 KB sector (0x0-0xFFFF)
+        # with a few different bytes, so it must be erased again before the
+        # next file; the last file's version stays [HYP: what UFS does].
+        t1 = time.time()
+        ready = True
+        done = 0
+        for p in images:
+            if not args.skip_erase:
+                if not ready:
+                    box.wait_status_mask(0x40, 0x40, 3000)
+                    ready = True
+                t0 = time.time()
+                fsteps = erase_steps(image_areas([p]))
+                s.log("erasing for %s: %d steps" % (os.path.basename(p), len(fsteps)))
+                for st, en in fsteps:
+                    s.erase_step(st, en)
+                s.log("erase done in %.1f s" % (time.time() - t0))
+            s.log("programming %s" % os.path.basename(p))
+            for blk in image_blocks(p):
+                quiet = done % 64 != 0
+                ready = s.program_block(blk, ready, args.mode_byte, quiet=quiet)
+                done += 1
+                if not quiet:
+                    s.log("  %d of %d blocks, %.0f s" % (done, nblocks, time.time() - t1))
+        if not ready:
+            box.wait_status_mask(0x40, 0x40, 3000)
+        s.log("programming done: %d blocks in %.1f s" % (done, time.time() - t1))
+        for reg, n in ((0x22, 1), (0xB4, 3)):
+            v, st = box.read(0xFF, reg, n)
+            s.log("after programming: register %02X = %s (status %02x)" % (reg, v.hex(), st))
+        if args.no_p_data:
+            s.log("P_Data step skipped (--no-p-data)")
+        else:
+            s.p_data()
+    finally:
+        s.close()
+
+
+def cmd_finish(args):
+    """Only the step UFS runs after programming (message 18, P_Data), for a
+    phone that was already flashed by an ngflash version without it."""
+    check_files(args, (os.path.join(args.files, ALGORITHM),))
+    parse_ids(args)
+    if not confirm(args.yes, "This sends the after-flash step (message 18) to the phone."):
+        raise BoxError("nothing sent (type yes at the question, or add --yes)")
+    s = Session(args, "finish")
+    try:
+        s.open()
+        rec = s.probe()
+        unlock(s, args, rec)
+        s.p_data()
+    finally:
+        s.close()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    cmds = {
+        "probe": sub.add_parser("probe", help="boot ROM, loader and flash IDs; writes nothing"),
+        "msid": sub.add_parser("msid", help="probe + algorithm + MSID; writes nothing"),
+        "erase": sub.add_parser("erase", help="ERASES the image areas (dead phones only)"),
+        "progtest": sub.add_parser("progtest", help="EXPERIMENT: erase 0-FFFF and program the first block"),
+        "flash": sub.add_parser("flash", help="ERASES and programs the images (dead phones only)"),
+        "finish": sub.add_parser("finish", help="only the after-flash step (message 18, P_Data)"),
+    }
+    fa = sub.add_parser("faid", help="compute the FAID for one or more MSIDs (offline)")
+    fa.add_argument("msids", nargs="+", help="MSID, 26 hex digits")
+    for pr in cmds.values():
+        pr.add_argument("--dir", help="folder to look in first for all Nokia files (loaders, MCU, PPM)")
+        pr.add_argument("--files", help="folder with w2_2nd.fia, w3_2nd.fia and s2_amd_b.fia (found automatically if left out)")
+        pr.add_argument("--mcu", help="MCU file (default nem440.3c1, found automatically)")
+        pr.add_argument("--backend", choices=("auto", "d2xx", "winusb"), default="auto", help="USB transport (default auto: d2xx, then WinUSB)")
+        pr.add_argument("--dll", help="D2XX DLL for --backend d2xx (default ftd2xx.dll)")
+        pr.add_argument("--log", help="log file name")
+    for name in ("erase", "progtest", "flash", "finish"):
+        e = cmds[name]
+        e.add_argument("--msid", help="optional: expected MSID, checked before anything is written")
+        e.add_argument("--faid", help="optional: expected FAID (computed from the MSID if left out), checked before writing")
+    cmds["progtest"].add_argument("--variant", default="ufs", choices=("ufs", "verbatim", "hdr", "hdr-data21", "hdr-data22"), help="how to send the test block (ufs = the packet UFS builds)")
+    for name in ("progtest", "flash"):
+        cmds[name].add_argument("--mode-byte", type=lambda v: int(v, 0), default=0x7D, help="speed byte in the 7D packet (default 0x7D)")
+    f = cmds["flash"]
+    f.add_argument("--ppm", "--image", dest="image", action="append", help="PPM or other image file to flash after the MCU file, e.g. nem440.303 (name or path; repeat for more)")
+    f.add_argument("--yes-flash", action="store_true", help="really erase and program")
+    f.add_argument("--no-p-data", action="store_true", help="leave out the after-flash step (message 18) that UFS sends")
+    f.add_argument("--skip-erase", action="store_true", help="program without erasing first (flash already erased)")
+    cmds["finish"].add_argument("--yes", action="store_true", help="do not ask")
+    e = cmds["erase"]
+    e.add_argument("--ppm", "--image", dest="image", action="append", help="PPM or other image file whose areas to erase too (name or path)")
+    e.add_argument("--yes-erase", action="store_true", help="really erase (without it, only lists the steps)")
+    args = p.parse_args()
+    self_test()
+    try:
+        if args.cmd != "faid":
+            resolve_files(args)
+        {"faid": cmd_faid, "probe": cmd_probe, "msid": cmd_msid, "erase": cmd_erase, "progtest": cmd_progtest, "flash": cmd_flash, "finish": cmd_finish}[args.cmd](args)
+    except BoxError as err:
+        print("ERROR:", err)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

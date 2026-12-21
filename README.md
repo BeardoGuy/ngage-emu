@@ -94,6 +94,7 @@ See [Running and using ngage-emu](docs/USAGE.md) for command-line options, contr
 - [Architecture](docs/ARCHITECTURE.md)
 - [Accuracy and limitations](docs/ACCURACY.md)
 - [NEM-4 hardware facts](docs/HARDWARE.md)
+- [Flashing and the ngflash recovery tool](docs/FLASHING.md)
 - [Known issues](docs/KNOWN-ISSUES.md)
 - [Pulse analysis](docs/PULSE.md)
 

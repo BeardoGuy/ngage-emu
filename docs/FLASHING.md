@@ -1,0 +1,329 @@
+# N-Gage (NEM-4) flashing
+
+Sections 1 to 5 come from the SarasSoft UFS "DCTxBB5" v2.0.3 package, read only
+(2026-12-20). Sections 7 to 9 come from real flash logs, a USB capture of UFS and
+UFS's unpacked code, and from our own flasher, tools/ngflash, which recovered a
+phone that UFS 2.0.3 had bricked (2026-12-21). How to use the flasher:
+[tools/ngflash/README.md](../tools/ngflash/README.md).
+
+Tags: [FILE] read directly from a file in the package, checked with a script.
+[HYP] inference, not yet confirmed. [OPEN] needs a captured real flash session.
+[TESTED] confirmed on a real phone with ngflash.
+
+## 1. What the package can and cannot tell us
+
+- UFS_DCTxBB5.exe is packed by a protector (random section names, one section of
+  entropy 7.99, the code sections are empty on disk). The FBUS/MBUS protocol, the
+  boot-ROM handshake bytes, baud rates and timings are inside it and cannot be read
+  without running or unpacking it. Not done (read-only rule). [FILE]
+- The box is FTDI based: the USB driver (UFS2XX, VID 0888 PID 5508) wraps the FTDI
+  D2XX API (FT_SetBitMode, FT_EE_*, FT_ClrDtr/Rts ...). [FILE]
+- DctxBB5.ini: "F_Delay = 2 ; F-Bus Delay in ms". [FILE]
+- DctxBB5.tip, NEM-4: after "Check" and "Flash" the phone may stay switched off with
+  the wrong cable and must be switched on by hand. [FILE] This fits the service cable
+  powering the phone through the IBI pulse rather than the power key. [HYP]
+- What the package does give in full: the file formats, the per-ASIC loader and
+  algorithm selection, the flash layout and erase areas, and one big surprise
+  (section 4).
+
+## 2. File formats (all checked with a parser over every file)
+
+### 2.1 Common header (A0, A1, A2 files)
+
+byte type, big-endian u32 header length L, then big-endian u32 field count, then
+fields {u8 tag, u8 length, bytes}. Data starts at 5 + L. [FILE]
+
+- A0 = secondary boot loader (*_2nd.fia, lindabt2.fia, version.fia)
+- A1 = flash algorithm (w2_amd.fia ...) or special (algerase.fia = "A1 'ERASE' 00 00")
+- A2 = phone image (MCU file nem440.3c1, language pack nem440.3xx)
+
+### 2.2 Image (A2) header fields, NEM-4 V4.03
+
+| Tag | Value in nem440.3c1 | Meaning |
+| --- | --- | --- |
+| C2 | "WD2 BT2" | name of the secondary boot loader to send first; equals C2 of w2_2nd.fia and w3_2nd.fia [FILE] |
+| C3 | "STARSHIP & BT ALGORITHM" (language pack: "WD2 ALGORITHM") | name of the flash algorithm [FILE]; no .fia in the package carries this name, the "& BT" ones are "WD2 & BT ALGORITHM" (w2_*_b.fia) [FILE] |
+| D4 | 0082 1081 | ASIC IDs the image accepts: w2_2nd.fia has D4 = 0082, w3_2nd.fia has 1080 1081 [FILE]. So the phone's boot ROM reports its ASIC ID and the tool picks w2 or w3 loader by it [HYP]. N-Gage QD (RH-29) accepts 0082 1080 1081 [FILE] |
+| C9 | 09 | unknown |
+| CA | 0D 0C | unknown |
+| CB | 22 21 28 20 03 10 08 00 85 04 AF BA 37 00 ... 20 24 (32 bytes) | very likely memory controller set-up for flashing: as 16-bit words 0x0485 / 0xBAAF and 0x0037 sit where the phone's controller reads +04 = 0xBAAA0589 and +08 = 0x37 (HARDWARE.md). The loader files start with the same 32-byte structure (21 21 20 30 01 00 0C 00 85 04 1A 31 37 00 ...) [HYP, strong] |
+| DA | 01 | unknown |
+| CD CE CF D1 | 100000, 333000, 2167000, 51000 (u32 + 4 zero bytes) | identical in MCU, language pack and the QD files, so not sizes; timeouts in ms or us are the best guess [HYP] |
+| DE | 26 bytes, ends 02 8F | MCU file only; unknown |
+| C8 | address pairs: 00000000-0000FFFF, 00010000-006FFFFF, 02000000-023FFFFF, 04000000-046B4FFF | the areas this file programs (and erases). Exactly the ranges of its 0x14 blocks [FILE] |
+| D3 | 64 bytes, different in every file | digest or signature over the file [HYP] |
+
+Language pack nem440.301: C8 = 0-FFFF, 04730000-047FFFFF, 00700000-0075EFFE. [FILE]
+
+### 2.3 Data blocks (already in HARDWARE.md, confirmed)
+
+- 0x14: u32 address, data checksum (two's complement of byte sum), u24 length,
+  header checksum (0xFF minus sum of bytes 1-8), data. 0x2000 bytes per block. All
+  checksums pass. [FILE]
+- Every file, MCU and language pack, writes 0x0000-0x012B and 0x0164-0xFFFF of chip 0
+  and leaves 0x012C-0x0163 alone: that gap holds the phone's own data (the security
+  record at 0x13A that HARDWARE.md describes). The two files carry different content
+  for 0x164-0xFFFF, so the last file written wins. [FILE]
+- 0x25 (MCU file only) and its 0x20 chunks: see section 4.
+
+### 2.4 Loader and algorithm files
+
+| File | Type | Name | Notes |
+| --- | --- | --- | --- |
+| w2_2nd.fia | A0 | WD2 BT2 | D4 0082, 3217 bytes |
+| w3_2nd.fia | A0 | WD2 BT2 | D4 1080 1081, 3259 bytes |
+| w2_amd.fia / w3_amd.fia | A1 | WD2 ALGORITHM | AMD flash (the N-Gage has three AMD parts) |
+| w2_amd_b.fia / w3_amd_b.fia | A1 | WD2 & BT ALGORITHM | AMD flash plus Bluetooth module |
+| w2_intel, w2_st_i, *_int_b, *_st_ib | A1 | WD2 (& BT) ALGORITHM | other flash makers |
+| w2_cbusb.fia / w3_cbusb.fia | A1 | WD2 CBUS BT | used by the QD image for its Bluetooth module (QD C3 lists it) |
+| algerase.fia | A1 | ERASE | 8 bytes, a command marker, no code |
+| version.fia | A0 | UPD PACK VERSION | package version |
+
+- fpsxupd.ini lists the order: secondary boot files first (algerase, u_2nd, w2_2nd,
+  w3_2nd, ...), then algorithm files. This is the Nokia FPS-10/FPS-20 prommer layout;
+  UFS reuses Nokia's files. [FILE]
+- D8/DB fields are version stamps (FileMode=Version compares them). [HYP]
+- The WD2 loaders and algorithms are encrypted: after the plain 32-byte memory set-up
+  block their payload has entropy 7.93-7.99 bits per byte, no strings, no code.
+  (The older DCT4 "DCTR" and DCTL loaders in the same folder are plain Thumb code.) [FILE]
+  So the UPP_WD2 boot ROM decrypts (and probably authenticates) the secondary loader
+  with a key inside the chip. [HYP, strong]
+
+## 3. The flashing sequence, as far as the files show it
+
+1. Cable: Vbat, BSI 68K (box IBI pin pulls up), FBUS RX/TX, MBUS, VPP on the pads.
+   The phone is powered by the box, not the key (it stays off after flashing). [FILE tips, HYP details]
+2. Boot ROM in the UPP_WD2 runs before any flash code, talks to the box on FBUS/MBUS,
+   reports its ASIC ID (0082 or 1081 expected on an N-Gage). [OPEN: bytes, baud]
+3. Box sends the secondary loader ("WD2 BT2", w2_2nd or w3_2nd chosen by ASIC ID).
+   It begins with the memory controller block that the boot ROM most likely applies.
+   The rest is encrypted. [HYP]
+4. Loader reports the flash IDs; box picks the algorithm (w2_amd.fia for AMD) and
+   sends it. [HYP]
+5. Box erases the C8 areas, then streams the 0x14 blocks; the algorithm programs them
+   and checks the checksums. MCU file first, then the language pack (which rewrites
+   the first 64 KB of chip 0 and 0x00700000 / 0x04730000). [FILE layout, HYP order]
+6. Bluetooth: for the "& BT" algorithm the box also sends the 0x25 payload, which is
+   programmed into the BT module (section 4). [HYP]
+7. Phoenix data (NEM_4.ini): MTC ModeTransitionTimeOut 30000 ms, AfterFlashDelay
+   12000 ms after the language pack, factory set with 120 s time-out, mode change to
+   mode 5 with 30000 ms delay. These are the timings after flashing, in normal mode. [FILE]
+
+## 4. Surprise: the 0x25 block is the Bluetooth module firmware
+
+HARDWARE.md says the 0x25 block is "the flash loader the phone's boot ROM runs". The
+contents say otherwise: [FILE]
+
+- 0x2DD94 bytes (187,796), ARM code linked at address 0, peripherals at 0x00060700,
+  RAM and stacks at 0x00040000-0x00046F50. That is not the UPP_WD2 memory map
+  (peripherals 0x0C1xxxxx, SDRAM 0x0A000000).
+- Strings: "bt_hw_specific/dev_flash.c", "eeprom_emul/dev_eeemu.c",
+  "field_service/loc_task.c", a flash part table "STM28R400CB" (exactly the LRB-2
+  module's flash), "STM59DR008", "AT49SV2003", version "FLL_01_43_00",
+  "Feature Sets: Base 3 Delta 9".
+- None of this appears in the phone's own flash data (0x14 blocks).
+- The N-Gage QD image (RH2946.0C1) carries the same kind of payload as a 0x21 block of
+  the same length with the same strings; its header names "WD2 CBUS BT" as a second
+  algorithm.
+- nem433.0c1 (V3.30) and nem440.3c1 (V4.03) carry byte-identical copies
+  (MD5 13d03394529ae3443a48f59b37b044f9).
+
+Consequences:
+- The Bluetooth thread may not need a Twister dump for the code: the module's firmware
+  image FLL_01_43_00 is in the MCU file. A dump is still useful for the rest of the
+  512 KB part: the EEPROM emulation sectors (BD address, settings) are per phone. [HYP]
+- HARDWARE.md and `ngage-emu install` describe the 0x25 block wrongly and should be
+  corrected.
+- The 0x25 header (25 03 32 32 98 26 00 02 DD 94 63 55 7D 01 56) holds the length at
+  offset 6; the other bytes are not a plain CRC32 or byte sum of the payload. Unknown.
+
+## 5. Consequences for the emulator's flashing-mode item
+
+- A real boot-ROM stand-in cannot run Nokia's real secondary loader or algorithm: they
+  are encrypted for the chip. Options:
+  a) a high-level stand-in: the emulator plays boot ROM + loader + algorithm itself and
+     speaks their FBUS protocol to the flashing tool, programming its flash model from
+     the received 0x14 blocks with the AMD command timings it already models;
+  b) obtain the decrypted loader (e.g. dump on-chip RAM after the boot ROM loaded it,
+     on a real phone during a flash). Much harder.
+  Option a) is the accurate-at-the-wire choice; it needs the protocol from a capture.
+- The service cable option needs: BSI 68K, IBI power-on pulse, VPP; and the boot ROM
+  ignores the flash entirely in this mode.
+- Flash times: the emulator already models sector erase 0.4 s typical; the data sheet
+  word program time and the algorithm's buffer size set the programming speed. Total
+  program size for V4.03: about 18.5 MB of 0x14 data plus 1.3 MB language pack.
+
+## 6. What still needs a captured real flash session
+
+Answered since by the USB capture (section 8) and UFS's unpacked code (section
+9), except item 5 (Bluetooth payload) and exact wire timing. The list is kept as
+it was written.
+
+Easiest capture: since the box is an FTDI device, USBPcap + Wireshark on the PC
+records every byte UFS sends and receives (and the bit-mode changes that drive VPP and
+power), with no wiring. A logic analyser on FBUS RX/TX/MBUS/VPP gives the wire timing
+on top.
+
+1. Boot ROM handshake: what the box sends after the IBI pulse, at which baud rate on
+   FBUS or MBUS, and the ASIC ID reply format.
+2. Secondary loader upload: framing, chunk size, acknowledgements, any baud change.
+3. Loader to algorithm: flash ID report, algorithm upload, baud change.
+4. Erase and program commands: format, which header fields (C8, CD-D1, D3) are sent,
+   how the 0x14 blocks travel, per-block acknowledge and timing.
+5. How the 0x25 Bluetooth payload is sent and programmed, and how long it takes.
+6. Total timings: erase per area, program per block, end of session, power-off.
+7. VPP: whether UFS switches it on at all for NEM-4 (AMD parts do not need it).
+
+Safety: a capture on a "Check" or "Read" operation alone (no write) already gives
+steps 1-3 and the flash IDs without touching the phone's flash.
+
+## 7. First real flash log (Michael's phone, 2026-12-21)
+
+UFS log of a flash attempt with the MCU file nem440.3c1 and the PPM file nem440.303:
+
+- Run with UFS speed set to Slow. An earlier try failed the first boot step with "1st Boot Err: Bad Resp UPP, 03 00 00 72"; Michael says that was a bad cable contact, not the speed setting. So a garbled boot ROM reply looks like that.
+- "1st Boot Ok, WD2 STARSHIP, UPP: 0082": the boot ROM reports ASIC ID 0x0082, so
+  UFS used the w2 loader.
+- Flash IDs read by the loader: chip 0 (0x00000000) and chip 1 (0x02000000) answer
+  0001 257E, named "Amd 29BDS643GT". This confirms the device ID the emulator answers
+  (it was [HYP] in HARDWARE.md). Chip 2 (0x04000000) answered 2502 0040 on this phone
+  and has no name, see below.
+- Algorithm: s2_amd_b.fia, version 4.20.0 (not w2_amd_b.fia). "s2" is the Starship
+  (N-Gage) algorithm with Bluetooth, matching the image's C3 name
+  "STARSHIP & BT ALGORITHM".
+- "Algorithm Ok", then UFS reads a phone ID (MSID) and computes an FAID from it.
+- Erase per C8 area: 0x0-0xFFFF under 1 s; 0x10000-0x6FFFFF (112 sectors of 64 KB)
+  1:28; 0x02000000-0x023FFFFF (64 sectors) 0:45. That is about 0.70-0.79 s per 64 KB
+  sector, end to end, including any protocol time. The data sheet's typical is 0.4 s.
+- 0x04000000-0x046B4FFF failed at once: "Erasing Error: 10, at 0x04000000-0x0401FFFF,
+  940207". Error 10 and 940207 are not decoded.
+
+On this phone chip 2 (D313) answers with a wrong ID and refuses the erase. A wrong
+ID points to a chip that is in an odd state (a reset or power cycle should clear it)
+or a hardware fault on that chip (its chip enable, its write-protect line GENIO 27,
+solder joints). [HYP]
+
+Second dead phone, same day: identical result. UPP 0082, chips 0 and 1 0001 257E,
+chip 2 2502 0040, s2_amd_b.fia 4.20.0, areas 1-3 erased (1:20 and 0:47), then the same
+"Erasing Error: 10, at: 0x04000000-0x0401FFFF, 940207". Two phones with the same
+chip 2 answer make a random hardware fault unlikely. Note the failing range is 128 KB,
+twice the chip's 64 KB sector: the algorithm seems to treat the unknown chip 2 with a
+different geometry or command set. [HYP] Open: what a working N-Gage reports for Fl2.
+
+## 8. USB capture of UFS sessions (UFS3-root.pcap, 2026-12-21)
+
+Captured with usbmon (link type 220), about 35 minutes, several flash attempts. The
+Twister is an FTDI chip in front of the box's own microcontroller (it answers with
+"UFxBoot V2.2 (c) SarasSoft 2003" and "UFS_USB V2.6 (c) SarasSoft 2005"). The PC
+talks a box command protocol; the box talks to the phone. [FILE: capture]
+
+### 8.1 PC to box link
+
+- FTDI baud divisor 0x4138 (9600) for the first box identification, 0x001A
+  (115385, nominal 115200) for box set-up, 0x0001 (2 Mbaud) while flashing.
+- Every box reply ends with 0x72. Box identification uses single-byte commands
+  (0x3F, 0x54, 0x56, 0x53, 0x41 ...) and 5-byte 0x44 commands whose answers look
+  random: very likely the smart card or box authentication. [HYP]
+- Power and line control: 0x68 01 / 0x68 00, 0x66, 0x67, then the box answers
+  0xA5 with 0xC3.
+
+### 8.2 Box commands that reach the phone
+
+- 0x62 FF 02 93: first boot step. Good phone answers 92 00 82 (then box 72): 0x0082
+  is the ASIC ID UFS prints. With a bad contact the answer was 03 00 00 72, which UFS
+  printed as "Bad Resp UPP". [FILE]
+- 0x74, 4 byte length (top bit set on the first), then bytes for the phone.
+  Secondary loader: FF FF FF, u16 BE length 0x0C68, then the image's CB field (32
+  bytes) in place of the loader file's own 32-byte prefix, then the rest of
+  w2_2nd.fia unchanged. So CB is the per-image set-up block the loader expects. [FILE]
+- 0x77 FF xx 00 00 nn: read nn bytes / status from the phone. 77 FF 40 00 00 00
+  polls (answers C3/E3/A3/83 then 72).
+- After the loader: the phone reports 0x35 bytes of flash information, 9 bytes per
+  chip select (CS byte 00/02/04/06, then 8 bytes):
+  00: 01 00 7E 25 02 25 40 00 / 02: same / 04: same / 06: 00 00 01 00 00 00 00 00
+  So all three chips answer the SAME ID words (LE 0001, 257E, 2502, 0040) on this
+  phone, and chip select 6 is empty. [FILE]
+- Algorithm upload (0x74, 25,448 bytes = s2_amd_b.fia payload): UFS replaces the
+  first 66 plain bytes: the 32-byte CB block, then a chip table of u16 + three 8-byte
+  entries + an 8-byte terminator (the file's template holds 0001/22D1 and FFFFFFFF).
+  The algorithm also carries a plain part table, including an entry for 0001/257E.
+- What UFS 2.0.3 put in that table on this phone:
+  02 00 | 01 00 7E 25 02 25 40 00 | 01 00 7E 25 02 25 40 00 |
+  02 25 40 00 06 00 00 01 | 00 00 FF FF FF FF FF FF
+  The third entry is copied from the wrong offset of the phone's report (4 bytes
+  late), which is exactly the "Fl2 ... 25020040" UFS prints. [FILE]
+- Then: D3 signature (64 bytes) sent as message 17, message 16 that returns the
+  MSID, message 1B with the "Encoded FAID", then erase commands 0x12, start u32 BE, end u32 BE, checksum,
+  in 128 KB steps, each followed by 04 FF and a status read 77 FF B4 00 00 03:
+  94 00 FF = OK. For 0x04000000-0x0401FFFF the phone answered 94 02 07, the
+  "940207" UFS prints.
+
+### 8.3 Conclusion for the dead phones [HYP, strong]
+
+The phone's own report shows chip 2 answering like chips 0 and 1. UFS 2.0.3 builds
+the algorithm's chip table wrongly for the third chip, so the algorithm cannot erase
+it. That would brick every NEM-4 that UFS 2.0.3 flashes with s2_amd_b.fia after
+erasing chips 0 and 1, which fits how Michael's phones died. The hardware is most
+likely fine. Fixes: another flasher or UFS version that builds the table correctly,
+or our own flasher using the protocol above with a correct third entry.
+
+Good phone, "Rd PM" with "Read PM Absolute": UFS reads 0x007F0000-0x007FFFFF (the PM
+is at the top 64 KB of chip 0, as the emulator already assumes) and fails with
+"Fail: 18, Protected Area" at 0x007F0000. The log shows no Fl lines. Nothing was
+written.
+
+## 9. Our own flasher, ngflash: confirmed results (2026-12-21)
+
+ngflash (flashing/ngflash, Python) replaces UFS for NEM-4. The parts the capture
+did not show were read from UFS's own code: a memory dump of UFS running on the
+XP machine (`ntsd`, then `.dump /f c:\ufs.dmp`), where the code is already
+unpacked. Addresses below are in that dump (base 0x400000).
+
+### 9.1 Root cause confirmed [TESTED]
+
+With a correct third chip table entry, the erase of dead phone A passed all 143
+steps, including 0x04000000-0x0401FFFF (chip 2), each answering 94 00 FF. So the
+dead phones were bricked by UFS 2.0.3's chip table, not by hardware.
+
+### 9.2 Session order [TESTED]
+
+Boot ROM hello, loader, flash report, algorithm (corrected chip table), message
+17 (D3 signature), message 16 (MSID), message 1B (FAID), then for each file:
+erase its C8 areas, program its 0x14 blocks. Finally message 18 (P_Data).
+Every message must wait for status E3 first, or it is lost.
+
+### 9.3 Programming a 0x14 block (routine 0x4A5BC6) [TESTED]
+
+One box command per block:
+
+    7D M 00 0A 00 | 10-byte 0x14 header from the file | 01 L2 M L1 L0 C2 | data | 5A
+
+L = data length + 1 (24 bit, big endian), M = 0x7D at the speed used here. The
+data is copied from the file unchanged. The box answers status + 72; the status
+must have 0x80 set. If 0x40 is clear, poll 77 FF 40 until it is set (UFS gives
+up after 3000 polls, "Not Rdy"). Bluetooth blocks 0x25 and 0x20 are skipped
+by default. MCU and PPM files both contain the first 64 KB sector with a few
+different bytes (checksums and a PPM table at 0x8F00); erasing per file lets
+the PPM's version stand, and the phone boots with it.
+
+### 9.4 After the last block: P_Data (routine 0x4A28A8) [TESTED]
+
+UFS sends this by default (unless options at 0x55AB3C/0x55AB40 are set):
+wait for status bit 0x40, send 74 22 00 00 02 18 FF (message 18, no
+parameters), wait until bit 0x40 clears (at most 1000 polls), read one byte
+of register 0x2A (77 FF 2A 00 00 01); it read 00 on phone A, status A3.
+Errors are "Per 0" to "Per 3". Without
+this step phone A stayed completely dark after a full, error-free flash; with
+it (sent alone afterwards) the phone booted.
+
+### 9.5 FAID from MSID (routine 0x48C6C8) [TESTED]
+
+The FAID is a function of the MSID alone. k = MSID[0] - 0x81 picks one of four
+12-byte keys; MSID[1..12] is decrypted with it by a 96-bit, 11-round block
+cipher similar to 3-Way (0x48C51C: key and round constant add, linear mix,
+rotations by 10 and 31 bits, non-linear step, final byte and bit reversal).
+j = decoded[8] - 0xA5 picks one of 11 mix values, which XORed with decoded
+bytes 4..7 gives the second key. Decoded bytes 0..3 are XORed with 17 CA 60 89,
+bytes 4..11 cleared, and the result encrypted with the second key: that is the
+FAID. Ported to ngflash/faid.py and checked against UFS's code (run in an
+emulator) for both known phones, random MSIDs and random cipher inputs.
