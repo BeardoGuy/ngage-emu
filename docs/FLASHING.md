@@ -8,7 +8,7 @@ phone that UFS 2.0.3 had bricked (2026-12-21). How to use the flasher:
 
 Tags: [FILE] read directly from a file in the package, checked with a script.
 [HYP] inference, not yet confirmed. [OPEN] needs a captured real flash session.
-[TESTED] confirmed on a real phone with ngflash.
+[TESTED] confirmed on a real phone with ngflash. [EMU] checked in the emulator.
 
 ## 1. What the package can and cannot tell us
 
@@ -327,3 +327,38 @@ bytes 4..7 gives the second key. Decoded bytes 0..3 are XORed with 17 CA 60 89,
 bytes 4..11 cleared, and the result encrypted with the second key: that is the
 FAID. Ported to ngflash/faid.py and checked against UFS's code (run in an
 emulator) for both known phones, random MSIDs and random cipher inputs.
+
+## 10. What a changed firmware image must pass (2026-12-21)
+
+Found while writing tools/ngflash/fwtool.py; all checked with the files and,
+where stated, in the emulator.
+
+- Flash sector 0 starts with the Symbian ROM header (EKA1 TRomHeader): jump
+  table, then at 0x84 the build time (64-bit), 0x8C ROM base 0x50000000,
+  0x90 ROM size 0x011C0000, 0x94 root directory, 0x98/0x9C kernel data,
+  0xA0/0xA4 primary and secondary file, 0xA8 iCheckSum. The language pack's
+  copy of sector 0 has its own build time, iCheckSum and coded-area key and
+  is the one the phone keeps. [FILE] iCheckSum is not the plain 32-bit word
+  sum of the image; nothing found reads it. [OPEN]
+- ROM check table at 0x8F00, entries {u32 start, u32 end inclusive, MD5}
+  in ROM addresses: 0x8F00 the language pack (ROM 0x51230000 on = flash
+  0x04730000-0x047FFFFF, then 0x00700000 on), 0x8F18 the main image
+  (0x50009000-0x511B4FFF; ROM 0x50000000 = flash 0-7 MB, then
+  0x02000000-0x023FFFFF, then 0x04000000 on). The MCU file leaves the first
+  entry blank. Both MD5s reproduce over the decoded image. [FILE] A changed
+  image with the old MD5 stops in the bootstrap and the UEM watchdog switches
+  the phone off after 32 s; with updated MD5s it boots to the Nokia screen.
+  [EMU]
+- The coded DSP area (flash 0xA000-0x2B2FFF, header at 0x174) codes the
+  same way under the MCU's and the V4.03 language packs' key words. V4.33
+  uses another coding; its MD5 does not match with V4.03's tables. [FILE]
+- D3 (64 bytes per file) is sent to the algorithm as message 17 before the
+  erase. Whether it is checked against the data is unknown. [OPEN] A cheap
+  test: send a changed D3 in an ngflash msid run (writes nothing) and see if
+  the algorithm still acknowledges it.
+- Block 0x25 (Bluetooth firmware): header 25 | 03 32 32 98 | 26 | 00 02 DD 94
+  (u32 size 187796) | 63 55 7D 01 56; its check bytes are not decoded. 0x20
+  chunks: u32 length, then 0xFF minus the sum of the length bytes, then data.
+  [FILE]
+- Some language packs end their last C8 range one byte before the end of
+  their last block (0x0075DFFE for a block ending at 0x0075DFFF). [FILE]

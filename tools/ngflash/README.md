@@ -99,3 +99,46 @@ ROM hello.
 
 - No read-back verify after programming yet.
 - Bluetooth blocks (0x25, 0x20) are skipped, as UFS does by default.
+
+## Planned (scheduled for later)
+
+- Format the user area: erase the C: drive's flash file system region
+  (from 0x02400000, not in the firmware files), for example to cure a white
+  screen from a full C:. Still to check: the exact range, and whether the
+  phone then formats a fresh C: by itself.
+- Dump images: read flash areas back into files (a full backup before
+  flashing, the C: drive, the PM). Needs a read command in the algorithm;
+  UFS's "Rd PM" shows one exists, its message is not decoded yet.
+- Flashing without the Twister box and flashing the emulator, see
+  docs/ACCURACY.md (service mode).
+
+## fwtool: unpack and repack firmware files
+
+    py fwtool.py info   nem440.3c1
+    py fwtool.py unpack nem440.3c1 mcu
+    py fwtool.py unpack nem440.303 ppm
+    (edit mcu\area_*.bin or ppm\area_*.bin)
+    py fwtool.py pack   mcu nem440.3c1 --with ppm
+    py fwtool.py pack   ppm nem440.303 --with mcu
+
+unpack writes the header fields and block layout (manifest.json), one file
+per programmed area with the flash contents as the phone holds them (the
+MCU file's coded DSP area decoded, V4.03 only) and the Bluetooth module
+firmware (bt.bin). pack rebuilds the file in the original block layout and
+fixes the block checksums, codes the DSP area again and updates the
+bootstrap's ROM check MD5s in sector 0. After changing the MCU file, repack
+and flash both files: the phone keeps the language pack's sector 0, which
+holds the main image's MD5 too.
+
+Checked: every NEM-4 file at hand (MCU 4.03 and 4.33 and their language
+packs) packs back byte for byte. A changed V4.03 image (one string in the
+ROM) repacked this way boots in the emulator to the Nokia screen; the same
+change without the MD5 update stops in the bootstrap and the UEM watchdog
+switches the phone off after 32 s, as the ROM check predicts.
+
+Not yet known, kept as they were: D3 (64 bytes UFS sends as message 17;
+unknown whether the algorithm checks it against the data), the Symbian ROM
+header checksum at 0xA8 (nothing found that reads it), the Bluetooth block's
+header checksum (a changed bt.bin is refused), and V4.33's DSP area coding
+(its MD5s are not updated). Test a changed image in the emulator before
+flashing it to a phone.
