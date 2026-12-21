@@ -27,6 +27,10 @@ and UFS's unpacked code; the protocol is described in
   Then the P_Data step (message 18) that UFS sends after the last block;
   without it the phone stays dark. For dead phones only. Asks yes first.
 - `finish`: only the P_Data step, for a phone flashed without it.
+- `format` (new, not yet run on a phone): erases the C: drive, flash
+  0x02400000-0x027EFFFF, so the phone formats it at the next start. For a
+  white screen from a full C:. All files on C: are lost; the firmware, the
+  PM and ENOS's settings (0x027F0000 on) are left alone.
 - `progtest`: the experiment used to find the block format.
 
 ## MSID and FAID
@@ -102,10 +106,6 @@ ROM hello.
 
 ## Planned (scheduled for later)
 
-- Format the user area: erase the C: drive's flash file system region
-  (from 0x02400000, not in the firmware files), for example to cure a white
-  screen from a full C:. Still to check: the exact range, and whether the
-  phone then formats a fresh C: by itself.
 - Dump images: read flash areas back into files (a full backup before
   flashing, the C: drive, the PM). Needs a read command in the algorithm;
   UFS's "Rd PM" shows one exists, its message is not decoded yet.

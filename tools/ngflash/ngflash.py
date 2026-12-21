@@ -11,6 +11,8 @@ Commands (phone on the flash cable, UFS closed):
          files, then the P_Data step (message 18) as UFS does. DESTROYS the
          phone's firmware. For dead phones only.
   finish msid, FAID, then only the P_Data step (message 18).
+  format msid, FAID, then erase the C: drive (0x02400000-0x027EFFFF) so the
+         phone formats it at the next start (white screen from a full C:).
 
 The FAID is computed from the MSID the phone reports (faid.py, ported from
 UFS), so --msid and --faid are optional. If given, they are checked against
@@ -590,6 +592,39 @@ def cmd_erase(args):
         s.close()
 
 
+# The C: drive: [DEV] the kernel maps virtual 0x59800000 to flash 0x02400000
+# (HARDWARE.md); [ROM] its flash driver erases up to the 64 KB sector at
+# 0x7E0000 of that chip, and ENOS keeps its settings in the 16 KB boot
+# sectors above (0x027F0000-0x027FFFFF), which are left alone here. The PM
+# is on the other chip (0x007F0000). [ROM] EStart formats C: when it cannot
+# mount it (ACCURACY.md); an erased C: is what a freshly installed emulator
+# starts with, and it boots.
+USER_AREA = (0x02400000, 0x027EFFFF)
+
+
+def cmd_format(args):
+    """Erase the C: drive (user area) so that the phone formats it at the
+    next start: the fix for the white screen of a full C:. Leaves the
+    firmware, the PM and ENOS's settings alone."""
+    check_files(args, (os.path.join(args.files, ALGORITHM),))
+    parse_ids(args)
+    steps = erase_steps([USER_AREA])
+    print("format: erases the C: drive, flash 0x%08X-0x%08X, in %d steps; all files on C: are lost" % (USER_AREA[0], USER_AREA[1], len(steps)))
+    if not confirm(args.yes, "This ERASES everything stored on the phone's C: drive."):
+        raise BoxError("nothing erased (type yes at the question, or add --yes)")
+    s = Session(args, "format")
+    try:
+        s.open()
+        rec = s.probe()
+        unlock(s, args, rec)
+        t0 = time.time()
+        for st, en in steps:
+            s.erase_step(st, en)
+        s.log("C: erased: %d steps in %.1f s" % (len(steps), time.time() - t0))
+    finally:
+        s.close()
+
+
 def cmd_progtest(args):
     """Experiment: find how the algorithm takes flash data. Erases 0x0-0xFFFF
     (as UFS does first), then sends the first image block (address 0, 300
@@ -732,6 +767,7 @@ def main():
         "progtest": sub.add_parser("progtest", help="EXPERIMENT: erase 0-FFFF and program the first block"),
         "flash": sub.add_parser("flash", help="ERASES and programs the images (dead phones only)"),
         "finish": sub.add_parser("finish", help="only the after-flash step (message 18, P_Data)"),
+        "format": sub.add_parser("format", help="ERASES the C: drive (user area), for a white screen from a full C:"),
     }
     fa = sub.add_parser("faid", help="compute the FAID for one or more MSIDs (offline)")
     fa.add_argument("msids", nargs="+", help="MSID, 26 hex digits")
@@ -742,7 +778,7 @@ def main():
         pr.add_argument("--backend", choices=("auto", "d2xx", "winusb"), default="auto", help="USB transport (default auto: d2xx, then WinUSB)")
         pr.add_argument("--dll", help="D2XX DLL for --backend d2xx (default ftd2xx.dll)")
         pr.add_argument("--log", help="log file name")
-    for name in ("erase", "progtest", "flash", "finish"):
+    for name in ("erase", "progtest", "flash", "finish", "format"):
         e = cmds[name]
         e.add_argument("--msid", help="optional: expected MSID, checked before anything is written")
         e.add_argument("--faid", help="optional: expected FAID (computed from the MSID if left out), checked before writing")
@@ -755,6 +791,7 @@ def main():
     f.add_argument("--no-p-data", action="store_true", help="leave out the after-flash step (message 18) that UFS sends")
     f.add_argument("--skip-erase", action="store_true", help="program without erasing first (flash already erased)")
     cmds["finish"].add_argument("--yes", action="store_true", help="do not ask")
+    cmds["format"].add_argument("--yes", action="store_true", help="do not ask")
     e = cmds["erase"]
     e.add_argument("--ppm", "--image", dest="image", action="append", help="PPM or other image file whose areas to erase too (name or path)")
     e.add_argument("--yes-erase", action="store_true", help="really erase (without it, only lists the steps)")
@@ -763,7 +800,7 @@ def main():
     try:
         if args.cmd != "faid":
             resolve_files(args)
-        {"faid": cmd_faid, "probe": cmd_probe, "msid": cmd_msid, "erase": cmd_erase, "progtest": cmd_progtest, "flash": cmd_flash, "finish": cmd_finish}[args.cmd](args)
+        {"faid": cmd_faid, "probe": cmd_probe, "msid": cmd_msid, "erase": cmd_erase, "progtest": cmd_progtest, "flash": cmd_flash, "finish": cmd_finish, "format": cmd_format}[args.cmd](args)
     except BoxError as err:
         print("ERROR:", err)
         sys.exit(1)

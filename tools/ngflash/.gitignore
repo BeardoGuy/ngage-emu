@@ -3,3 +3,4 @@
 NEM-4/
 *.log
 __pycache__/
+tmp/
