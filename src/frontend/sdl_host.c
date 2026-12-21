@@ -642,6 +642,11 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
     Uint64 next_frame_ns, title_ns, start_ns, t;
     double title_emu_ns = 0.0;
     int scale = opt->scale > 0 ? opt->scale : 1;
+    /* LCD-only mode (small SBC displays): no bezel, the picture is the 176x208 screen. */
+    const int lcd = opt->lcd_only || opt->lcd_fit;
+    const int view_w = lcd ? NG_LCD_W : FRAME_W, view_h = lcd ? NG_LCD_H : FRAME_H;
+    const SDL_RendererLogicalPresentation fit_mode =
+        opt->lcd_fit ? SDL_LOGICAL_PRESENTATION_LETTERBOX : SDL_LOGICAL_PRESENTATION_INTEGER_SCALE;
     int code = 0, running = 1, fullscreen = 0, render_error = 0;
     NgInput input;
     Sound snd;
@@ -654,7 +659,7 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         ng_log(NG_LOG_ERROR, "SDL_Init: %s", SDL_GetError());
         return 1;
     }
-    if (!SDL_CreateWindowAndRenderer("ngage-emu", FRAME_W * scale, FRAME_H * scale,
+    if (!SDL_CreateWindowAndRenderer("ngage-emu", view_w * scale, view_h * scale,
                                      SDL_WINDOW_ALWAYS_ON_TOP | SDL_WINDOW_RESIZABLE | (opt->fullscreen ? SDL_WINDOW_FULLSCREEN : 0), &win, &ren)) {
         ng_log(NG_LOG_ERROR, "SDL window: %s", SDL_GetError());
         SDL_Quit();
@@ -662,8 +667,11 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
     }
     /* No vsync: the window's thread paces itself below. */
     SDL_SetRenderVSync(ren, 0);
+    if (lcd) {
+        SDL_HideCursor();
+    }
     /* In a window, fit the whole frame at an integer scale. */
-    if (!SDL_SetRenderLogicalPresentation(ren, FRAME_W, FRAME_H, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE)) {
+    if (!SDL_SetRenderLogicalPresentation(ren, view_w, view_h, fit_mode)) {
         ng_log(NG_LOG_ERROR, "render presentation: %s", SDL_GetError());
         SDL_DestroyRenderer(ren);
         SDL_DestroyWindow(win);
@@ -673,7 +681,13 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
     SDL_SetDefaultTextureScaleMode(ren, SDL_SCALEMODE_NEAREST);
     tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB4444, SDL_TEXTUREACCESS_STREAMING, NG_LCD_W, NG_LCD_H);
     SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
-    frame = load_frame(ren, &screen);
+    frame = lcd ? NULL : load_frame(ren, &screen);
+    if (lcd) {
+        screen.x = 0.0f;
+        screen.y = 0.0f;
+        screen.w = NG_LCD_W;
+        screen.h = NG_LCD_H;
+    }
     /* Gamepads already plugged in arrive as GAMEPAD_ADDED events too. */
     ng_input_init(&input);
     ng_log(NG_LOG_INFO, "controls: run \"ngage-emu keys\" for the layout");
@@ -733,8 +747,8 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         }
         if (fullscreen != !!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)) {
             fullscreen = !fullscreen;
-            if (!SDL_SetRenderLogicalPresentation(ren, FRAME_W, FRAME_H,
-                                                  fullscreen ? SDL_LOGICAL_PRESENTATION_DISABLED : SDL_LOGICAL_PRESENTATION_INTEGER_SCALE)) {
+            if (!SDL_SetRenderLogicalPresentation(ren, view_w, view_h,
+                                                  fullscreen && !lcd ? SDL_LOGICAL_PRESENTATION_DISABLED : fit_mode)) {
                 ng_log(NG_LOG_ERROR, "render presentation: %s", SDL_GetError());
                 render_error = 1;
                 break;
@@ -763,7 +777,7 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         }
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
-        if (fullscreen) {
+        if (fullscreen && !lcd) {
             int width, height;
             SDL_FRect frame_dst, screen_dst;
             if (!SDL_GetCurrentRenderOutputSize(ren, &width, &height)) {

@@ -104,6 +104,8 @@ static void usage(void)
             "  --cycles N       stop after N CPU cycles\n"
             "  --scale N        window scale of the 640x480 frame (default 1)\n"
             "  --fullscreen     start fullscreen (F11 toggles while running)\n"
+            "  --lcd-only       show only the phone's screen, no bezel (small displays)\n"
+            "  --lcd-fit        like --lcd-only, stretched to fill the display\n"
             "  --app FILE       stage and start an .exe or .app on the emulated card\n"
             "  --recognizer FILE  boot recognizer for --app (or $NGAGESDK/lib/ngagelink/ngagelink.mdl)\n"
             "  --imei IMEI      use this IMEI for this run only (otherwise a GSM modem's,\n"
@@ -1744,6 +1746,10 @@ static int cmd_run(int argc, char **argv)
             fresh = 1;
         } else if (!strcmp(argv[i], "--fullscreen")) {
             opt.fullscreen = 1;
+        } else if (!strcmp(argv[i], "--lcd-only")) {
+            opt.lcd_only = 1;
+        } else if (!strcmp(argv[i], "--lcd-fit")) {
+            opt.lcd_fit = 1;
         } else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) {
             opt.max_cycles = strtoull(argv[++i], NULL, 0);
         } else if (!strcmp(argv[i], "--scale") && i + 1 < argc) {
