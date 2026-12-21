@@ -124,11 +124,20 @@ add_library(ngcore STATIC
 target_include_directories(ngcore PUBLIC src/core)
 target_compile_options(ngcore PRIVATE ${NGEMU_WARN})
 
+# btwsl.c builds tools/bthci.c inside WSL, from this copy of its source.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/bthci.c)
+file(READ tools/bthci.c NGEMU_BTHCI HEX)
+string(REGEX REPLACE "(..)" "0x\\1," NGEMU_BTHCI "${NGEMU_BTHCI}")
+file(CONFIGURE OUTPUT generated/bthci_src.h
+  CONTENT "static const unsigned char bthci_src[] = {${NGEMU_BTHCI}};\n" @ONLY)
+set_source_files_properties(src/frontend/btwsl.c PROPERTIES INCLUDE_DIRECTORIES
+  ${CMAKE_CURRENT_BINARY_DIR}/generated)
+
 # Command-line frontend with the SDL3 backend.
 add_executable(ngage-emu src/frontend/main.c src/frontend/sdl_host.c src/frontend/input.c
   src/frontend/card.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/nokiadat.c src/frontend/aaruimg.c
   src/frontend/crash.c src/frontend/gdbstub.c src/frontend/gdbnet.c
-  src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c)
+  src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c src/frontend/btwsl.c)
 target_link_libraries(ngage-emu PRIVATE ngcore SDL3::SDL3-static SDL3_net::SDL3_net-static)
 if(WIN32)
   target_link_libraries(ngage-emu PRIVATE setupapi winusb) # serial.c: listing the serial ports; bthost.c: USB Bluetooth
@@ -257,7 +266,7 @@ add_test(NAME ngcore-tests COMMAND ngcore-tests)
 # Input mapping tests (keyboard/gamepad to N-Gage keys; needs SDL, no window).
 add_executable(ngfront-tests tests/test_input.c src/frontend/input.c
   tests/test_card.c src/frontend/card.c src/frontend/aaruimg.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/nokiadat.c
-  tests/test_modem.c tests/test_bthost.c src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c)
+  tests/test_modem.c tests/test_bthost.c src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c src/frontend/btwsl.c)
 target_include_directories(ngfront-tests PRIVATE src/frontend)
 target_link_libraries(ngfront-tests PRIVATE ngcore SDL3::SDL3-static SDL3_net::SDL3_net-static)
 if(WIN32)
@@ -270,7 +279,7 @@ add_test(NAME ngfront-tests COMMAND ngfront-tests)
 add_executable(ngsetup-tests tests/test_setup.c src/frontend/sdl_host.c src/frontend/input.c
   src/frontend/card.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/nokiadat.c src/frontend/aaruimg.c
   src/frontend/crash.c src/frontend/gdbstub.c src/frontend/gdbnet.c
-  src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c)
+  src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c src/frontend/btwsl.c)
 target_include_directories(ngsetup-tests PRIVATE src/frontend)
 target_link_libraries(ngsetup-tests PRIVATE ngcore SDL3::SDL3-static SDL3_net::SDL3_net-static)
 if(WIN32)

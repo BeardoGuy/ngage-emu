@@ -172,14 +172,15 @@ static void test_bridge(void)
     /* the phone's command waits until the bridge's own are done */
     ng_bt_write(&g_bt, 6, 0, now);
     ng_bt_write(&g_bt, 6, 1, now);
-    CHECK_EQ("bt bridge: reset sent", g_fake.n_sent, 3);
+    CHECK_EQ("bt bridge: reset sent alone", g_fake.n_sent, 1);
+    CHECK_EQ("bt bridge: reset not done yet", g_bt.status & 0x0080u, 0);
+    wait_reset(&now);
+    CHECK_EQ("bt bridge: set up with three commands", g_fake.n_sent, 3);
     CHECK_EQ("bt bridge: HCI_Reset", g_fake.sent[0][1] | g_fake.sent[0][2] << 8, 0x0C03);
     CHECK_EQ("bt bridge: Host_Buffer_Size", g_fake.sent[1][1] | g_fake.sent[1][2] << 8, 0x0C33);
     CHECK_EQ("bt bridge: host ACL length", g_fake.sent[1][4] | g_fake.sent[1][5] << 8, NG_BT_ACL_MAX);
     CHECK_EQ("bt bridge: the module's name", memcmp(g_fake.sent[2], "\x01\x13\x0C\xF8Nokia 3650", 15), 0);
     CHECK_EQ("bt bridge: name command whole", g_fake.sent_len[2], 4 + 248);
-    CHECK_EQ("bt bridge: reset not done yet", g_bt.status & 0x0080u, 0);
-    wait_reset(&now);
     CHECK_EQ("bt bridge: reset done once answered", g_bt.status & 0x0080u, 0x0080u);
     CHECK_EQ("bt bridge: its answers stay out", g_bt.status & 0x0010u, 0);
     /* commands go through; the buffer size is capped */

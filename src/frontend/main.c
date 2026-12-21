@@ -81,7 +81,9 @@ static void usage(void)
             "                                  one port such as COM5 or /dev/ttyUSB0 (kept)\n"
             "  ngage-emu bluetooth [off|WHERE] list the host's Bluetooth controllers; with an\n"
             "                                  argument, set which one the phone's Bluetooth\n"
-            "                                  uses: off (a stand-in, the default), usb or\n"
+            "                                  uses: off (a stand-in, the default), wsl\n"
+            "                                  (Windows, the PC's own, which Windows does\n"
+            "                                  without meanwhile; needs WSL 2 and usbipd), usb,\n"
             "                                  usb:VVVV:PPPP (Windows, a controller bound to\n"
             "                                  WinUSB), hciN (Linux, a controller that is down)\n"
             "                                  or tcp:HOST:PORT (H4 packets over TCP) (kept);\n"
@@ -585,9 +587,8 @@ static int cmd_btaddr(const char *value)
 
 static int cmd_bluetooth(const char *value)
 {
-    char where[96], list[1024], err[256];
+    char where[96], list[1024], name[96], err[256];
     const char *file;
-    NgBtHostLink *link;
     NgBtCpu *module;
     if (value && is_bt_module(value, &file)) {
         if (file) {
@@ -608,7 +609,7 @@ static int cmd_bluetooth(const char *value)
     }
     if (value) {
         if (!value[0] || strlen(value) >= sizeof where) {
-            fprintf(stderr, "ngage-emu bluetooth: give off, module, usb, usb:VVVV:PPPP, hciN or tcp:HOST:PORT\n");
+            fprintf(stderr, "ngage-emu bluetooth: give off, module, wsl, usb, usb:VVVV:PPPP, hciN or tcp:HOST:PORT\n");
             return 1;
         }
         if (!save_setting(BLUETOOTH_FILE, value)) {
@@ -619,9 +620,8 @@ static int cmd_bluetooth(const char *value)
     printf("Bluetooth controllers the phone can use:%s\n%s", ng_bthost_list(list, (int)sizeof list) ? "" : " none",
            list);
     if (ng_bthost_held(list, (int)sizeof list)) {
-        printf("In use by Windows, so not available to the phone:\n%s"
-               "Windows can lend one to the Linux in WSL, which serves it to the emulator, or a second\n"
-               "USB dongle can be bound to WinUSB: see docs/USAGE.md, Bluetooth.\n",
+        printf("In use by Windows, which can lend one to the phone (ngage-emu bluetooth wsl) and has no\n"
+               "Bluetooth meanwhile:\n%s",
                list);
     }
     if (!SDL_strcasecmp(where, "off")) {
@@ -638,13 +638,11 @@ static int cmd_bluetooth(const char *value)
         printf("Bluetooth: the module's own firmware (no radio)\n");
         return 0;
     }
-    link = ng_bthost_open(where, err, (int)sizeof err);
-    if (!link) {
+    if (!ng_bthost_check(where, name, (int)sizeof name, err, (int)sizeof err)) {
         printf("Bluetooth: %s cannot be used: %s (the stand-in is used instead)\n", where, err);
         return 1;
     }
-    printf("Bluetooth: %s\n", ng_bthost(link)->name);
-    ng_bthost_close(link);
+    printf("Bluetooth: %s\n", name);
     return 0;
 }
 

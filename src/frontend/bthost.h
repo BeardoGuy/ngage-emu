@@ -6,6 +6,9 @@
  *   usb            the first USB Bluetooth controller bound to WinUSB
  *                  (Windows; the controller is then the emulator's alone)
  *   usb:VVVV:PPPP  the one with this USB vendor and product id
+ *   wsl            Windows: the PC's own controller, lent to the Linux in
+ *                  WSL 2 while it is open (btwsl.h); wsl:BUSID for the one
+ *                  at this usbipd bus id
  *   hciN           Linux: controller N through the HCI user channel (it
  *                  must be down, and the emulator needs CAP_NET_ADMIN)
  *   tcp:HOST:PORT  H4 packets over a TCP stream (a controller another
@@ -20,6 +23,9 @@ typedef struct NgBtHostLink NgBtHostLink;
 /* Opens the controller named by where. Returns NULL with a reason in err;
  * for "off" returns NULL with err empty. */
 NgBtHostLink *ng_bthost_open(const char *where, char *err, int errlen);
+/* Whether where can be opened, without lending a controller to WSL to find
+ * out; the reason in err if not, its name in name otherwise. */
+int ng_bthost_check(const char *where, char *name, int namelen, char *err, int errlen);
 void ng_bthost_close(NgBtHostLink *l);
 /* The NgBtHost to attach to the module; valid until closed. */
 const NgBtHost *ng_bthost(NgBtHostLink *l);

@@ -127,6 +127,7 @@ drives its module. The controller is the phone's alone while it runs.
 
 ```text
 ngage-emu bluetooth                 # list the controllers the phone can use
+ngage-emu bluetooth wsl             # Windows: the PC's own adapter, see below
 ngage-emu bluetooth usb             # Windows: the first USB controller bound to WinUSB
 ngage-emu bluetooth usb:0A12:0001   # Windows: the one with this USB vendor and product id
 ngage-emu bluetooth hci0            # Linux: controller hci0 (it must be down)
@@ -175,42 +176,42 @@ CAP_NET_ADMIN capability (or as root).
 
 ### The PC's own adapter on Windows, through WSL
 
-Most built-in adapters need their maker's firmware loaded at power-up.
-Linux does that for Intel, Realtek and Broadcom chips, so on Windows the
-Linux in WSL 2 can drive the adapter for the emulator. The driver in
-Windows stays as it is, but while WSL has the adapter, Windows and
-everything connected to it (mouse, headset, controllers) are without
-Bluetooth.
+```text
+ngage-emu bluetooth wsl             # at every start from now on (off ends it)
+ngage-emu run --bluetooth wsl       # for one run
+```
 
-What it takes: WSL 2 with a kernel that has the btusb module (`modinfo
-btusb` in WSL; kernel 6.18.58.1 has it, without MediaTek support),
-and [usbipd-win](https://github.com/dorssel/usbipd-win). An Intel
-8087:0A2B kept the firmware Windows had loaded when it was handed over, so
-WSL needed no firmware file. If `dmesg` in WSL reports a missing one, it
-is in the linux-firmware collection (Debian: firmware-iwlwifi for Intel,
+This lends the PC's own Bluetooth adapter to the phone. The Linux in WSL 2
+drives it, as most built-in adapters need their maker's firmware loaded,
+which Linux does for Intel, Realtek and Broadcom chips. The driver in
+Windows stays as it is, but from start to quit Windows and everything
+connected to it (mouse, headset, controllers) are without Bluetooth.
+Windows has the adapter back when the emulator quits, also after a crash.
+If it should ever stay away: `usbipd detach --all`.
+
+What it takes:
+
+- WSL 2 with a Linux that has a C compiler (`cc`), and a kernel with the
+  btusb module (6.18.58.1 has it, without MediaTek support; `wsl --update`
+  brings the newest).
+- [usbipd-win](https://github.com/dorssel/usbipd-win), and its permission
+  to lend the adapter, once, in a terminal run as administrator:
+  `usbipd bind --busid 1-6`. `usbipd list` shows the adapter's bus id.
+
+With several adapters, `wsl:1-6` takes the one at that bus id.
+
+An Intel 8087:0A2B kept the firmware Windows had loaded, so WSL needed no
+firmware file. If `dmesg` in WSL reports a missing one, it is in the
+linux-firmware collection (Debian: firmware-iwlwifi for Intel,
 firmware-realtek for Realtek).
 
-Once, in the emulator's source folder:
+Tried with that Intel adapter: the emulated phone finds a real N-Gage and
+its name. Pairing and connections have not been tried yet.
 
-```text
-usbipd list                          # find the adapter's BUSID, here 1-6
-usbipd bind --busid 1-6              # as administrator, if not "Shared" yet
-wsl gcc -O2 -o bthci tools/bthci.c
-```
-
-Each time:
-
-```text
-wsl -u root modprobe -a vhci-hcd btusb
-usbipd attach --wsl --busid 1-6      # Windows loses Bluetooth
-wsl -u root ./bthci hci0             # leave it running
-ngage-emu run --bluetooth tcp:127.0.0.1:9254
-usbipd detach --busid 1-6            # Windows has Bluetooth again
-```
-
-bthci serves the controller on this PC only. Tried with an Intel
-8087:0A2B: the emulated phone finds a real N-Gage and its name. Pairing
-and connections have not been tried yet.
+The emulator builds tools/bthci.c in WSL for this, a server that hands the
+adapter's HCI packets to 127.0.0.1:9254. It also runs by itself (`bthci
+hci0` as root), for a Linux machine whose adapter the emulator should use
+through `tcp:HOST:PORT`, with the port forwarded to that machine.
 
 ### What passes
 

@@ -15,6 +15,7 @@
  * TCP: a stream of H4 packets, each starting with its type byte. */
 #include "bthost.h"
 
+#include "btwsl.h"
 #include "log.h"
 
 #include <SDL3/SDL.h>
@@ -100,6 +101,7 @@ struct NgBtHostLink
     u8 s[2][STREAM_MAX];
     unsigned sn[2];
     NET_StreamSocket *tcp;
+    NgBtWsl *wsl; /* the TCP link goes to a controller lent to WSL */
 #ifdef _WIN32
     HANDLE file;
     WINUSB_INTERFACE_HANDLE usb;
@@ -523,7 +525,9 @@ static int has_bt_class(const WCHAR *ids)
     return 0;
 }
 
-static int list_usb_held(char *out, int cap)
+/* Lists the controllers another driver has, or only the instance ids of all
+ * but those on WinUSB. */
+static int list_usb_held(char *out, int cap, int ids_only)
 {
     HDEVINFO set = SetupDiGetClassDevsW(NULL, L"USB", NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
     SP_DEVINFO_DATA dev;
@@ -558,6 +562,12 @@ static int list_usb_held(char *out, int cap)
         WideCharToMultiByte(CP_UTF8, 0, service, -1, driver, sizeof driver, NULL, NULL);
         if (!WideCharToMultiByte(CP_UTF8, 0, name, -1, text, sizeof text, NULL, NULL)) {
             text[0] = 0;
+        }
+        if (ids_only) {
+            at = SDL_strlen(out);
+            SDL_snprintf(out + at, (size_t)cap - at, "%s\n", id);
+            n++;
+            continue;
         }
         p = SDL_strstr(id, "VID_");
         if (!p || SDL_sscanf(p, "VID_%4x&PID_%4x", &vid, &pid) != 2) {
@@ -649,6 +659,44 @@ static int list_hci(char *out, int cap)
 }
 #endif
 
+/* --- the PC's own controller through WSL -------------------------------- */
+
+/* The bus id in wsl[:BUSID], or NULL when where is something else. */
+static const char *wsl_busid(const char *where)
+{
+    if (SDL_strncasecmp(where, "wsl", 3) || (where[3] && where[3] != ':')) {
+        return NULL;
+    }
+    return where[3] ? where + 4 : "";
+}
+
+static void wsl_ids(char *out, int cap)
+{
+    out[0] = 0;
+#ifdef _WIN32
+    list_usb_held(out, cap, 1);
+#else
+    (void)cap;
+#endif
+}
+
+static int open_wsl(NgBtHostLink *l, const char *busid, char *err, int errlen)
+{
+    char ids[1024], addr[32];
+    wsl_ids(ids, (int)sizeof ids);
+    l->wsl = ng_btwsl_start(busid, ids, err, errlen);
+    if (!l->wsl) {
+        return 0;
+    }
+    SDL_snprintf(addr, sizeof addr, "127.0.0.1:%d", NG_BTWSL_PORT);
+    if (!open_tcp(l, addr, err, errlen)) {
+        ng_btwsl_stop(l->wsl);
+        return 0;
+    }
+    SDL_snprintf(l->name, sizeof l->name, "the PC's Bluetooth controller, through WSL");
+    return 1;
+}
+
 /* --- opening ----------------------------------------------------------- */
 
 NgBtHostLink *ng_bthost_open(const char *where, char *err, int errlen)
@@ -668,6 +716,8 @@ NgBtHostLink *ng_bthost_open(const char *where, char *err, int errlen)
     l->host.name = l->name;
     if (!SDL_strncasecmp(where, "tcp:", 4)) {
         ok = open_tcp(l, where + 4, err, errlen);
+    } else if (wsl_busid(where)) {
+        ok = open_wsl(l, wsl_busid(where), err, errlen);
     } else if (!SDL_strncasecmp(where, "usb", 3)) {
 #ifdef _WIN32
         ok = open_usb(l, where + 3, err, errlen);
@@ -681,13 +731,31 @@ NgBtHostLink *ng_bthost_open(const char *where, char *err, int errlen)
         SDL_snprintf(err, errlen, "hciN is for Linux; on Windows use usb");
 #endif
     } else {
-        SDL_snprintf(err, errlen, "give off, usb, usb:VVVV:PPPP, hciN or tcp:HOST:PORT");
+        SDL_snprintf(err, errlen, "give off, wsl, wsl:BUSID, usb, usb:VVVV:PPPP, hciN or tcp:HOST:PORT");
     }
     if (!ok) {
         SDL_free(l);
         return NULL;
     }
     return l;
+}
+
+int ng_bthost_check(const char *where, char *name, int namelen, char *err, int errlen)
+{
+    char ids[1024];
+    NgBtHostLink *l;
+    if (wsl_busid(where)) {
+        wsl_ids(ids, (int)sizeof ids);
+        SDL_snprintf(name, namelen, "the PC's own controller, lent to WSL while the emulator runs");
+        return ng_btwsl_check(wsl_busid(where), ids, err, errlen);
+    }
+    l = ng_bthost_open(where, err, errlen);
+    if (!l) {
+        return 0;
+    }
+    SDL_snprintf(name, namelen, "%s", l->name);
+    ng_bthost_close(l);
+    return 1;
 }
 
 void ng_bthost_close(NgBtHostLink *l)
@@ -699,6 +767,7 @@ void ng_bthost_close(NgBtHostLink *l)
     case LINK_TCP:
         NET_DestroyStreamSocket(l->tcp);
         NET_Quit();
+        ng_btwsl_stop(l->wsl);
         break;
     case LINK_USB:
 #ifdef _WIN32
@@ -739,7 +808,7 @@ int ng_bthost_held(char *out, int cap)
         out[0] = 0;
     }
 #ifdef _WIN32
-    return list_usb_held(out, cap);
+    return list_usb_held(out, cap, 0);
 #else
     return 0;
 #endif

@@ -367,6 +367,30 @@ static void bridge_command(NgBtModule *b, u16 op, const u8 *params, unsigned n)
     host_send(b, cmd, n + 4u);
 }
 
+/* Sends the next of the commands that set a controller up after the
+ * phone's reset; 0 when all are done. One at a time: a controller takes no
+ * more until it has answered (an Intel 8087:0A2B loses them). */
+static int setup_next(NgBtModule *b)
+{
+    static const u8 host_buffers[] = { (u8)NG_BT_ACL_MAX, NG_BT_ACL_MAX >> 8, 0x40, 8, 0, 8, 0 };
+    /* what the module's firmware calls itself after a reset; the phone gives
+     * it its own name on seeing that, and none to a controller without one */
+    static const u8 name[248] = "Nokia 3650";
+    switch (b->setup++) {
+    case 0:
+        bridge_command(b, OP_RESET, NULL, 0);
+        return 1;
+    case 1:
+        bridge_command(b, OP_HOST_BUFFER_SIZE, host_buffers, sizeof host_buffers);
+        return 1;
+    case 2:
+        bridge_command(b, OP_WRITE_LOCAL_NAME, name, sizeof name);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static void reset_done(NgBtModule *b)
 {
     b->resetting = 0;
@@ -415,7 +439,7 @@ static int bridge_event(NgBtModule *b, u8 *pkt, unsigned len)
         b->pending[i - 1] = b->pending[i];
     }
     b->n_pending--;
-    if (!b->n_pending) {
+    if (!b->n_pending && !(b->resetting && setup_next(b))) {
         if (b->resetting) {
             reset_done(b);
         }
@@ -453,10 +477,6 @@ static void poll_host(NgBtModule *b)
 
 static void reset_released(NgBtModule *b, u64 now)
 {
-    /* what the module's firmware calls itself after a reset; the phone gives
-     * it its own name on seeing that, and none to a controller without one */
-    static const u8 name[248] = "Nokia 3650";
-    static const u8 host_buffers[] = { (u8)NG_BT_ACL_MAX, NG_BT_ACL_MAX >> 8, 0x40, 8, 0, 8, 0 };
     b->in_flight = b->scan = b->inquiry = b->asking = 0;
     b->links = 0;
     if (!using_host(b)) {
@@ -466,9 +486,8 @@ static void reset_released(NgBtModule *b, u64 now)
     b->n_pending = 0;
     b->n_held = 0;
     b->resetting = 1;
-    bridge_command(b, OP_RESET, NULL, 0);
-    bridge_command(b, OP_HOST_BUFFER_SIZE, host_buffers, sizeof host_buffers);
-    bridge_command(b, OP_WRITE_LOCAL_NAME, name, sizeof name);
+    b->setup = 0;
+    setup_next(b);
     b->poll_at = now;
 }
 

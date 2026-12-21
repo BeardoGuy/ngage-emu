@@ -1,15 +1,17 @@
 /* bthci: serves a Linux Bluetooth controller to the emulator over TCP.
  *
- *   bthci hciN [PORT]     (as root; the port is 9254 unless given)
+ *   bthci [-1] hciN [PORT]   (as root; the port is 9254 unless given)
  *
  * Linux drives the controller, and so loads the firmware the maker's chips
  * need, and hands it over whole through the HCI user channel. Each packet
  * is H4 (its type byte, then the HCI packet) on both sides, as the
  * emulator's `--bluetooth tcp:HOST:PORT` takes it. Only this machine can
- * connect (on Windows with WSL, that includes Windows), one at a time.
+ * connect (on Windows with WSL, that includes Windows), one at a time. With
+ * -1 it ends after the first connection, or when none comes in a minute.
  *
  * Meant for Windows: usbipd hands the PC's own adapter to WSL, this runs
- * there, and the emulator runs on Windows. See docs/USAGE.md. */
+ * there, and the emulator runs on Windows. The emulator holds a copy of
+ * this file and does all that for `--bluetooth wsl` (btwsl.c). */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -22,6 +24,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #define PORT_DEFAULT 9254
@@ -155,9 +158,13 @@ static void serve(int tcp, int hci)
 int main(int argc, char **argv)
 {
     struct sockaddr_in a;
-    int dev, port = argc == 3 ? atoi(argv[2]) : PORT_DEFAULT, srv, one = 1;
+    int dev, port, srv, one = 1, once = argc > 1 && !strcmp(argv[1], "-1");
+    struct timeval minute = { 60, 0 };
+    argc -= once;
+    argv += once;
+    port = argc == 3 ? atoi(argv[2]) : PORT_DEFAULT;
     if (argc < 2 || argc > 3 || sscanf(argv[1], "hci%d", &dev) != 1 || dev < 0 || port <= 0 || port > 65535) {
-        fprintf(stderr, "usage: bthci hciN [PORT]\n");
+        fprintf(stderr, "usage: bthci [-1] hciN [PORT]\n");
         return 2;
     }
     signal(SIGPIPE, SIG_IGN);
@@ -170,6 +177,9 @@ int main(int argc, char **argv)
     if (srv < 0 || bind(srv, (struct sockaddr *)&a, sizeof a) < 0 || listen(srv, 1) < 0) {
         perror("bthci: cannot listen");
         return 1;
+    }
+    if (once) {
+        setsockopt(srv, SOL_SOCKET, SO_RCVTIMEO, &minute, sizeof minute); /* of accept */
     }
     for (;;) {
         int hci = open_hci(dev), tcp;
@@ -188,5 +198,8 @@ int main(int argc, char **argv)
             printf("the emulator has gone\n");
         }
         close(hci); /* resets the controller for the next one */
+        if (once) {
+            return 0;
+        }
     }
 }

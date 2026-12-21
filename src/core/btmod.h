@@ -72,6 +72,7 @@ typedef struct NgBtModule
     u8 held[NG_BT_HELD][260]; /* phone commands waiting behind them */
     u16 held_len[NG_BT_HELD];
     u8 n_held;
+    u8 setup;     /* which of its set-up commands is next */
     u8 resetting; /* reset released: done once the bridge's commands are */
     /* what the phone has Bluetooth doing, see ng_bt_active */
     u8 in_flight; /* its commands not yet answered */

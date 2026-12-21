@@ -1,6 +1,8 @@
 /* The host Bluetooth controller link (bthost.h): cutting byte streams into
  * HCI packets, and the names it takes. No controller is opened. */
 #include "bthost.h"
+#include "btwsl.h"
+#include <SDL3/SDL.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -71,6 +73,30 @@ static void test_names(void)
     CHECK("bad tcp", ng_bthost_open("tcp:nohost", err, (int)sizeof err) == NULL, 1);
 }
 
+/* Choosing the controller from what usbipd reports. */
+static void test_wsl_pick(void)
+{
+    static const char json[] =
+        "{\"Devices\":[{\"BusId\":\"1-2\",\"ClientIPAddress\":null,\"Description\":\"A {strange} \\\"name\\\"\","
+        "\"InstanceId\":\"USB\\\\VID_1111\\u0026PID_2222\\\\5\",\"PersistedGuid\":null},"
+        "{\"BusId\":\"1-6\",\"ClientIPAddress\":null,\"Description\":\"Radio\","
+        "\"InstanceId\":\"USB\\\\VID_8087\\u0026PID_0A2B\\\\6\",\"PersistedGuid\":\"x\"},"
+        "{\"BusId\":null,\"Description\":\"Bluetooth, unplugged\",\"PersistedGuid\":\"y\"}]}";
+    static const char lent[] = "{\"Devices\":[{\"BusId\":\"2-1\",\"ClientIPAddress\":\"172.26.0.2\","
+                               "\"Description\":\"Some Bluetooth\",\"PersistedGuid\":\"x\"}]}";
+    NgUsbipdDevice d;
+    CHECK("wsl: controller by instance id",
+          ng_btwsl_pick(json, "", "USB\\VID_0000&PID_0000\\1\nUSB\\VID_8087&PID_0A2B\\6\n", &d), 1);
+    CHECK("wsl: its bus id", SDL_strcmp(d.busid, "1-6"), 0);
+    CHECK("wsl: shared, not lent", d.shared && !d.attached, 1);
+    CHECK("wsl: by bus id", ng_btwsl_pick(json, "1-2", "", &d), 1);
+    CHECK("wsl: not shared", d.shared, 0);
+    CHECK("wsl: no such bus id", ng_btwsl_pick(json, "9-9", "", &d), 0);
+    CHECK("wsl: no controller", ng_btwsl_pick(json, "", "", &d), 0);
+    CHECK("wsl: one already lent", ng_btwsl_pick(lent, "", "", &d) && d.attached, 1);
+    CHECK("wsl: no list", ng_btwsl_pick("", "", "", &d), 0);
+}
+
 void test_bthost(int *checks, int *failures)
 {
     g_checks = checks;
@@ -78,4 +104,5 @@ void test_bthost(int *checks, int *failures)
     test_pipe();
     test_stream();
     test_names();
+    test_wsl_pick();
 }
