@@ -489,15 +489,16 @@ def resolve_files(args):
 
 
 def confirm(flag, question):
-    """True if the --yes flag was given or the user types yes."""
+    """True if the --yes flag was given or the user answers y or yes. Asks
+    even when stdin is not a console (Git Bash and some IDE terminals run
+    Python without one)."""
     if flag:
         return True
-    if not sys.stdin.isatty():
-        return False
     try:
-        return input("%s Type yes to go on: " % question).strip().lower() == "yes"
+        answer = input("%s Go on? [y/N] " % question)
     except EOFError:
         return False
+    return answer.strip().lower() in ("y", "yes", "j", "ja")
 
 
 def check_files(args, extra=()):
@@ -578,7 +579,7 @@ def cmd_erase(args):
     if not confirm(args.yes_erase, "This ERASES the phone's firmware (dead phones only)."):
         for st, en in steps:
             print("would erase 0x%08X-0x%08X" % (st, en))
-        raise BoxError("nothing erased (type yes at the question, or add --yes-erase)")
+        raise BoxError("nothing erased (answer y at the question)")
     s = Session(args, "erase")
     try:
         s.open()
@@ -611,7 +612,7 @@ def cmd_format(args):
     steps = erase_steps([USER_AREA])
     print("format: erases the C: drive, flash 0x%08X-0x%08X, in %d steps; all files on C: are lost" % (USER_AREA[0], USER_AREA[1], len(steps)))
     if not confirm(args.yes, "This ERASES everything stored on the phone's C: drive."):
-        raise BoxError("nothing erased (type yes at the question, or add --yes)")
+        raise BoxError("nothing erased (answer y at the question)")
     s = Session(args, "format")
     try:
         s.open()
@@ -697,7 +698,7 @@ def cmd_flash(args):
     nblocks = sum(1 for p in images for _ in image_blocks(p))
     print("%d erase steps, %d blocks from %s" % (len(steps), nblocks, ", ".join(os.path.basename(p) for p in images)))
     if not confirm(args.yes_flash, "This ERASES and rewrites the phone's firmware (dead phones only)."):
-        raise BoxError("nothing written (type yes at the question, or add --yes-flash)")
+        raise BoxError("nothing written (answer y at the question)")
     s = Session(args, "flash")
     try:
         s.open()
@@ -746,7 +747,7 @@ def cmd_finish(args):
     check_files(args, (os.path.join(args.files, ALGORITHM),))
     parse_ids(args)
     if not confirm(args.yes, "This sends the after-flash step (message 18) to the phone."):
-        raise BoxError("nothing sent (type yes at the question, or add --yes)")
+        raise BoxError("nothing sent (answer y at the question)")
     s = Session(args, "finish")
     try:
         s.open()

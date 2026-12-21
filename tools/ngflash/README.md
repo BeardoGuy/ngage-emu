@@ -72,8 +72,8 @@ paths for a single file from elsewhere.
 The box is opened with the FTDI driver if it is installed, otherwise with
 WinUSB (after Zadig), so --backend is not needed either.
 
-erase and flash ask you to type yes before anything is written. --yes-erase
-and --yes-flash skip the question (for scripts).
+erase, flash, format and finish ask before anything is written; answer y.
+The --yes options skip the question (for scripts).
 
 `py ngflash.py faid <MSID>` prints the FAID for an MSID without the box.
 
