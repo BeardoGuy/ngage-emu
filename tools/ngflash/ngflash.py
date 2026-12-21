@@ -303,17 +303,27 @@ def _p_data(self):
     else UFS reports "Per 2"), then read one byte of register 0x2A (the
     message flags 0x22 + 8). UFS only checks that the read is answered."""
     box = self.box
-    box.wait_status_mask(0x40, 0x40, 1000)
-    self.log("message 18 (P_Data)")
-    box.send(0x22, bytes([0x18, 0xFF]))
-    r = box._rx(2, 10.0)
-    if len(r) != 2 or r[1] != 0x72:
-        raise BoxError("P_Data: no answer to message 18 (%s), UFS: Per 1" % r.hex())
-    try:
-        st = box.wait_status_mask(0x40, 0x00, 1000)
-        self.log("P_Data: status %02x" % st)
-    except BoxError as e:
-        raise BoxError("P_Data: %s (UFS: Per 2)" % e)
+    for attempt in (1, 2):
+        box.wait_status_mask(0x40, 0x40, 1000)
+        self.log("message 18 (P_Data)")
+        box.send(0x22, bytes([0x18, 0xFF]))
+        r = box._rx(2, 10.0)
+        if len(r) != 2 or r[1] != 0x72:
+            raise BoxError("P_Data: no answer to message 18 (%s), UFS: Per 1" % r.hex())
+        self.log("P_Data: box answered %s" % r.hex())
+        try:
+            st = box.wait_status_mask(0x40, 0x00, 1000)
+            self.log("P_Data: status %02x" % st)
+            break
+        except BoxError as e:
+            # Seen once right after programming (2026-12-21): the box answered
+            # E3 and the status never left E3, so the phone did not take the
+            # message; sent alone later (finish) it worked. UFS would stop
+            # here with "Per 2"; ngflash waits and sends it once more.
+            if attempt == 2:
+                raise BoxError("P_Data: %s (UFS: Per 2). Run: py ngflash.py finish" % e)
+            self.log("P_Data: %s; phone did not take message 18, sending it again in 1 s (not UFS)" % e)
+            time.sleep(1.0)
     v, st = box.read(0xFF, 0x2A, 1)
     self.log("P_Data: register 2A = %s (status %02x)" % (v.hex(), st))
     # Not part of UFS: show how the phone finishes, for the log.
@@ -686,9 +696,7 @@ def cmd_flash(args):
         if not ready:
             box.wait_status_mask(0x40, 0x40, 3000)
         s.log("programming done: %d blocks in %.1f s" % (done, time.time() - t1))
-        for reg, n in ((0x22, 1), (0xB4, 3)):
-            v, st = box.read(0xFF, reg, n)
-            s.log("after programming: register %02X = %s (status %02x)" % (reg, v.hex(), st))
+        # UFS reads nothing here: it goes straight on to P_Data.
         if args.no_p_data:
             s.log("P_Data step skipped (--no-p-data)")
         else:
