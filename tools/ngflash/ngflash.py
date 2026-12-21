@@ -149,7 +149,7 @@ class Session:
 
     def log(self, msg):
         line = "%9.3f %s" % (time.time() - self.t0, msg)
-        print(line)
+        print(line, flush=True)
         self.logf.write(line + "\n")
         self.logf.flush()
 
@@ -759,6 +759,12 @@ def cmd_finish(args):
 
 
 def main():
+    # Git Bash (mintty) runs Python with a pipe as stdout, which Python
+    # buffers in blocks: nothing would show until the end.
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except AttributeError:
+        pass
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     cmds = {
