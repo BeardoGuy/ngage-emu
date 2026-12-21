@@ -184,9 +184,11 @@ Bluetooth.
 
 What it takes: WSL 2 with a kernel that has the btusb module (`modinfo
 btusb` in WSL; kernel 6.18.58.1 has it, without MediaTek support),
-[usbipd-win](https://github.com/dorssel/usbipd-win), and the chip's
-firmware in WSL's /lib/firmware (for Intel 8087:0A2B: intel/ibt-12-16.sfi
-and .ddc, or ibt-11-5 for the 8260, from the linux-firmware collection).
+and [usbipd-win](https://github.com/dorssel/usbipd-win). An Intel
+8087:0A2B kept the firmware Windows had loaded when it was handed over, so
+WSL needed no firmware file. If `dmesg` in WSL reports a missing one, it
+is in the linux-firmware collection (Debian: firmware-iwlwifi for Intel,
+firmware-realtek for Realtek).
 
 Once, in the emulator's source folder:
 
@@ -206,8 +208,9 @@ ngage-emu run --bluetooth tcp:127.0.0.1:9254
 usbipd detach --busid 1-6            # Windows has Bluetooth again
 ```
 
-bthci serves the controller on this PC only. It has been tried with a
-simulated controller, not yet with a real adapter.
+bthci serves the controller on this PC only. Tried with an Intel
+8087:0A2B: the emulated phone finds a real N-Gage and its name. Pairing
+and connections have not been tried yet.
 
 ### What passes
 

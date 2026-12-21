@@ -13,7 +13,7 @@ static int g_irqs;
 /* A host controller that records what it is sent and answers from a list. */
 typedef struct FakeHost
 {
-    u8 sent[16][64];
+    u8 sent[16][264];
     unsigned sent_len[16], n_sent;
     u8 reply[16][64];
     unsigned reply_len[16], n_reply, next_reply;
@@ -25,7 +25,7 @@ static FakeHost g_fake;
 static int fake_send(void *ctx, const u8 *pkt, unsigned len)
 {
     FakeHost *f = (FakeHost *)ctx;
-    if (f->n_sent < 16 && len <= 64) {
+    if (f->n_sent < 16 && len <= 264) {
         memcpy(f->sent[f->n_sent], pkt, len);
         f->sent_len[f->n_sent] = len;
     }
@@ -156,6 +156,7 @@ static void test_bridge(void)
 {
     static const u8 reset_done[] = { 4, 0x0E, 4, 1, 0x03, 0x0C, 0 };
     static const u8 hbs_done[] = { 4, 0x0E, 4, 1, 0x33, 0x0C, 0 };
+    static const u8 name_done[] = { 4, 0x0E, 4, 1, 0x13, 0x0C, 0 };
     static const u8 bufsize[] = { 1, 0x05, 0x10, 0 };
     static const u8 bufsize_done[] = { 4, 0x0E, 11, 1, 0x05, 0x10, 0, 0xFD, 0x03, 0x40, 8, 0, 8, 0 };
     static const u8 selftest[] = { 1, 0x03, 0xFC, 5, 0, 1, 0, 0, 7 };
@@ -167,20 +168,23 @@ static void test_bridge(void)
     start(&g_host);
     fake_reply(reset_done, sizeof reset_done);
     fake_reply(hbs_done, sizeof hbs_done);
+    fake_reply(name_done, sizeof name_done);
     /* the phone's command waits until the bridge's own are done */
     ng_bt_write(&g_bt, 6, 0, now);
     ng_bt_write(&g_bt, 6, 1, now);
-    CHECK_EQ("bt bridge: reset sent", g_fake.n_sent, 2);
+    CHECK_EQ("bt bridge: reset sent", g_fake.n_sent, 3);
     CHECK_EQ("bt bridge: HCI_Reset", g_fake.sent[0][1] | g_fake.sent[0][2] << 8, 0x0C03);
     CHECK_EQ("bt bridge: Host_Buffer_Size", g_fake.sent[1][1] | g_fake.sent[1][2] << 8, 0x0C33);
     CHECK_EQ("bt bridge: host ACL length", g_fake.sent[1][4] | g_fake.sent[1][5] << 8, NG_BT_ACL_MAX);
+    CHECK_EQ("bt bridge: the module's name", memcmp(g_fake.sent[2], "\x01\x13\x0C\xF8Nokia 3650", 15), 0);
+    CHECK_EQ("bt bridge: name command whole", g_fake.sent_len[2], 4 + 248);
     CHECK_EQ("bt bridge: reset not done yet", g_bt.status & 0x0080u, 0);
     wait_reset(&now);
     CHECK_EQ("bt bridge: reset done once answered", g_bt.status & 0x0080u, 0x0080u);
     CHECK_EQ("bt bridge: its answers stay out", g_bt.status & 0x0010u, 0);
     /* commands go through; the buffer size is capped */
     phone_send(bufsize, sizeof bufsize, now);
-    CHECK_EQ("bt bridge: command forwarded", g_fake.n_sent, 3);
+    CHECK_EQ("bt bridge: command forwarded", g_fake.n_sent, 4);
     fake_reply(bufsize_done, sizeof bufsize_done);
     now += 100000;
     ng_bt_advance(&g_bt, now);
@@ -190,14 +194,14 @@ static void test_bridge(void)
     CHECK_EQ("bt bridge: ACL count kept", m[11], 8);
     /* Nokia's vendor command stays with the stand-in */
     phone_send(selftest, sizeof selftest, now);
-    CHECK_EQ("bt bridge: vendor command not forwarded", g_fake.n_sent, 3);
+    CHECK_EQ("bt bridge: vendor command not forwarded", g_fake.n_sent, 4);
     n = phone_read(m, now);
     CHECK_EQ("bt bridge: vendor command answered", m[8 + 2], 0xFF);
     /* ACL data both ways, over a connection taken as up */
     g_bt.links = 1;
     phone_send(acl_out, sizeof acl_out, now);
-    CHECK_EQ("bt bridge: ACL forwarded", g_fake.n_sent, 4);
-    CHECK_EQ("bt bridge: ACL as sent", memcmp(g_fake.sent[3], acl_out, sizeof acl_out), 0);
+    CHECK_EQ("bt bridge: ACL forwarded", g_fake.n_sent, 5);
+    CHECK_EQ("bt bridge: ACL as sent", memcmp(g_fake.sent[4], acl_out, sizeof acl_out), 0);
     fake_reply(acl_in, sizeof acl_in);
     now += 100000;
     ng_bt_advance(&g_bt, now);
@@ -214,12 +218,14 @@ static void test_queue(void)
     static const u8 ev2[] = { 4, 0x0E, 4, 1, 0x18, 0x0C, 0 };
     static const u8 done[] = { 4, 0x0E, 4, 1, 0x03, 0x0C, 0 };
     static const u8 done2[] = { 4, 0x0E, 4, 1, 0x33, 0x0C, 0 };
+    static const u8 done3[] = { 4, 0x0E, 4, 1, 0x13, 0x0C, 0 };
     u8 m[64];
     u64 now = 0;
     unsigned n;
     start(&g_host);
     fake_reply(done, sizeof done);
     fake_reply(done2, sizeof done2);
+    fake_reply(done3, sizeof done3);
     release(&now);
     g_bt.links = 1; /* Bluetooth on: the controller is looked at */
     fake_reply(ev1, sizeof ev1);
@@ -246,6 +252,7 @@ static void test_active(void)
 {
     static const u8 done[] = { 4, 0x0E, 4, 1, 0x03, 0x0C, 0 };
     static const u8 done2[] = { 4, 0x0E, 4, 1, 0x33, 0x0C, 0 };
+    static const u8 done3[] = { 4, 0x0E, 4, 1, 0x13, 0x0C, 0 };
     static const u8 scan_on[] = { 1, 0x1A, 0x0C, 1, 3 };
     static const u8 scan_off[] = { 1, 0x1A, 0x0C, 1, 0 };
     static const u8 scan_done[] = { 4, 0x0E, 4, 1, 0x1A, 0x0C, 0 };
@@ -259,6 +266,7 @@ static void test_active(void)
     start(&g_host);
     fake_reply(done, sizeof done);
     fake_reply(done2, sizeof done2);
+    fake_reply(done3, sizeof done3);
     release(&now);
     CHECK_EQ("bt active: off after reset", ng_bt_active(&g_bt), 0);
     seen = g_fake.n_recv;

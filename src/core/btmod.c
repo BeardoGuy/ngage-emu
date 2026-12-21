@@ -67,6 +67,7 @@
 
 #define OP_RESET            0x0C03u
 #define OP_HOST_BUFFER_SIZE 0x0C33u
+#define OP_WRITE_LOCAL_NAME 0x0C13u
 #define OP_READ_BUFFER_SIZE 0x1005u
 #define OGF_VENDOR          0x3Fu
 #define EV_COMMAND_COMPLETE 0x0Eu
@@ -351,7 +352,7 @@ static void host_send(NgBtModule *b, const u8 *pkt, unsigned len)
 
 static void bridge_command(NgBtModule *b, u16 op, const u8 *params, unsigned n)
 {
-    u8 cmd[16];
+    u8 cmd[4 + 255];
     if (b->n_pending == NG_BT_PENDING || n + 4u > sizeof cmd) {
         return;
     }
@@ -452,6 +453,9 @@ static void poll_host(NgBtModule *b)
 
 static void reset_released(NgBtModule *b, u64 now)
 {
+    /* what the module's firmware calls itself after a reset; the phone gives
+     * it its own name on seeing that, and none to a controller without one */
+    static const u8 name[248] = "Nokia 3650";
     static const u8 host_buffers[] = { (u8)NG_BT_ACL_MAX, NG_BT_ACL_MAX >> 8, 0x40, 8, 0, 8, 0 };
     b->in_flight = b->scan = b->inquiry = b->asking = 0;
     b->links = 0;
@@ -464,6 +468,7 @@ static void reset_released(NgBtModule *b, u64 now)
     b->resetting = 1;
     bridge_command(b, OP_RESET, NULL, 0);
     bridge_command(b, OP_HOST_BUFFER_SIZE, host_buffers, sizeof host_buffers);
+    bridge_command(b, OP_WRITE_LOCAL_NAME, name, sizeof name);
     b->poll_at = now;
 }
 
