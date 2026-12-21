@@ -148,14 +148,14 @@ the start-up tests.
 The module of a real phone has a Bluetooth address of its own, in its
 flash. Its first three bytes name the maker of the module (006057 is
 Murata), the other three are the module's serial number. The emulated
-phone keeps Murata's part and gets a new random number each time the
-emulator starts. To keep one address instead, for instance to compare two
-runs:
+phone has Murata's part and a random number, made the first time the
+emulator starts and kept from then on, so that paired devices know the
+phone again. To see or change it:
 
 ```text
-ngage-emu btaddr 00:60:57:12:34:56  # 12 hex digits, with or without colons
-ngage-emu btaddr random             # a new one at each start again
-ngage-emu btaddr                    # show the setting
+ngage-emu btaddr                    # show it
+ngage-emu btaddr random             # make and keep a new one
+ngage-emu btaddr 00:60:57:12:34:56  # keep this one: 12 hex digits, colons or not
 ```
 
 Do not use a real phone's address: two devices with the same one disturb

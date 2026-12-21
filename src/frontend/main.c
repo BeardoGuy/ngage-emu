@@ -87,9 +87,10 @@ static void usage(void)
             "                                  or tcp:HOST:PORT (H4 packets over TCP) (kept);\n"
             "                                  or module, the Bluetooth module's own firmware\n"
             "                                  (module:MCUFILE takes it from that file)\n"
-            "  ngage-emu btaddr [ADDR|random]  the phone's Bluetooth address: a new one at each\n"
-            "                                  start (random, the default) or ADDR, 12 hex\n"
-            "                                  digits (kept); a host controller keeps its own\n"
+            "  ngage-emu btaddr [ADDR|random]  show the phone's Bluetooth address (made at the\n"
+            "                                  first start and kept), or keep ADDR, 12 hex\n"
+            "                                  digits, or a new random one; a host controller\n"
+            "                                  keeps its own\n"
             "  ngage-emu btfw MCUFILE [--cycles N] [--format] [--io] [--trace]\n"
             "                 [--break ADDR] [--peek ADDR]\n"
             "                                  run the Bluetooth module's firmware (block\n"
@@ -511,18 +512,11 @@ static int parse_bt_addr(const char *s, u8 addr[6])
     return !*s;
 }
 
-/* The kept address; 0 if none is. */
-static int load_bt_addr(u8 addr[6])
+static int save_bt_addr(const u8 a[6])
 {
-    char text[32];
-    if (!load_setting(BT_ADDR_FILE, text, sizeof text) || !text[0]) {
-        return 0;
-    }
-    if (!parse_bt_addr(text, addr)) {
-        ng_log(NG_LOG_WARN, "%s holds no Bluetooth address", BT_ADDR_FILE);
-        return 0;
-    }
-    return 1;
+    char text[16];
+    SDL_snprintf(text, sizeof text, "%02X%02X%02X%02X%02X%02X", a[0], a[1], a[2], a[3], a[4], a[5]);
+    return save_setting(BT_ADDR_FILE, text);
 }
 
 /* A new address: Murata's vendor part, as the phone's module has, and a
@@ -543,27 +537,35 @@ static void random_bt_addr(u8 addr[6])
     addr[5] = (u8)(r >> 8);
 }
 
+/* The kept address; the first time, a new one, which is then kept. */
+static void load_bt_addr(u8 addr[6])
+{
+    char text[32];
+    if (load_setting(BT_ADDR_FILE, text, sizeof text) && text[0]) {
+        if (parse_bt_addr(text, addr)) {
+            return;
+        }
+        ng_log(NG_LOG_WARN, "%s holds no Bluetooth address; making a new one", BT_ADDR_FILE);
+    }
+    random_bt_addr(addr);
+    save_bt_addr(addr);
+}
+
 static int cmd_btaddr(const char *value)
 {
     u8 a[6];
-    char text[16];
-    if (value && !strcmp(value, "random")) {
-        if (!save_setting(BT_ADDR_FILE, "")) {
-            return 1;
-        }
-    } else if (value) {
-        if (!parse_bt_addr(value, a)) {
+    if (value) {
+        if (!strcmp(value, "random")) {
+            random_bt_addr(a);
+        } else if (!parse_bt_addr(value, a)) {
             fprintf(stderr, "%s is not a Bluetooth address: give 12 hex digits, or random\n", value);
             return 1;
         }
-        SDL_snprintf(text, sizeof text, "%02X%02X%02X%02X%02X%02X", a[0], a[1], a[2], a[3], a[4], a[5]);
-        if (!save_setting(BT_ADDR_FILE, text)) {
+        if (!save_bt_addr(a)) {
             return 1;
         }
-    }
-    if (!load_bt_addr(a)) {
-        printf("Bluetooth address 00:60:57 and a new random part at each start\n");
-        return 0;
+    } else {
+        load_bt_addr(a);
     }
     printf("Bluetooth address %02X:%02X:%02X:%02X:%02X:%02X\n", a[0], a[1], a[2], a[3], a[4], a[5]);
     return 0;
@@ -2019,9 +2021,7 @@ static int cmd_run(int argc, char **argv)
         char where[1024];
         const char *file;
         u8 addr[6];
-        if (!load_bt_addr(addr)) {
-            random_bt_addr(addr);
-        }
+        load_bt_addr(addr);
         memcpy(m->asic.bt.addr, addr, sizeof addr);
         if (bt_arg) {
             SDL_strlcpy(where, bt_arg, sizeof where);
