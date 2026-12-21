@@ -620,8 +620,8 @@ static int cmd_bluetooth(const char *value)
            list);
     if (ng_bthost_held(list, (int)sizeof list)) {
         printf("In use by Windows, so not available to the phone:\n%s"
-               "To use a controller, bind it to the WinUSB driver (docs/USAGE.md, Bluetooth). Windows then\n"
-               "loses it and every Bluetooth device on it: take a second USB dongle, not the PC's own.\n",
+               "Windows can lend one to the Linux in WSL, which serves it to the emulator, or a second\n"
+               "USB dongle can be bound to WinUSB: see docs/USAGE.md, Bluetooth.\n",
                list);
     }
     if (!SDL_strcasecmp(where, "off")) {

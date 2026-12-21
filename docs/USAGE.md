@@ -173,6 +173,44 @@ standard HCI. On Linux, take the controller down first (`btmgmt -i hci0
 power off` or `hciconfig hci0 down`) and run the emulator with the
 CAP_NET_ADMIN capability (or as root).
 
+### The PC's own adapter on Windows, through WSL
+
+Most built-in adapters need their maker's firmware loaded at power-up.
+Linux does that for Intel, Realtek and Broadcom chips, so on Windows the
+Linux in WSL 2 can drive the adapter for the emulator. The driver in
+Windows stays as it is, but while WSL has the adapter, Windows and
+everything connected to it (mouse, headset, controllers) are without
+Bluetooth.
+
+What it takes: WSL 2 with a kernel that has the btusb module (`modinfo
+btusb` in WSL; kernel 6.18.58.1 has it, without MediaTek support),
+[usbipd-win](https://github.com/dorssel/usbipd-win), and the chip's
+firmware in WSL's /lib/firmware (for Intel 8087:0A2B: intel/ibt-12-16.sfi
+and .ddc, or ibt-11-5 for the 8260, from the linux-firmware collection).
+
+Once, in the emulator's source folder:
+
+```text
+usbipd list                          # find the adapter's BUSID, here 1-6
+usbipd bind --busid 1-6              # as administrator, if not "Shared" yet
+wsl gcc -O2 -o bthci tools/bthci.c
+```
+
+Each time:
+
+```text
+wsl -u root modprobe -a vhci-hcd btusb
+usbipd attach --wsl --busid 1-6      # Windows loses Bluetooth
+wsl -u root ./bthci hci0             # leave it running
+ngage-emu run --bluetooth tcp:127.0.0.1:9254
+usbipd detach --busid 1-6            # Windows has Bluetooth again
+```
+
+bthci serves the controller on this PC only. It has been tried with a
+simulated controller, not yet with a real adapter.
+
+### What passes
+
 What passes: commands, events and ACL data. Nokia's own commands (the
 module firmware's self-tests) are still answered by the stand-in. Voice
 over SCO does not pass: the phone sends it on PCM lines to its module,
