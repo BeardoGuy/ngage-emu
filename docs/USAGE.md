@@ -146,17 +146,21 @@ finds the phone. It runs only while Bluetooth is on in the phone and for
 the start-up tests.
 
 The module of a real phone has a Bluetooth address of its own, in its
-flash. To give the emulated phone one, such as your own phone's:
+flash. Its first three bytes name the maker of the module (006057 is
+Murata), the other three are the module's serial number. The emulated
+phone keeps Murata's part and gets a new random number each time the
+emulator starts. To keep one address instead, for instance to compare two
+runs:
 
 ```text
 ngage-emu btaddr 00:60:57:12:34:56  # 12 hex digits, with or without colons
-ngage-emu btaddr                    # show it
+ngage-emu btaddr random             # a new one at each start again
+ngage-emu btaddr                    # show the setting
 ```
 
-It is kept, and the stand-in and the module's own firmware both report
-it. Its first three bytes name the maker of the module (006057 is
-Murata), the other three are the module's serial number. A host
-controller keeps its own address.
+Do not use a real phone's address: two devices with the same one disturb
+each other. The stand-in and the module's own firmware both report the
+address; a host controller keeps its own.
 
 `--bluetooth WHERE` does the same for one run. On Windows the controller
 must be bound to the WinUSB driver (Zadig does this), which takes it away
