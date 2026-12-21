@@ -131,8 +131,19 @@ ngage-emu bluetooth usb             # Windows: the first USB controller bound to
 ngage-emu bluetooth usb:0A12:0001   # Windows: the one with this USB vendor and product id
 ngage-emu bluetooth hci0            # Linux: controller hci0 (it must be down)
 ngage-emu bluetooth tcp:HOST:PORT   # a controller another program serves as H4 over TCP
+ngage-emu bluetooth module:FILE     # the module's own firmware, out of the MCU file
+ngage-emu bluetooth module          # the same again, once it is kept
 ngage-emu bluetooth off             # the stand-in again (the default)
 ```
+
+`module` runs the Bluetooth module's own firmware beside the phone. It is
+part of the phone's MCU file (such as nem440.3c1): `install` keeps it, and
+for a phone installed before this, `module:FILE` takes it from the file
+without touching the installed phone. The firmware passes the phone's
+start-up tests and answers its commands, but there is no radio yet: a
+search for devices finds none and goes on until cancelled, and nothing
+finds the phone. It runs only while
+Bluetooth is on in the phone and for the start-up tests.
 
 `--bluetooth WHERE` does the same for one run. On Windows the controller
 must be bound to the WinUSB driver (Zadig does this), which takes it away

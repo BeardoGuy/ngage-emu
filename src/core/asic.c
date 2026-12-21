@@ -3425,6 +3425,7 @@ void ng_asic_reset(NgAsic *a)
     u32 pixels = a->lcd_pixels;
     const char *imei = a->imei;
     const NgBtHost *bt_host = a->bt.host; /* the host's controller stays attached */
+    struct NgBtCpu *bt_fw = a->bt.fw;     /* and so does the module's firmware */
     u64 rtc = rtc_seconds(a);             /* the UEM clock runs on */
     u32 battery[3], keys = a->keys;       /* the keys stay held */
     /* [HYP] Everything reads as zero after reset until measured. */
@@ -3443,6 +3444,7 @@ void ng_asic_reset(NgAsic *a)
     a->lcd_pixels = pixels;
     a->imei = imei;
     a->bt.host = bt_host;
+    a->bt.fw = bt_fw;
     a->bt.irq = lprf_irq;
     a->bt.irq_ctx = a;
     /* [HYP] the panel's window is the whole screen until set */

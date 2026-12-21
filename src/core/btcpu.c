@@ -84,7 +84,10 @@ static void clk_update(NgBtCpu *b)
 
 static void irq_update(NgBtCpu *b)
 {
-    u16 src = (u16)(R(0x7D2) & ~0x0030u);
+    u16 src = (u16)(R(0x7D2) & ~0x00B0u);
+    if (R(0x7EA) & ~R(0x7E8)) {
+        src |= 0x0080u;
+    }
     R(0x600) = (u16)((R(0x600) & ~0x2000u) | (R(0x648) ? 0x2000u : 0u));
     if (R(0x7C0) & ~R(0x7C2)) {
         src |= 0x0010u;
@@ -93,7 +96,81 @@ static void irq_update(NgBtCpu *b)
         src |= 0x0020u;
     }
     R(0x7D2) = src;
+    arm_set_fiq(&b->cpu, (R(0x7D0) & R(0x7D4)) != 0 && !(R(0x7DC) & 2u));
     arm_set_irq(&b->cpu, (src & R(0x7D6)) != 0 && !(R(0x7DC) & 1u));
+}
+
+/* --- timers 0x607E0 ------------------------------------------------------
+ *
+ * Three down counters, +00h, +02h and +04h: writing a count starts one,
+ * writing 0 stops it, +06h reads what is left of the third. One that runs
+ * out sets its bit in +0Ah, which reading clears [HYP: the firmware reads it
+ * to drop old ones and never writes it]; +08h masks them [HYP]; together
+ * they are bit 7 of 0x607D2. The second is written 1 to run queued calls
+ * from the interrupt (0xEAF4), the third drives the software timers
+ * (0xF94C). A count is a microsecond [HYP: the watch started at 0xD220
+ * is 1800000000 long, 30 minutes]. */
+#define TMR_CYCLES (NG_BTCPU_HZ / 1000000u)
+
+static void tmr_write(NgBtCpu *b, int n, u16 v)
+{
+    b->tmr_at[n] = v ? b->cpu.cycles + (u64)v * TMR_CYCLES : 0;
+    /* have ng_btcpu_run look at the new time */
+    if (v && b->cpu.stop == ARM_STOP_NONE) {
+        b->cpu.stop = ARM_STOP_BUDGET;
+    }
+}
+
+static u16 tmr_left(const NgBtCpu *b)
+{
+    u64 at = b->tmr_at[2];
+    return at > b->cpu.cycles ? (u16)((at - b->cpu.cycles + TMR_CYCLES - 1u) / TMR_CYCLES) : 0u;
+}
+
+/* --- the slot interrupt [HYP] -------------------------------------------
+ *
+ * The baseband's events come as FIQ: sources at 0x607D0, enabled by 0x607D4,
+ * dropped by reading them (0xECC4 reads until none is left) or by writing
+ * their bits to 0x607DA. Bit 10 is the slot's start (0x12F50 sets up the
+ * next slot's buffers): the code it runs between radio slots waits, before
+ * it returns, for the clock to be back in the same half slot and at most
+ * 50 us into it, and drops bits 10 and 11 that came meanwhile (0x10D4C).
+ * So it is raised here as each slot starts, every second clock tick, while
+ * 0x602A0 bit 0 has the baseband on. Bit 11 (0x13D04) also comes with the
+ * slots, but where in them is not known, so it is left out, and so are
+ * the others (13 to 15: packets), which need the radio. */
+static void slot_plan(NgBtCpu *b)
+{
+    u64 tick = (u64)(R(0x252) + 1u) * TMR_CYCLES;
+    b->slot_at = (R(0x2A0) & 1u) ? (b->cpu.cycles / (2u * tick) + 1u) * 2u * tick : 0;
+}
+
+static void tmr_expire(NgBtCpu *b)
+{
+    int n;
+    for (n = 0; n < 3; n++) {
+        if (b->tmr_at[n] && b->cpu.cycles >= b->tmr_at[n]) {
+            b->tmr_at[n] = 0;
+            R(0x7EA) |= (u16)(1u << n);
+        }
+    }
+    if (b->slot_at && b->cpu.cycles >= b->slot_at) {
+        R(0x7D0) |= 0x0400u;
+        slot_plan(b);
+    }
+    irq_update(b);
+}
+
+static u64 tmr_next(const NgBtCpu *b)
+{
+    u64 best = b->slot_at ? b->slot_at : ~(u64)0;
+    int n;
+    for (n = 0; n < 3; n++) {
+        if (b->tmr_at[n] && b->tmr_at[n] < best) {
+            best = b->tmr_at[n];
+        }
+    }
+    return best;
 }
 
 static void ic_latch(NgBtCpu *b, u16 bits)
@@ -185,6 +262,9 @@ static void link_events(NgBtCpu *b, u16 ev)
         b->ph_reason = R(0x642);
         b->ph_status |= 0x0080u;
     }
+    /* each event interrupts the phone, also one whose bit is still set */
+    b->ph_new |= (u16)((ev & 1u ? 0x0010u : 0u) | (ev & 2u ? 0x0100u : 0u) | (ev & 4u ? 0x0040u : 0u) |
+                       (ev & 8u ? 0x0080u : 0u));
 }
 
 static u32 io_read(void *ctx, u32 off, int size)
@@ -195,7 +275,17 @@ static u32 io_read(void *ctx, u32 off, int size)
     if (off >= 0x240u && off < 0x260u) {
         clk_update(b);
     }
+    if (off == 0x7E6u) {
+        R(0x7E6) = tmr_left(b);
+    }
     v = b->io[i];
+    if (off == 0x7EAu) {
+        R(0x7EA) = 0;
+        irq_update(b);
+    } else if (off == 0x7D0u) {
+        R(0x7D0) = 0;
+        irq_update(b);
+    }
     /* [HYP] reading the phone's header or wake word takes its source */
     if (off == 0x640u || off == 0x644u) {
         b->io[0x648 / 2] &= (u16) ~(off == 0x640u ? LK_HDR : LK_WAKE);
@@ -237,6 +327,19 @@ static void io_write(void *ctx, u32 off, u32 v, int size)
     if (off == 0x500u && (v & 0x20u)) {
         b->cpu.stop = ARM_STOP_RESET;
     }
+    if (off == 0x7E0u || off == 0x7E2u || off == 0x7E4u) {
+        tmr_write(b, (int)(off - 0x7E0u) / 2, b->io[i]);
+    }
+    if (off == 0x2A0u || off == 0x252u) {
+        slot_plan(b);
+        if (b->cpu.stop == ARM_STOP_NONE) {
+            b->cpu.stop = ARM_STOP_BUDGET;
+        }
+    }
+    if (off == 0x7DAu) {
+        R(0x7D0) &= (u16)~v;
+        irq_update(b);
+    }
     if (off == 0x64Cu) {
         link_events(b, (u16)v);
     } else if (off == 0x640u) {
@@ -249,7 +352,7 @@ static void io_write(void *ctx, u32 off, u32 v, int size)
     } else if (off == 0x600u) {
         b->io[i] = (u16)(prev & ~v);
         irq_update(b);
-    } else if (off == 0x7C2u || off == 0x7D6u || off == 0x7DCu || off == 0x602u) {
+    } else if (off == 0x7C2u || off == 0x7D4u || off == 0x7D6u || off == 0x7E8u || off == 0x7DCu || off == 0x602u) {
         irq_update(b);
     }
     if (b->log_io) {
@@ -383,6 +486,8 @@ static void flash_write(void *ctx, u32 off, u32 v, int size)
 static void chip_reset(NgBtCpu *b, u16 cause)
 {
     memset(b->io, 0, sizeof b->io);
+    memset(b->tmr_at, 0, sizeof b->tmr_at);
+    b->slot_at = 0;
     b->io[0x252 / 2] = 0x137; /* [HYP] as the firmware sets it */
     b->io[0x508 / 2] = cause;
     arm_reset(&b->cpu);
@@ -396,7 +501,7 @@ void ng_btcpu_reset(NgBtCpu *b)
     b->fl_mode = FL_READ;
     b->fl_cmd = 0;
     b->fl_status = 0x80u;
-    b->ph_status = b->ph_hdr = b->ph_hdr_in = b->ph_reason = 0;
+    b->ph_status = b->ph_hdr = b->ph_hdr_in = b->ph_reason = b->ph_new = 0;
     /* [HYP] the reset cause the firmware reads at start-up: 8, its value
      * that the phone's driver takes for a normal start */
     chip_reset(b, 8);
@@ -423,6 +528,17 @@ int ng_btcpu_init(NgBtCpu *b, const u8 *fw, u32 size)
      * is loaded (0xD63A), and checks before it reports its reset done */
     b->flash[NG_BTCPU_APP_BASE - 0x10u] = 0xFF;
     b->flash[NG_BTCPU_APP_BASE - 0x0Fu] = 0x55;
+    /* The image's length and the exclusive or of its words, which the
+     * firmware's self-test checks it against (0xBA18). The MCU file carries
+     * both in the 0x25 block's header for the flashing tool [IMG]. */
+    {
+        u32 x = 0;
+        for (n = 0; n + 4u <= size; n += 4u) {
+            x ^= ng_rd32le(fw + n);
+        }
+        ng_wr32le(b->flash + NG_BTCPU_APP_BASE - 8u, size);
+        ng_wr32le(b->flash + NG_BTCPU_APP_BASE - 4u, x);
+    }
     ng_bus_init(&b->bus);
     /* [HYP] the flash is seen up to the RAM; all timings are guesses */
     {
@@ -470,7 +586,18 @@ ArmStop ng_btcpu_run(NgBtCpu *b, u64 cycles)
     u64 end = b->cpu.cycles + cycles;
     ArmStop st;
     for (;;) {
-        st = arm_run(&b->cpu, end - b->cpu.cycles);
+        u64 next = tmr_next(b);
+        if (next <= b->cpu.cycles) {
+            tmr_expire(b);
+            continue;
+        }
+        if (b->cpu.cycles >= end) {
+            return ARM_STOP_BUDGET;
+        }
+        st = arm_run(&b->cpu, (next < end ? next : end) - b->cpu.cycles);
+        if (st == ARM_STOP_NONE || st == ARM_STOP_BUDGET) {
+            continue;
+        }
         if (st != ARM_STOP_RESET) {
             return st;
         }
@@ -480,8 +607,5 @@ ArmStop ng_btcpu_run(NgBtCpu *b, u64 cycles)
          * (0x1D164, from the flag at 46FCA) */
         ng_log(NG_LOG_DEBUG, "btcpu: software reset, code %02X", b->ram[0x6FC9]);
         chip_reset(b, 2);
-        if (b->cpu.cycles >= end) {
-            return ARM_STOP_BUDGET;
-        }
     }
 }

@@ -79,6 +79,12 @@ typedef struct NgBtModule
     u8 inquiry;   /* an inquiry runs */
     u8 asking;    /* connections and name requests not yet completed */
     u16 links;    /* connections up */
+    /* the module's own firmware (btcpu.h), NULL for the stand-in or bridge */
+    struct NgBtCpu *fw;
+    u64 fw_at;     /* CPU cycle it has run to */
+    u64 fw_target; /* the same in its own cycles */
+    u64 fw_until;  /* it runs at least to here */
+    u8 fw_starting, fw_on, fw_dead;
     /* set by the owner */
     NgBtIrq *irq;
     void *irq_ctx;
@@ -88,6 +94,9 @@ typedef struct NgBtModule
 /* Clears the module (as at power-on), keeping host, irq and hz. */
 void ng_bt_reset(NgBtModule *b);
 void ng_bt_attach(NgBtModule *b, const NgBtHost *host);
+/* Has the module run its own firmware, set up with ng_btcpu_init; NULL for
+ * the stand-in again. It takes the place of a host controller. */
+void ng_bt_attach_firmware(NgBtModule *b, struct NgBtCpu *fw);
 /* Register reg (0-31) of serial bus device 5, at CPU cycle now. */
 u16 ng_bt_read(NgBtModule *b, u32 reg, u64 now);
 void ng_bt_write(NgBtModule *b, u32 reg, u16 v, u64 now);

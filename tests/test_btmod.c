@@ -1,4 +1,5 @@
 /* The Bluetooth module's link and its bridge to a host controller (btmod.h). */
+#include "btcpu.h"
 #include "btmod.h"
 #include "test.h"
 
@@ -297,8 +298,84 @@ static void test_active(void)
     CHECK_EQ("bt active: off once the link is down", ng_bt_active(&g_bt), 0);
 }
 
+/* The module's timers, slot interrupt and image header, under a firmware
+ * that only loops. */
+static NgBtCpu g_fw;
+
+static void init_fw(void)
+{
+    static const u8 loop[] = { 0xFE, 0xFF, 0xFF, 0xEA, 0x78, 0x56, 0x34, 0x12 }; /* B . */
+    CHECK_EQ("bt module: set up", ng_btcpu_init(&g_fw, loop, sizeof loop), 1);
+}
+
+static void test_module(void)
+{
+    u64 at;
+    init_fw();
+    CHECK_EQ("bt module: image size", ng_rd32le(g_fw.flash + 0x8008), 8);
+    CHECK_EQ("bt module: image checksum", ng_rd32le(g_fw.flash + 0x800C), 0xEAFFFFFEu ^ 0x12345678u);
+    ng_btcpu_run(&g_fw, 1000);
+    ng_bus_write(&g_fw.bus, 0x607E4u, 100, 2, NULL);
+    ng_btcpu_run(&g_fw, 90 * 13);
+    CHECK_EQ("bt module: timer left", ng_bus_read(&g_fw.bus, 0x607E6u, 2, NULL), 10);
+    CHECK_EQ("bt module: timer not out", ng_bus_read(&g_fw.bus, 0x607EAu, 2, NULL), 0);
+    ng_btcpu_run(&g_fw, 20 * 13);
+    CHECK_EQ("bt module: timer interrupt", ng_bus_read(&g_fw.bus, 0x607D2u, 2, NULL), 0x80);
+    CHECK_EQ("bt module: timer out", ng_bus_read(&g_fw.bus, 0x607EAu, 2, NULL), 4);
+    CHECK_EQ("bt module: reading takes it", ng_bus_read(&g_fw.bus, 0x607D2u, 2, NULL), 0);
+    /* no slots until the baseband is on; then one every two clock ticks */
+    ng_btcpu_run(&g_fw, 13 * 2000);
+    CHECK_EQ("bt module: no slots while off", ng_bus_read(&g_fw.bus, 0x607D0u, 2, NULL), 0);
+    ng_bus_write(&g_fw.bus, 0x602A0u, 0x19, 2, NULL);
+    at = g_fw.slot_at;
+    ng_btcpu_run(&g_fw, at - g_fw.cpu.cycles + 13);
+    CHECK_EQ("bt module: slot starts", ng_bus_read(&g_fw.bus, 0x607D0u, 2, NULL), 0x400);
+    CHECK_EQ("bt module: on an even clock tick", ng_bus_read(&g_fw.bus, 0x60254u, 2, NULL) & 1u, 0);
+    CHECK_EQ("bt module: next slot", g_fw.slot_at - at, 2 * 312 * 13);
+}
+
+/* The module's processor runs only while Bluetooth is on. */
+static void test_firmware_gate(void)
+{
+    static const u8 scan_on[] = { 1, 0x1A, 0x0C, 1, 3 };
+    u64 now = 1000, ran;
+    start(NULL);
+    init_fw();
+    ng_bt_attach_firmware(&g_bt, &g_fw);
+    now += HZ;
+    ng_bt_advance(&g_bt, now);
+    CHECK_EQ("bt firmware: stands still in reset", g_fw.cpu.cycles, 0);
+    CHECK_EQ("bt firmware: no event due", ng_bt_next_event(&g_bt) == ~(u64)0, 1);
+    ng_bt_write(&g_bt, 6, 1, now);
+    now += HZ / 1000;
+    ng_bt_advance(&g_bt, now);
+    CHECK_EQ("bt firmware: runs from reset, 13 MHz", (g_fw.cpu.cycles + 50) / 100, 130);
+    g_irqs = 0;
+    ng_bus_write(&g_fw.bus, 0x6064Cu, 8, 2, NULL); /* it reports its reset done */
+    now += HZ / 1000;
+    ng_bt_advance(&g_bt, now);
+    CHECK_EQ("bt firmware: reset done interrupts", g_irqs, 1);
+    CHECK_EQ("bt firmware: reset done status", ng_bt_read(&g_bt, 6, now) & 0x80u, 0x80);
+    now += HZ;
+    ng_bt_advance(&g_bt, now);
+    ran = g_fw.cpu.cycles;
+    now += HZ;
+    ng_bt_advance(&g_bt, now);
+    CHECK_EQ("bt firmware: stands still with Bluetooth off", g_fw.cpu.cycles == ran, 1);
+    phone_send(scan_on, sizeof scan_on, now);
+    now += HZ;
+    ng_bt_advance(&g_bt, now);
+    ran = g_fw.cpu.cycles;
+    now += HZ / 10;
+    ng_bt_advance(&g_bt, now);
+    CHECK_EQ("bt firmware: runs with scans on", (g_fw.cpu.cycles - ran + 5000) / 10000, 130);
+    ng_bt_attach_firmware(&g_bt, NULL);
+}
+
 void test_btmod(void)
 {
+    test_module();
+    test_firmware_gate();
     test_standin();
     test_bridge();
     test_queue();

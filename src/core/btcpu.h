@@ -34,11 +34,14 @@ typedef struct NgBtCpu
     int fl_mode;   /* the flash's read mode, see btcpu.c */
     u8 fl_cmd;     /* first cycle of a two-cycle command */
     u16 fl_status; /* its status register */
+    u64 tmr_at[3]; /* 0x607E0 timers: cycle each runs out, 0 for stopped */
+    u64 slot_at;   /* cycle of the next slot interrupt, 0 for none */
     /* the phone's side of the link (see btcpu.c) */
     u16 ph_status; /* status the phone reads in its reg 6 */
     u16 ph_hdr;    /* header the phone reads in reg 8 */
     u16 ph_hdr_in; /* header the phone last wrote */
     u16 ph_reason; /* reset reason the phone reads in reg 9 */
+    u16 ph_new;    /* status bits raised since the owner last looked */
 } NgBtCpu;
 
 /* Sets the module up with firmware fw (size bytes, linked at 0x8010) in

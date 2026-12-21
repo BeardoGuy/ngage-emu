@@ -50,6 +50,7 @@
  * enabled, an inquiry, connection or name request runs or a connection is
  * up; only then is the host's controller looked at. */
 #include "btmod.h"
+#include "btcpu.h"
 
 #include "log.h"
 
@@ -139,6 +140,7 @@ static void start_message(NgBtModule *b)
 #define EV_CONN_DONE      0x03u
 #define EV_DISCONN_DONE   0x05u
 #define EV_NAME_DONE      0x07u
+#define EV_VENDOR         0xFFu
 
 static int asks_for_event(unsigned op)
 {
@@ -183,6 +185,10 @@ static void track_event(NgBtModule *b, const u8 *pkt, unsigned len)
         break;
     case EV_COMMAND_STATUS:
         dec(&b->in_flight);
+        /* Nokia's self-test command 0xFC03: a vendor event brings its result */
+        if (len >= 7 && !pkt[3] && pkt[5] == 0x03u && pkt[6] == 0xFCu && b->asking < 255u) {
+            b->asking++;
+        }
         if (len >= 7 && pkt[3]) { /* refused: no event will follow */
             unsigned op = pkt[5] | ((unsigned)pkt[6] << 8);
             if (op == OP_INQUIRY) {
@@ -206,6 +212,7 @@ static void track_event(NgBtModule *b, const u8 *pkt, unsigned len)
             b->links--;
         }
         break;
+    case EV_VENDOR:
     case EV_NAME_DONE:
         dec(&b->asking);
         break;
@@ -498,12 +505,153 @@ static void from_phone(NgBtModule *b, unsigned len)
     }
 }
 
+/* --- the module's own firmware ------------------------------------------
+ *
+ * With firmware attached, the link registers are btcpu.c's and its
+ * processor runs beside the phone's, but only while the phone has
+ * Bluetooth on: from the release of reset until the module reports it
+ * done, while ng_bt_active, and for FW_LINGER_US after each access to the
+ * link, so that an exchange finishes. Otherwise the processor and its
+ * clocks stand still. That is the emulator's saving, not the module's
+ * behaviour. The packets are only listened to here, for ng_bt_active. */
+#define FW_SLICE_US  50u
+#define FW_LINGER_US 50000u
+
+static int fw_running(const NgBtModule *b, u64 now)
+{
+    return b->fw && !b->fw_dead && (b->ctrl & 1u) && (b->fw_starting || ng_bt_active(b) || now < b->fw_until);
+}
+
+/* Brings the module's processor up to the phone's cycle now. */
+static void fw_sync(NgBtModule *b, u64 now)
+{
+    int on = fw_running(b, b->fw_at);
+    ArmStop st;
+    u16 raised;
+    if (on != b->fw_on) {
+        b->fw_on = (u8)on;
+        ng_log(NG_LOG_DEBUG, "bt: module firmware %s at cycle %llu", on ? "runs" : "stands still",
+               (unsigned long long)now);
+    }
+    if (!on || !b->hz) {
+        b->fw_at = now;
+        b->fw_target = b->fw->cpu.cycles;
+        return;
+    }
+    if (now > b->fw_at) {
+        u64 n = (now - b->fw_at) * NG_BTCPU_HZ / b->hz;
+        b->fw_at += n * b->hz / NG_BTCPU_HZ;
+        b->fw_target += n;
+    }
+    if (b->fw_target > b->fw->cpu.cycles) {
+        st = ng_btcpu_run(b->fw, b->fw_target - b->fw->cpu.cycles);
+        if (st != ARM_STOP_NONE && st != ARM_STOP_BUDGET) {
+            ng_log(NG_LOG_WARN, "bt: the module's firmware stopped (%d) at %08X", (int)st, b->fw->cpu.pc);
+            b->fw_dead = 1;
+        }
+    }
+    raised = b->fw->ph_new;
+    b->fw->ph_new = 0;
+    if (raised & ST_RESET) {
+        b->fw_starting = 0;
+        b->fw_until = now + us_to_cycles(b, FW_LINGER_US);
+    }
+    if (raised && b->irq) {
+        b->irq(b->irq_ctx);
+    }
+}
+
+/* A link message [type][0][packet] as the H4 packet; 0 if too short. */
+static unsigned link_packet(const u8 *msg, unsigned len, u8 *pkt)
+{
+    if (len < 3 || len - 1u > NG_BT_PKT_MAX) {
+        return 0;
+    }
+    pkt[0] = msg[0];
+    memcpy(pkt + 1, msg + 2, len - 2u);
+    return len - 1u;
+}
+
+static u16 fw_read(NgBtModule *b, u32 reg, u64 now)
+{
+    u8 pkt[NG_BT_PKT_MAX + 1];
+    unsigned n;
+    u16 v;
+    fw_sync(b, now);
+    v = ng_btcpu_link_read(b->fw, reg);
+    b->fw_until = now + us_to_cycles(b, FW_LINGER_US);
+    if (reg == 1) {
+        b->out_len = v <= sizeof b->out ? v : 0;
+        b->out_pos = 0;
+    } else if (reg == 0 && b->out_pos < b->out_len) {
+        b->out[b->out_pos++] = (u8)(v >> 8);
+        if (b->out_pos < b->out_len) {
+            b->out[b->out_pos++] = (u8)v;
+        }
+        if (b->out_pos == b->out_len) {
+            n = link_packet(b->out, b->out_len, pkt);
+            b->out_len = b->out_pos = 0;
+            if (n) {
+                log_packet("<", pkt, n);
+                track_event(b, pkt, n);
+            }
+        }
+    }
+    return v;
+}
+
+static void fw_write(NgBtModule *b, u32 reg, u16 v, u64 now)
+{
+    u8 pkt[NG_BT_PKT_MAX + 1];
+    unsigned n;
+    fw_sync(b, now);
+    b->fw_until = now + us_to_cycles(b, FW_LINGER_US);
+    if (reg == 6) {
+        if (!(b->ctrl & 1u) && (v & 1u)) {
+            ng_btcpu_reset(b->fw);
+            b->fw_target = b->fw->cpu.cycles;
+            b->fw_starting = 1;
+            b->fw_dead = 0;
+            b->in_flight = b->scan = b->inquiry = b->asking = 0;
+            b->links = 0;
+            b->in_len = b->out_len = b->out_pos = 0;
+        }
+        if ((b->ctrl ^ v) & 1u) {
+            ng_log(NG_LOG_DEBUG, "bt: module %s reset", (v & 1u) ? "out of" : "held in");
+        }
+        b->ctrl = v;
+        return;
+    }
+    if (!(b->ctrl & 1u)) {
+        return;
+    }
+    if (reg == 0 && b->in_len + 2u <= sizeof b->in) {
+        b->in[b->in_len++] = (u8)(v >> 8);
+        b->in[b->in_len++] = (u8)v;
+    } else if (reg == 8 && (v & 0xC000u) == 0x8000u) {
+        b->in_len = 0;
+    } else if (reg == 8 && (v & 0xC000u) == 0xC000u) {
+        n = v & 0x3FFFu;
+        n = link_packet(b->in, n < b->in_len ? n : b->in_len, pkt);
+        b->in_len = 0;
+        if (n) {
+            log_packet(">", pkt, n);
+            if (pkt[0] == NG_HCI_COMMAND && n >= 4) {
+                track_command(b, pkt, n);
+            }
+        }
+    }
+    ng_btcpu_link_write(b->fw, reg, v);
+}
+
 /* --- link registers ---------------------------------------------------- */
 
 u16 ng_bt_read(NgBtModule *b, u32 reg, u64 now)
 {
     u16 v = 0;
-    (void)now;
+    if (b->fw) {
+        return fw_read(b, reg, now);
+    }
     switch (reg) {
     case 0:
         if (b->out_pos < b->out_len) {
@@ -545,6 +693,10 @@ u16 ng_bt_read(NgBtModule *b, u32 reg, u64 now)
 
 void ng_bt_write(NgBtModule *b, u32 reg, u16 v, u64 now)
 {
+    if (b->fw) {
+        fw_write(b, reg, v, now);
+        return;
+    }
     switch (reg) {
     case 0:
         if (b->in_len + 2u <= sizeof b->in) {
@@ -587,6 +739,12 @@ void ng_bt_write(NgBtModule *b, u32 reg, u16 v, u64 now)
 
 void ng_bt_advance(NgBtModule *b, u64 now)
 {
+    if (b->fw) {
+        if (b->fw_on || fw_running(b, now)) {
+            fw_sync(b, now);
+        }
+        return;
+    }
     if (b->reset_at && now >= b->reset_at) {
         b->reset_at = 0;
         reset_done(b);
@@ -608,6 +766,9 @@ void ng_bt_advance(NgBtModule *b, u64 now)
 u64 ng_bt_next_event(const NgBtModule *b)
 {
     u64 best = ~(u64)0;
+    if (b->fw) {
+        return fw_running(b, b->fw_at) ? b->fw_at + us_to_cycles(b, FW_SLICE_US) : best;
+    }
     if (b->reset_at && b->reset_at < best) {
         best = b->reset_at;
     }
@@ -629,14 +790,25 @@ void ng_bt_attach(NgBtModule *b, const NgBtHost *host)
     }
 }
 
+void ng_bt_attach_firmware(NgBtModule *b, struct NgBtCpu *fw)
+{
+    b->fw = fw;
+    if (fw) {
+        b->host = NULL;
+        ng_log(NG_LOG_INFO, "bt: the Bluetooth module runs its own firmware");
+    }
+}
+
 void ng_bt_reset(NgBtModule *b)
 {
+    struct NgBtCpu *fw = b->fw;
     const NgBtHost *host = b->host;
     NgBtIrq *irq = b->irq;
     void *irq_ctx = b->irq_ctx;
     u32 hz = b->hz;
     memset(b, 0, sizeof *b);
     b->host = host;
+    b->fw = fw;
     b->irq = irq;
     b->irq_ctx = irq_ctx;
     b->hz = hz;

@@ -47,8 +47,10 @@
 #define MODEM_FILE "MODEM.txt"
 /* The host's Bluetooth controller the phone's Bluetooth module passes its
  * HCI packets to (bthost.h): "off" (the module's stand-in, the default),
- * "usb", "usb:VVVV:PPPP", "hciN" or "tcp:HOST:PORT". */
+ * "usb", "usb:VVVV:PPPP", "hciN" or "tcp:HOST:PORT"; or "module", the
+ * module's own firmware (btcpu.h), kept in BT_FW_FILE. */
 #define BLUETOOTH_FILE "BLUETOOTH.txt"
+#define BT_FW_FILE     "BTMODULE.BIN"
 
 static void usage(void)
 {
@@ -80,7 +82,9 @@ static void usage(void)
             "                                  uses: off (a stand-in, the default), usb or\n"
             "                                  usb:VVVV:PPPP (Windows, a controller bound to\n"
             "                                  WinUSB), hciN (Linux, a controller that is down)\n"
-            "                                  or tcp:HOST:PORT (H4 packets over TCP) (kept)\n"
+            "                                  or tcp:HOST:PORT (H4 packets over TCP) (kept);\n"
+            "                                  or module, the Bluetooth module's own firmware\n"
+            "                                  (module:MCUFILE takes it from that file)\n"
             "  ngage-emu btfw MCUFILE [--cycles N] [--format] [--io] [--trace]\n"
             "                 [--break ADDR] [--peek ADDR]\n"
             "                                  run the Bluetooth module's firmware (block\n"
@@ -388,13 +392,110 @@ static void load_bluetooth_setting(char *out, size_t cap)
     }
 }
 
+static int save_installed(const char *file, const void *data, size_t size, char **where);
+
+/* The Bluetooth module's firmware out of the phone's MCU file, or the kept
+ * one (file NULL), malloc'd; NULL with err set. */
+static u8 *load_bt_firmware(const char *file, u32 *n, char *err, int errlen)
+{
+    char *kept = file ? NULL : data_path(BT_FW_FILE);
+    size_t size = 0;
+    NgFwInfo info;
+    u8 *data = (file || kept) ? (u8 *)SDL_LoadFile(file ? file : kept, &size) : NULL, *fw = NULL;
+    SDL_free(kept);
+    *n = 0;
+    if (!data) {
+        if (file) {
+            SDL_snprintf(err, errlen, "cannot read %s: %s", file, SDL_GetError());
+        } else {
+            SDL_snprintf(err, errlen, "its firmware is not kept yet: give the MCU file once, "
+                                      "ngage-emu bluetooth module:<path of nem440.3c1>");
+        }
+        return NULL;
+    }
+    if (file && !ng_fw_check(data, size, &info, err, errlen)) {
+        SDL_free(data);
+        return NULL;
+    }
+    fw = (u8 *)malloc(NG_BT_FW_MAX);
+    if (!fw) {
+        SDL_snprintf(err, errlen, "out of memory");
+    } else if (file) {
+        *n = ng_fw_bt_firmware(data, size, fw);
+    } else if (size <= NG_BT_FW_MAX) {
+        memcpy(fw, data, size);
+        *n = (u32)size;
+    }
+    SDL_free(data);
+    if (fw && !*n) {
+        SDL_snprintf(err, errlen, "no Bluetooth module firmware in %s", file ? file : BT_FW_FILE);
+        free(fw);
+        fw = NULL;
+    }
+    return fw;
+}
+
+/* 1 when WHERE names the module's own firmware; *file is the MCU file
+ * given with it, or NULL. */
+static int is_bt_module(const char *where, const char **file)
+{
+    *file = NULL;
+    if (!SDL_strcasecmp(where, "module")) {
+        return 1;
+    }
+    if (!SDL_strncasecmp(where, "module:", 7) && where[7]) {
+        *file = where + 7;
+        return 1;
+    }
+    return 0;
+}
+
+/* The module's processor with its firmware, or NULL with err set. */
+static NgBtCpu *open_bt_module(const char *file, char *err, int errlen)
+{
+    u32 n;
+    u8 *fw = load_bt_firmware(file, &n, err, errlen);
+    NgBtCpu *b = fw ? (NgBtCpu *)malloc(sizeof *b) : NULL;
+    if (b && !ng_btcpu_init(b, fw, n)) {
+        SDL_snprintf(err, errlen, "its firmware does not fit the module's flash");
+        free(b);
+        b = NULL;
+    } else if (fw && !b) {
+        SDL_snprintf(err, errlen, "out of memory");
+    }
+    free(fw);
+    if (b) {
+        ng_btcpu_format_eeprom(b);
+    }
+    return b;
+}
+
 static int cmd_bluetooth(const char *value)
 {
     char where[96], list[1024], err[256];
+    const char *file;
     NgBtHostLink *link;
+    NgBtCpu *module;
+    if (value && is_bt_module(value, &file)) {
+        if (file) {
+            char *dst = NULL;
+            u32 n;
+            u8 *fw = load_bt_firmware(file, &n, err, (int)sizeof err);
+            int ok = fw && save_installed(BT_FW_FILE, fw, n, &dst);
+            if (!fw) {
+                fprintf(stderr, "ngage-emu bluetooth: %s\n", err);
+            }
+            free(fw);
+            SDL_free(dst);
+            if (!ok) {
+                return 1;
+            }
+        }
+        value = "module";
+    }
     if (value) {
         if (!value[0] || strlen(value) >= sizeof where) {
-            fprintf(stderr, "ngage-emu bluetooth: give off, usb, usb:VVVV:PPPP, hciN or tcp:HOST:PORT\n");
+            fprintf(stderr, "ngage-emu bluetooth: give off, module, usb, usb:VVVV:PPPP, hciN or tcp:HOST:PORT\n");
             return 1;
         }
         if (!save_setting(BLUETOOTH_FILE, value)) {
@@ -406,6 +507,16 @@ static int cmd_bluetooth(const char *value)
            list);
     if (!SDL_strcasecmp(where, "off")) {
         printf("Bluetooth: off (the module's stand-in: start-up tests pass, no radio)\n");
+        return 0;
+    }
+    if (is_bt_module(where, &file)) {
+        module = open_bt_module(file, err, (int)sizeof err);
+        if (!module) {
+            printf("Bluetooth: the module's firmware cannot be used: %s (the stand-in is used instead)\n", err);
+            return 1;
+        }
+        free(module);
+        printf("Bluetooth: the module's own firmware (no radio)\n");
         return 0;
     }
     link = ng_bthost_open(where, err, (int)sizeof err);
@@ -701,6 +812,19 @@ static int install_firmware(Input *in, int n)
         (replacing && !remove_installed(ADSP_FILE))) {
         SDL_free(dst);
         return 1;
+    }
+    /* The Bluetooth module's firmware, for "ngage-emu bluetooth module". */
+    {
+        u8 *bt = (u8 *)malloc(NG_BT_FW_MAX);
+        u32 size = bt ? ng_fw_bt_firmware(in[mcu].data, in[mcu].size, bt) : 0;
+        char *bt_dst = NULL;
+        int ok = size ? save_installed(BT_FW_FILE, bt, size, &bt_dst) : remove_installed(BT_FW_FILE);
+        free(bt);
+        SDL_free(bt_dst);
+        if (!ok) {
+            SDL_free(dst);
+            return 1;
+        }
     }
     for (i = 0; i < n; i++) {
         printf("%s %s (%s, %lu blocks)\n", i == mcu ? "MCU file     " : "language pack",
@@ -1037,7 +1161,8 @@ static void btfw_command(NgBtCpu *b, const u8 *cmd, unsigned n)
     ng_btcpu_link_write(b, 8, (u16)(0xC000u | len));
     ok = btfw_wait(b, 0x40);
     printf("sent: %s, header %04X\n", ok ? "answered" : "no answer", ng_btcpu_link_read(b, 8));
-    if (btfw_wait(b, 0x10)) {
+    /* everything it says, until it is quiet for a second */
+    for (ok = 0; btfw_wait(b, 0x10); ok = 1) {
         u16 m = ng_btcpu_link_read(b, 1);
         printf("message %u:", m);
         for (i = 0; i < m; i += 2) {
@@ -1045,7 +1170,8 @@ static void btfw_command(NgBtCpu *b, const u8 *cmd, unsigned n)
             printf(" %02X %02X", w >> 8, w & 0xFF);
         }
         printf("\n");
-    } else {
+    }
+    if (!ok) {
         printf("no message (status %04X)\n", b->ph_status);
     }
 }
@@ -1111,6 +1237,7 @@ static int cmd_btfw(int argc, char **argv)
     printf("Bluetooth module firmware: %u bytes\n", (unsigned)n);
     b->log_io = io_log;
     b->cpu.trace = trace;
+    b->cpu.trace_from = ncmd ? cycles : 0; /* the commands, not the start */
     if (trace) {
         ng_log_set_level(NG_LOG_TRACE);
     }
@@ -1452,6 +1579,7 @@ static int cmd_run(int argc, char **argv)
     const char *app_dir = NULL, *imei_arg = NULL, *cid_arg = NULL, *shot = NULL, *modem_arg = NULL;
     const char *bt_arg = NULL;
     NgBtHostLink *bt_link = NULL;
+    NgBtCpu *bt_module = NULL;
     const char *app = NULL, *recognizer = NULL;
     char *default_recognizer = NULL;
     char imei[NG_IMEI_DIGITS + 1], err[256], cid_hex[2 * NG_CID_BYTES + 1], cid_desc[160];
@@ -1804,14 +1932,22 @@ static int cmd_run(int argc, char **argv)
         ng_log(NG_LOG_WARN, "--trace-mmcif: %s", err);
     }
     {
-        char where[96];
+        char where[1024];
+        const char *file;
         if (bt_arg) {
             SDL_strlcpy(where, bt_arg, sizeof where);
         } else {
             load_bluetooth_setting(where, sizeof where);
         }
-        bt_link = ng_bthost_open(where, err, (int)sizeof err);
-        if (bt_link) {
+        err[0] = 0;
+        if (is_bt_module(where, &file)) {
+            bt_module = open_bt_module(file, err, (int)sizeof err);
+        } else {
+            bt_link = ng_bthost_open(where, err, (int)sizeof err);
+        }
+        if (bt_module) {
+            ng_bt_attach_firmware(&m->asic.bt, bt_module);
+        } else if (bt_link) {
             ng_bt_attach(&m->asic.bt, ng_bthost(bt_link));
         } else if (err[0]) {
             ng_log(NG_LOG_WARN, "Bluetooth: %s cannot be used: %s; the module's stand-in answers", where, err);
@@ -1831,7 +1967,9 @@ static int cmd_run(int argc, char **argv)
     }
     SDL_free(flash);
     ng_bt_attach(&m->asic.bt, NULL);
+    ng_bt_attach_firmware(&m->asic.bt, NULL);
     ng_bthost_close(bt_link);
+    free(bt_module);
     ng_machine_free(m);
     free(m);
     ng_card_free(&card);
