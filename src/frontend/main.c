@@ -618,6 +618,12 @@ static int cmd_bluetooth(const char *value)
     load_bluetooth_setting(where, sizeof where);
     printf("Bluetooth controllers the phone can use:%s\n%s", ng_bthost_list(list, (int)sizeof list) ? "" : " none",
            list);
+    if (ng_bthost_held(list, (int)sizeof list)) {
+        printf("In use by Windows, so not available to the phone:\n%s"
+               "To use a controller, bind it to the WinUSB driver (docs/USAGE.md, Bluetooth). Windows then\n"
+               "loses it and every Bluetooth device on it: take a second USB dongle, not the PC's own.\n",
+               list);
+    }
     if (!SDL_strcasecmp(where, "off")) {
         printf("Bluetooth: off (the module's stand-in: start-up tests pass, no radio)\n");
         return 0;

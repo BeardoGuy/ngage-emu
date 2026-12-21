@@ -510,6 +510,67 @@ static int list_usb(char *out, int cap)
     }
     return shown;
 }
+
+/* Whether a list of ids (each ended by a 0, the list by another) has a USB
+ * Bluetooth controller's class. */
+static int has_bt_class(const WCHAR *ids)
+{
+    for (; *ids; ids += lstrlenW(ids) + 1) {
+        if (!lstrcmpiW(ids, L"USB\\Class_E0&SubClass_01&Prot_01")) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int list_usb_held(char *out, int cap)
+{
+    HDEVINFO set = SetupDiGetClassDevsW(NULL, L"USB", NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+    SP_DEVINFO_DATA dev;
+    DWORD i;
+    int n = 0;
+    if (set == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    dev.cbSize = sizeof dev;
+    for (i = 0; SetupDiEnumDeviceInfo(set, i, &dev); i++) {
+        WCHAR ids[1024], service[64], inst[256], name[128];
+        char id[256], text[256], driver[128];
+        const char *p;
+        unsigned vid, pid;
+        size_t at;
+        SDL_memset(ids, 0, sizeof ids);
+        SDL_memset(service, 0, sizeof service);
+        if (!SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_COMPATIBLEIDS, NULL, (BYTE *)ids,
+                                               sizeof ids - 2 * sizeof(WCHAR), NULL) ||
+            !has_bt_class(ids) || !SetupDiGetDeviceInstanceIdW(set, &dev, inst, 256, NULL)) {
+            continue;
+        }
+        SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_SERVICE, NULL, (BYTE *)service, sizeof service, NULL);
+        if (!lstrcmpiW(service, L"WinUSB")) {
+            continue;
+        }
+        if (!SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_FRIENDLYNAME, NULL, (BYTE *)name, sizeof name, NULL) &&
+            !SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_DEVICEDESC, NULL, (BYTE *)name, sizeof name, NULL)) {
+            lstrcpyW(name, L"USB Bluetooth controller");
+        }
+        WideCharToMultiByte(CP_UTF8, 0, inst, -1, id, sizeof id, NULL, NULL);
+        WideCharToMultiByte(CP_UTF8, 0, service, -1, driver, sizeof driver, NULL, NULL);
+        if (!WideCharToMultiByte(CP_UTF8, 0, name, -1, text, sizeof text, NULL, NULL)) {
+            text[0] = 0;
+        }
+        p = SDL_strstr(id, "VID_");
+        if (!p || SDL_sscanf(p, "VID_%4x&PID_%4x", &vid, &pid) != 2) {
+            continue;
+        }
+        at = SDL_strlen(out);
+        SDL_snprintf(out + at, (size_t)cap - at, "%04X:%04X  %s (driver: %s)\n", vid, pid, text,
+                     driver[0] ? driver : "none");
+        n++;
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return n;
+}
 #endif
 
 /* --- Linux HCI user channel -------------------------------------------- */
@@ -667,6 +728,18 @@ int ng_bthost_list(char *out, int cap)
     return list_usb(out, cap);
 #elif defined(__linux__)
     return list_hci(out, cap);
+#else
+    return 0;
+#endif
+}
+
+int ng_bthost_held(char *out, int cap)
+{
+    if (cap > 0) {
+        out[0] = 0;
+    }
+#ifdef _WIN32
+    return list_usb_held(out, cap);
 #else
     return 0;
 #endif

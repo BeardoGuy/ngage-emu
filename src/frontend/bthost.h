@@ -27,6 +27,9 @@ const NgBtHost *ng_bthost(NgBtHostLink *l);
 /* Writes the controllers this host can reach, one per line, into out.
  * Returns how many. */
 int ng_bthost_list(char *out, int cap);
+/* The same for Bluetooth controllers that are there but belong to another
+ * driver, so that the phone cannot use them (Windows). */
+int ng_bthost_held(char *out, int cap);
 
 /* Takes the next whole H4 packet from a byte stream. s holds bytes not yet
  * taken (n of them), type is the packet type when the stream carries none

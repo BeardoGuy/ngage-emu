@@ -166,7 +166,8 @@ address; a host controller keeps its own.
 `--bluetooth WHERE` does the same for one run. On Windows the controller
 must be bound to the WinUSB driver (Zadig does this), which takes it away
 from Windows until its own driver is put back: use a spare USB Bluetooth
-dongle, not the PC's built-in controller. Intel's built-in controllers
+dongle, not the PC's built-in controller. `ngage-emu bluetooth` also lists
+the controllers another Windows driver holds, which the phone cannot use. Intel's built-in controllers
 also need their firmware loaded by their own driver before they answer
 standard HCI. On Linux, take the controller down first (`btmgmt -i hci0
 power off` or `hciconfig hci0 down`) and run the emulator with the
