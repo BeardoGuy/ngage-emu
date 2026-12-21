@@ -39,7 +39,16 @@
  * to the stand-in. The controller's buffer size is passed on capped at
  * NG_BT_ACL_MAX. SCO packets are dropped: a USB controller carries them
  * on isochronous endpoints, and the phone's SCO audio runs on PCM lines
- * to the module, which are not modelled. */
+ * to the module, which are not modelled.
+ *
+ * Bluetooth on or off: the phone keeps the module out of reset from its
+ * start-up self-test on, whether Bluetooth is on or off, so the reset line
+ * does not say. What does is what the phone has the controller do: with
+ * Bluetooth off its stack sets Write_Scan_Enable to 0 and starts nothing
+ * (seen when BtUi opens: 0C1A 03, then 0C1A 00). The module counts as
+ * active (ng_bt_active) while a command waits for its answer, a scan is
+ * enabled, an inquiry, connection or name request runs or a connection is
+ * up; only then is the host's controller looked at. */
 #include "btmod.h"
 
 #include "log.h"
@@ -117,6 +126,99 @@ static void start_message(NgBtModule *b)
     bt_raise(b, ST_MESSAGE);
 }
 
+/* --- Bluetooth on or off ---------------------------------------------- */
+
+#define OP_INQUIRY        0x0401u
+#define OP_INQUIRY_CANCEL 0x0402u
+#define OP_CREATE_CONN    0x0405u
+#define OP_ACCEPT_CONN    0x0409u
+#define OP_REJECT_CONN    0x040Au
+#define OP_REMOTE_NAME    0x0419u
+#define OP_SCAN_ENABLE    0x0C1Au
+#define EV_INQUIRY_DONE   0x01u
+#define EV_CONN_DONE      0x03u
+#define EV_DISCONN_DONE   0x05u
+#define EV_NAME_DONE      0x07u
+
+static int asks_for_event(unsigned op)
+{
+    return op == OP_CREATE_CONN || op == OP_ACCEPT_CONN || op == OP_REJECT_CONN || op == OP_REMOTE_NAME;
+}
+
+static void dec(u8 *v)
+{
+    if (*v) {
+        (*v)--;
+    }
+}
+
+static void track_command(NgBtModule *b, const u8 *pkt, unsigned n)
+{
+    unsigned op = pkt[1] | ((unsigned)pkt[2] << 8);
+    if (b->in_flight < 255u) {
+        b->in_flight++;
+    }
+    if (op == OP_RESET) {
+        b->scan = b->inquiry = b->asking = 0;
+        b->links = 0;
+    } else if (op == OP_SCAN_ENABLE && n >= 5) {
+        b->scan = pkt[4];
+    } else if (op == OP_INQUIRY) {
+        b->inquiry = 1;
+    } else if (op == OP_INQUIRY_CANCEL) {
+        b->inquiry = 0;
+    } else if (asks_for_event(op) && b->asking < 255u) {
+        b->asking++;
+    }
+}
+
+static void track_event(NgBtModule *b, const u8 *pkt, unsigned len)
+{
+    if (pkt[0] != NG_HCI_EVENT || len < 3) {
+        return;
+    }
+    switch (pkt[1]) {
+    case EV_COMMAND_COMPLETE:
+        dec(&b->in_flight);
+        break;
+    case EV_COMMAND_STATUS:
+        dec(&b->in_flight);
+        if (len >= 7 && pkt[3]) { /* refused: no event will follow */
+            unsigned op = pkt[5] | ((unsigned)pkt[6] << 8);
+            if (op == OP_INQUIRY) {
+                b->inquiry = 0;
+            } else if (asks_for_event(op)) {
+                dec(&b->asking);
+            }
+        }
+        break;
+    case EV_INQUIRY_DONE:
+        b->inquiry = 0;
+        break;
+    case EV_CONN_DONE:
+        dec(&b->asking);
+        if (len >= 4 && !pkt[3] && b->links < 0xFFFFu) {
+            b->links++;
+        }
+        break;
+    case EV_DISCONN_DONE:
+        if (len >= 4 && !pkt[3] && b->links) {
+            b->links--;
+        }
+        break;
+    case EV_NAME_DONE:
+        dec(&b->asking);
+        break;
+    default:
+        break;
+    }
+}
+
+int ng_bt_active(const NgBtModule *b)
+{
+    return b->in_flight || b->scan || b->inquiry || b->asking || b->links || b->n_pending;
+}
+
 /* Queues an H4 packet for the phone. */
 static void to_phone(NgBtModule *b, const u8 *pkt, unsigned len)
 {
@@ -124,6 +226,7 @@ static void to_phone(NgBtModule *b, const u8 *pkt, unsigned len)
     if (len < 2 || len > NG_BT_PKT_MAX) {
         return;
     }
+    track_event(b, pkt, len);
     log_packet("<", pkt, len);
     /* Join the message being read while the phone has not read its
      * length yet (the stand-in's two answers to 0xFC03 go together). */
@@ -339,6 +442,8 @@ static void poll_host(NgBtModule *b)
 static void reset_released(NgBtModule *b, u64 now)
 {
     static const u8 host_buffers[] = { (u8)NG_BT_ACL_MAX, NG_BT_ACL_MAX >> 8, 0x40, 8, 0, 8, 0 };
+    b->in_flight = b->scan = b->inquiry = b->asking = 0;
+    b->links = 0;
     if (!using_host(b)) {
         b->reset_at = now + us_to_cycles(b, RESET_US);
         return;
@@ -380,6 +485,7 @@ static void from_phone(NgBtModule *b, unsigned len)
         return;
     }
     op = pkt[1] | ((unsigned)pkt[2] << 8);
+    track_command(b, pkt, n);
     if (!using_host(b) || (op >> 10) == OGF_VENDOR) {
         standin_command(b, pkt, n);
     } else if (b->n_pending) {
@@ -447,6 +553,9 @@ void ng_bt_write(NgBtModule *b, u32 reg, u16 v, u64 now)
         }
         break;
     case 6:
+        if ((b->ctrl ^ v) & 1u) {
+            ng_log(NG_LOG_DEBUG, "bt: module %s reset", (v & 1u) ? "out of" : "held in");
+        }
         if (!(b->ctrl & 1u) && (v & 1u)) {
             b->ctrl = v;
             reset_released(b, now);
@@ -487,7 +596,7 @@ void ng_bt_advance(NgBtModule *b, u64 now)
         b->hdr = 0; /* go ahead */
         bt_raise(b, ST_HEADER);
     }
-    if (using_host(b) && now >= b->poll_at) {
+    if (using_host(b) && ng_bt_active(b) && now >= b->poll_at) {
         poll_host(b);
         b->poll_at = now + us_to_cycles(b, POLL_US);
         if (b->resetting && !using_host(b)) {
@@ -505,7 +614,7 @@ u64 ng_bt_next_event(const NgBtModule *b)
     if (b->wake_at && b->wake_at < best) {
         best = b->wake_at;
     }
-    if (using_host(b) && b->poll_at < best) {
+    if (using_host(b) && ng_bt_active(b) && b->poll_at < best) {
         best = b->poll_at;
     }
     return best;

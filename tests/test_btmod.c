@@ -16,6 +16,7 @@ typedef struct FakeHost
     unsigned sent_len[16], n_sent;
     u8 reply[16][64];
     unsigned reply_len[16], n_reply, next_reply;
+    unsigned n_recv; /* times looked at */
 } FakeHost;
 
 static FakeHost g_fake;
@@ -35,6 +36,7 @@ static int fake_recv(void *ctx, u8 *buf, unsigned cap)
 {
     FakeHost *f = (FakeHost *)ctx;
     unsigned n;
+    f->n_recv++;
     if (f->next_reply >= f->n_reply) {
         return 0;
     }
@@ -190,7 +192,8 @@ static void test_bridge(void)
     CHECK_EQ("bt bridge: vendor command not forwarded", g_fake.n_sent, 3);
     n = phone_read(m, now);
     CHECK_EQ("bt bridge: vendor command answered", m[8 + 2], 0xFF);
-    /* ACL data both ways */
+    /* ACL data both ways, over a connection taken as up */
+    g_bt.links = 1;
     phone_send(acl_out, sizeof acl_out, now);
     CHECK_EQ("bt bridge: ACL forwarded", g_fake.n_sent, 4);
     CHECK_EQ("bt bridge: ACL as sent", memcmp(g_fake.sent[3], acl_out, sizeof acl_out), 0);
@@ -217,6 +220,7 @@ static void test_queue(void)
     fake_reply(done, sizeof done);
     fake_reply(done2, sizeof done2);
     release(&now);
+    g_bt.links = 1; /* Bluetooth on: the controller is looked at */
     fake_reply(ev1, sizeof ev1);
     now += 100000;
     ng_bt_advance(&g_bt, now);
@@ -235,9 +239,68 @@ static void test_queue(void)
     CHECK_EQ("bt queue: its opcode", m[5], 0x18);
 }
 
+/* With Bluetooth off the host's controller is left alone; scans, links
+ * and commands waiting for answers make it active. */
+static void test_active(void)
+{
+    static const u8 done[] = { 4, 0x0E, 4, 1, 0x03, 0x0C, 0 };
+    static const u8 done2[] = { 4, 0x0E, 4, 1, 0x33, 0x0C, 0 };
+    static const u8 scan_on[] = { 1, 0x1A, 0x0C, 1, 3 };
+    static const u8 scan_off[] = { 1, 0x1A, 0x0C, 1, 0 };
+    static const u8 scan_done[] = { 4, 0x0E, 4, 1, 0x1A, 0x0C, 0 };
+    static const u8 connect[] = { 1, 0x05, 0x04, 13, 1, 2, 3, 4, 5, 6, 0x18, 0xCC, 1, 0, 0, 0, 1 };
+    static const u8 connect_status[] = { 4, 0x0F, 4, 0, 1, 0x05, 0x04 };
+    static const u8 conn_done[] = { 4, 0x03, 11, 0, 0x01, 0x00, 1, 2, 3, 4, 5, 6, 1, 0 };
+    static const u8 disconn_done[] = { 4, 0x05, 4, 0, 0x01, 0x00, 0x13 };
+    u8 m[64];
+    u64 now = 0;
+    unsigned seen;
+    start(&g_host);
+    fake_reply(done, sizeof done);
+    fake_reply(done2, sizeof done2);
+    release(&now);
+    CHECK_EQ("bt active: off after reset", ng_bt_active(&g_bt), 0);
+    seen = g_fake.n_recv;
+    now += 100000000u;
+    ng_bt_advance(&g_bt, now);
+    CHECK_EQ("bt active: controller left alone while off", g_fake.n_recv, seen);
+    CHECK_EQ("bt active: no event due while off", ng_bt_next_event(&g_bt) == ~(u64)0, 1);
+    phone_send(scan_on, sizeof scan_on, now);
+    CHECK_EQ("bt active: on with scans", ng_bt_active(&g_bt), 1);
+    fake_reply(scan_done, sizeof scan_done);
+    now += 100000;
+    ng_bt_advance(&g_bt, now);
+    phone_read(m, now);
+    CHECK_EQ("bt active: still on once answered", ng_bt_active(&g_bt), 1);
+    phone_send(scan_off, sizeof scan_off, now);
+    fake_reply(scan_done, sizeof scan_done);
+    now += 100000;
+    ng_bt_advance(&g_bt, now);
+    phone_read(m, now);
+    CHECK_EQ("bt active: off with scans off", ng_bt_active(&g_bt), 0);
+    phone_send(connect, sizeof connect, now);
+    fake_reply(connect_status, sizeof connect_status);
+    now += 100000;
+    ng_bt_advance(&g_bt, now);
+    phone_read(m, now);
+    CHECK_EQ("bt active: on while connecting", ng_bt_active(&g_bt), 1);
+    fake_reply(conn_done, sizeof conn_done);
+    now += 100000;
+    ng_bt_advance(&g_bt, now);
+    phone_read(m, now);
+    CHECK_EQ("bt active: one link", g_bt.links, 1);
+    CHECK_EQ("bt active: on with a link", ng_bt_active(&g_bt), 1);
+    fake_reply(disconn_done, sizeof disconn_done);
+    now += 100000;
+    ng_bt_advance(&g_bt, now);
+    phone_read(m, now);
+    CHECK_EQ("bt active: off once the link is down", ng_bt_active(&g_bt), 0);
+}
+
 void test_btmod(void)
 {
     test_standin();
     test_bridge();
     test_queue();
+    test_active();
 }

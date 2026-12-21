@@ -73,6 +73,12 @@ typedef struct NgBtModule
     u16 held_len[NG_BT_HELD];
     u8 n_held;
     u8 resetting; /* reset released: done once the bridge's commands are */
+    /* what the phone has Bluetooth doing, see ng_bt_active */
+    u8 in_flight; /* its commands not yet answered */
+    u8 scan;      /* its last Write_Scan_Enable */
+    u8 inquiry;   /* an inquiry runs */
+    u8 asking;    /* connections and name requests not yet completed */
+    u16 links;    /* connections up */
     /* set by the owner */
     NgBtIrq *irq;
     void *irq_ctx;
@@ -86,6 +92,10 @@ void ng_bt_attach(NgBtModule *b, const NgBtHost *host);
 u16 ng_bt_read(NgBtModule *b, u32 reg, u64 now);
 void ng_bt_write(NgBtModule *b, u32 reg, u16 v, u64 now);
 void ng_bt_advance(NgBtModule *b, u64 now);
+/* 1 while the phone has Bluetooth on: a command not yet answered, page or
+ * inquiry scan enabled, an inquiry, connection or name request running,
+ * or a connection up. Only then is the host's controller looked at. */
+int ng_bt_active(const NgBtModule *b);
 u64 ng_bt_next_event(const NgBtModule *b); /* ~0 for none */
 
 #endif

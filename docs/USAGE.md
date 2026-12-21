@@ -148,6 +148,11 @@ module firmware's self-tests) are still answered by the stand-in. Voice
 over SCO does not pass: the phone sends it on PCM lines to its module,
 which are not modelled. The phone uses the controller's Bluetooth address.
 
+The emulator looks at the controller only while Bluetooth is on in the
+phone: while one of its commands waits for an answer, a scan is enabled,
+an inquiry, connection or name request runs, or a connection is up. With
+Bluetooth switched off the controller is left alone and costs nothing.
+
 ## Application launch
 
 Stage an `.exe` or `.app` on a temporary card:
