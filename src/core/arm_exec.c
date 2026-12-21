@@ -520,7 +520,7 @@ static void block_transfer(ArmCpu *c, u32 i)
             if (!(list & (1u << r))) {
                 continue;
             }
-            vals[r] = arm_read(c, addr, 4, 0);
+            vals[r] = arm_read_block(c, addr);
             if (c->abort && abort_at < 0) {
                 abort_at = r;
             }
@@ -592,7 +592,7 @@ static void block_transfer(ArmCpu *c, u32 i)
             } else {
                 v = user_bank ? arm_get_user_reg(c, r) : R(c, r);
             }
-            arm_write(c, addr, v, 4, 0);
+            arm_write_block(c, addr, v);
             addr += 4u;
         }
         if (c->abort) {

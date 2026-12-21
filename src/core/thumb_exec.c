@@ -248,7 +248,7 @@ static void ldm_stm(ArmCpu *c, u32 i)
         u32 vals[8];
         for (r = 0; r < 8; r++) {
             if (list & (1u << r)) {
-                vals[r] = arm_read(c, addr, 4, 0);
+                vals[r] = arm_read_block(c, addr);
                 addr += 4u;
             }
         }
@@ -274,7 +274,7 @@ static void ldm_stm(ArmCpu *c, u32 i)
             if (!(list & (1u << r))) {
                 continue;
             }
-            arm_write(c, addr, R(c, r), 4, 0); /* the base as it was (arm_exec.c) */
+            arm_write_block(c, addr, R(c, r)); /* the base as it was (arm_exec.c) */
             addr += 4u;
         }
         if (c->abort) {

@@ -886,7 +886,7 @@ void arm_init(ArmCpu *c, NgBus *bus)
 void arm_reset(ArmCpu *c)
 {
     NgBus *bus = c->bus;
-    int strict = c->strict, trace = c->trace;
+    int strict = c->strict, trace = c->trace, block_a1 = c->block_a1;
     u64 trace_from = c->trace_from;
     u64 cycles = c->cycles;
     int (*rom_hle)(struct ArmCpu *, void *, u32) = c->rom_hle;
@@ -904,6 +904,7 @@ void arm_reset(ArmCpu *c)
     c->dbg_app_wait = app_wait;
     c->bus = bus;
     c->strict = strict;
+    c->block_a1 = block_a1;
     c->trace = trace;
     c->trace_from = trace_from;
     c->cycles = cycles;

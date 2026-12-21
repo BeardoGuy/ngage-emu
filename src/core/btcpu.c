@@ -232,6 +232,11 @@ static void io_write(void *ctx, u32 off, u32 v, int size)
     if (off == 0x8D6u) {
         b->io[i] &= (u16)~1u;
     }
+    /* [HYP] 0x60500 bit 5: the firmware's software reset (its fatal
+     * handler 0xEFE0, which HCI_Reset also goes through, and 0xD4D8) */
+    if (off == 0x500u && (v & 0x20u)) {
+        b->cpu.stop = ARM_STOP_RESET;
+    }
     if (off == 0x64Cu) {
         link_events(b, (u16)v);
     } else if (off == 0x640u) {
@@ -373,21 +378,28 @@ static void flash_write(void *ctx, u32 off, u32 v, int size)
     }
 }
 
+/* Puts the chip's registers and processor as after a reset with cause
+ * cause in 0x60508; RAM, flash and the phone's side of the link stay. */
+static void chip_reset(NgBtCpu *b, u16 cause)
+{
+    memset(b->io, 0, sizeof b->io);
+    b->io[0x252 / 2] = 0x137; /* [HYP] as the firmware sets it */
+    b->io[0x508 / 2] = cause;
+    arm_reset(&b->cpu);
+    arm_set_clock(&b->cpu, NG_BTCPU_HZ);
+    arm_write_pc(&b->cpu, 0);
+}
+
 void ng_btcpu_reset(NgBtCpu *b)
 {
     memset(b->ram, 0, sizeof b->ram);
-    memset(b->io, 0, sizeof b->io);
     b->fl_mode = FL_READ;
     b->fl_cmd = 0;
     b->fl_status = 0x80u;
     b->ph_status = b->ph_hdr = b->ph_hdr_in = b->ph_reason = 0;
-    b->io[0x252 / 2] = 0x137; /* [HYP] as the firmware sets it */
     /* [HYP] the reset cause the firmware reads at start-up: 8, its value
      * that the phone's driver takes for a normal start */
-    b->io[0x508 / 2] = 8;
-    arm_reset(&b->cpu);
-    arm_set_clock(&b->cpu, NG_BTCPU_HZ);
-    arm_write_pc(&b->cpu, 0);
+    chip_reset(b, 8);
 }
 
 int ng_btcpu_init(NgBtCpu *b, const u8 *fw, u32 size)
@@ -421,6 +433,7 @@ int ng_btcpu_init(NgBtCpu *b, const u8 *fw, u32 size)
     ng_bus_map_io(&b->bus, "bt registers", NG_BTCPU_IO_BASE, NG_BTCPU_IO_SIZE, io_read, io_write, b, 2, 2);
     arm_init(&b->cpu, &b->bus);
     b->cpu.strict = 1;
+    b->cpu.block_a1 = 1;
     b->cpu.idle_pc = 0;
     ng_btcpu_reset(b);
     return 1;
@@ -454,5 +467,21 @@ void ng_btcpu_format_eeprom(NgBtCpu *b)
 
 ArmStop ng_btcpu_run(NgBtCpu *b, u64 cycles)
 {
-    return arm_run(&b->cpu, cycles);
+    u64 end = b->cpu.cycles + cycles;
+    ArmStop st;
+    for (;;) {
+        st = arm_run(&b->cpu, end - b->cpu.cycles);
+        if (st != ARM_STOP_RESET) {
+            return st;
+        }
+        /* [HYP] cause 2 after the software reset: the one start-up
+         * (0xF090) neither clears the fatal code at 46FC9 nor takes as a
+         * power-on, so an HCI_Reset is answered once the firmware is back
+         * (0x1D164, from the flag at 46FCA) */
+        ng_log(NG_LOG_DEBUG, "btcpu: software reset, code %02X", b->ram[0x6FC9]);
+        chip_reset(b, 2);
+        if (b->cpu.cycles >= end) {
+            return ARM_STOP_BUDGET;
+        }
+    }
 }

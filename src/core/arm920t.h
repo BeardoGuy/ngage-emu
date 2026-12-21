@@ -193,6 +193,10 @@ typedef struct ArmCpu
     int abort; /* set by memory helpers on a data abort */
     ArmStop stop;
     int strict; /* stop on unmapped physical accesses */
+    /* [HYP] LDM/STM keep address bit 1 and move each word as two
+     * halfwords, as on a 16-bit memory bus that does not drop A1 (the
+     * Bluetooth module's processor, see btcpu.c). 0 on the phone's ARM920T. */
+    int block_a1;
     int trace;
     u64 trace_from; /* with trace: first cycle to log */
 
@@ -283,6 +287,26 @@ int arm_walk_cost(ArmCpu *cpu, u32 pa);
  * cost, no fault. Returns 0 if va is not mapped or not readable. */
 int arm_peek(ArmCpu *cpu, u32 va, int size, u32 *out);
 void arm_write(ArmCpu *cpu, u32 va, u32 value, int size, int user);
+
+/* A word of an LDM or STM (see block_a1). */
+static inline u32 arm_read_block(ArmCpu *c, u32 addr)
+{
+    if (c->block_a1 && (addr & 2u)) {
+        u32 lo = arm_read(c, addr, 2, 0);
+        return lo | arm_read(c, addr + 2u, 2, 0) << 16;
+    }
+    return arm_read(c, addr, 4, 0);
+}
+
+static inline void arm_write_block(ArmCpu *c, u32 addr, u32 v)
+{
+    if (c->block_a1 && (addr & 2u)) {
+        arm_write(c, addr, v & 0xFFFFu, 2, 0);
+        arm_write(c, addr + 2u, v >> 16, 2, 0);
+        return;
+    }
+    arm_write(c, addr, v, 4, 0);
+}
 /* A debugger's write: to RAM only, no permission check, no abort. Returns
  * 0 if va is not mapped to writable RAM. */
 int arm_poke(ArmCpu *cpu, u32 va, u32 value, int size);

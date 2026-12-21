@@ -329,6 +329,37 @@ static void ldm_writeback(void)
     CHECK_EQ("thumb ldmia r1!, {r1, r2}: loaded", ldm_base(0xC906u, 1, 1), 0x11);
 }
 
+/* An STMIA/LDMIA at an address 2 past a word boundary: the ARM920T drops
+ * address bits 1:0, the Bluetooth module's core (block_a1) keeps bit 1. */
+static void block_a1(void)
+{
+    ArmCpu *c = &rig.cpu;
+    int k;
+    for (k = 0; k < 2; k++) {
+        bare_rig();
+        memset(rig.ram + 0x40, 0, 16);
+        c->block_a1 = k;
+        c->r[1] = 0x42;
+        c->r[2] = 0x44332211u;
+        c->r[3] = 0x88776655u;
+        c->cpsr |= PSR_T;
+        arm_exec_thumb(c, 0xC10Cu); /* stmia r1!, {r2, r3} */
+        if (k) {
+            CHECK_EQ("block_a1 stm: halfwords at 0x42", rig_word(&rig, 0x40), 0x22110000u);
+            CHECK_EQ("block_a1 stm: second word at 0x46", rig_word(&rig, 0x44), 0x66554433u);
+            CHECK_EQ("block_a1 stm: last halfword", rig_word(&rig, 0x48), 0x8877u);
+        } else {
+            CHECK_EQ("stm at 0x42 stores at 0x40", rig_word(&rig, 0x40), 0x44332211u);
+            CHECK_EQ("stm at 0x42: second word at 0x44", rig_word(&rig, 0x44), 0x88776655u);
+        }
+        c->r[1] = 0x42;
+        arm_exec_arm(c, 0xE891000Cu); /* ldmia r1, {r2, r3} */
+        CHECK_EQ(k ? "block_a1 ldm: first word" : "ldm at 0x42: first word", c->r[2], 0x44332211u);
+        CHECK_EQ(k ? "block_a1 ldm: second word" : "ldm at 0x42: second word", c->r[3], 0x88776655u);
+    }
+    c->block_a1 = 0;
+}
+
 static int cycles_of(u32 insn, u32 r1, u32 r2)
 {
     ArmCpu *c = &rig.cpu;
@@ -372,5 +403,6 @@ void test_cpu(void)
     decode_table();
     stm_saves_base();
     ldm_writeback();
+    block_a1();
     timing();
 }
