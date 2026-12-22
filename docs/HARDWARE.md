@@ -714,6 +714,25 @@ which also writes only 0x20 there, stays on. So a write of 0x20 alone does
 not restart the 32 s time as the emulator assumes; what else stock
 firmware does to stay on is open.
 
+[EMU] What stock firmware writes there besides: every serial bus write of
+a V4.03 boot in the emulator (a scratch build that logs index, frame and
+value; `run --headless --fresh`, the first 38.5 s, 666 writes). The
+bootstrap writes at 0.39 s, before the kernel's entry, so the phone runs
+of our code had these too: 0x3B (17- and 16-bit frames), 0x2B (9 and 8
+bits), 0x139, 0x35, 0x30 = 0x04, 0x2F = 0x0F. Everything else comes from
+2.86 s on, after the kernel's entry, so our code never had it. At 2.86 s,
+in this order: 0x36 (UEM 0x16) = 0xAAAA, 0x0000, 0xFFFF; 0x26 and 0x27
+(UEM 0x06, 0x07) = 0xFF; the first 0x20 to 0x32 (UEM 0x12); 0x2B = 0x81;
+0x39 = 0x0080; 0x3B = 0x28, 0x68; 0x82 = 0xFFFF and 0x8D = 0x55, 0, 0xAA,
+0 (Zocus); 0x139 = 0x6880; 0x30 (UEM 0x10) = 0x44. Then 0x2B = 0xA1 and
+0x2F (UEM 0x0F) = 0xFF at 2.89 s, the ADC (0x39, 0x36) all along, 0x28
+(UEM 0x08) 182 times and 0x34 (UEM 0x14) = 0xF999 115 times up to 26 s,
+and 0x20 to 0x32 every 2.9 s (14 writes). [HYP] So stock firmware's 0x12
+writes may count only after one of: the 0xAAAA, 0, 0xFFFF sequence on UEM
+0x16 (it looks like an unlock or a test pattern), UEM 0x06 and 0x07 =
+0xFF, UEM 0x0F = 0xFF, or UEM 0x10 = 0x44. A phone test that replays the
+2.86 s burst before the first 0x12 write would tell which.
+
 [DEV] At the kernel's entry (about 2.6 s after power-on) the FBUS UART at
 0x0C150500 runs at about 0.68 of the rate its divisor is meant for (ENOS's
 115200 entry gives about 78 kbaud, its 230400 entry about 156,800): it is
