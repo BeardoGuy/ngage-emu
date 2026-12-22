@@ -6,6 +6,12 @@
 // started.txt (written first) exists it starts nothing: the card can stay
 // in the phone, and a dump that a restart cut short does not start again
 // by itself (delete started.txt to retry).
+//
+// It starts E:\ngpeek\ngpeek.exe too, the same way, when that is on the
+// card: for ngpeek's supervisor-mode dump (device/ngpeek, with a line
+// "card" in its ranges.txt) on a phone where nothing may be installed.
+// It writes E:\ngpeek\started.txt first and starts nothing while that
+// is there.
 #include <apmrec.h>
 #include <apmstd.h>
 #include <e32base.h>
@@ -15,6 +21,8 @@
 _LIT(KExe, "E:\\ngromdump\\ngromdump.exe");
 _LIT(KDone, "E:\\ngromdump\\done.txt");
 _LIT(KStarted, "E:\\ngromdump\\started.txt");
+_LIT(KPeekExe, "E:\\ngpeek\\ngpeek.exe");
+_LIT(KPeekStarted, "E:\\ngpeek\\started.txt");
 
 class CDumpRecognizer : public CApaDataRecognizerType
 {
@@ -40,6 +48,18 @@ EXPORT_C CApaDataRecognizerType *CreateRecognizer()
             if (p.Create(KExe, KNullDesC) == KErrNone) {
                 p.Resume();
                 p.Close();
+            }
+        }
+        if (fs.Entry(KPeekStarted, e) != KErrNone && fs.Entry(KPeekExe, e) == KErrNone) {
+            RFile f;
+            if (f.Replace(fs, KPeekStarted, EFileWrite) == KErrNone) {
+                f.Write(_L8("started\r\n"));
+                f.Close();
+                RProcess p;
+                if (p.Create(KPeekExe, KNullDesC) == KErrNone) {
+                    p.Resume();
+                    p.Close();
+                }
             }
         }
         fs.Close();

@@ -41,6 +41,11 @@ cover.
 
 About 25 MB go to the card; it needs that much free plus 1 MB.
 
+It also starts `E:\ngpeek\ngpeek.exe` when that is on the card, for
+ngpeek's supervisor-mode dump from the card (device/ngpeek/README.md,
+"From the memory card"): it writes `E:\ngpeek\started.txt` first and
+starts nothing while that is there.
+
 ## Build and use
 
 ```

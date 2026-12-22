@@ -35,10 +35,20 @@ extern "C" {
 _LIT(KDir, "E:\\ngpeek\\");
 _LIT(KLogFile, "E:\\ngpeek\\ngpeek.txt");
 _LIT(KRangesFile, "E:\\ngpeek\\ranges.txt");
-_LIT(KLddDir, "C:\\System\\Libs\\");
-_LIT(KLddFile, "C:\\System\\Libs\\NGPEEK.LDD");
 _LIT(KLddName, "NGPEEK");
-_LIT(KDllFile, "C:\\System\\Libs\\NGPEEKK.DLL");
+// The driver and its DLL go to C:\System\Libs\ unless ranges.txt has a
+// line "card": then to the memory card's E:\System\Libs\, so that
+// nothing is written to drive C:, which is in the phone's flash.
+_LIT(KLddDirC, "C:\\System\\Libs\\");
+_LIT(KLddFileC, "C:\\System\\Libs\\NGPEEK.LDD");
+_LIT(KDllFileC, "C:\\System\\Libs\\NGPEEKK.DLL");
+_LIT(KLddDirE, "E:\\System\\Libs\\");
+_LIT(KLddFileE, "E:\\System\\Libs\\NGPEEK.LDD");
+_LIT(KDllFileE, "E:\\System\\Libs\\NGPEEKK.DLL");
+static TBool gCard;
+static const TDesC &LddDir() { return gCard ? (const TDesC &)KLddDirE : (const TDesC &)KLddDirC; }
+static const TDesC &LddFile() { return gCard ? (const TDesC &)KLddFileE : (const TDesC &)KLddFileC; }
+static const TDesC &DllFile() { return gCard ? (const TDesC &)KDllFileE : (const TDesC &)KDllFileC; }
 
 struct TDefaultRange
 {
@@ -131,7 +141,7 @@ static TInt ReadRanges(NgPeekBlock *aB)
                 lex.Inc();
             }
             if (lex.Peek() == 'd' || lex.Peek() == 'w' || lex.Peek() == 'h' || lex.Peek() == 'u' ||
-                lex.Peek() == 'r') {
+                lex.Peek() == 'r' || lex.Peek() == 'c') {
                 TBuf8<16> directive;
                 while (!lex.Eos() && lex.Peek() != ' ' && lex.Peek() != '\t' &&
                        lex.Peek() != '\r' && lex.Peek() != '\n') {
@@ -150,6 +160,9 @@ static TInt ReadRanges(NgPeekBlock *aB)
                 walk = directive.Compare(_L8("walk")) == 0;
                 userAfter = directive.Compare(_L8("userafter")) == 0;
                 romInfo = directive.Compare(_L8("rominfo")) == 0;
+                if (directive.Compare(_L8("card")) == 0) {
+                    gCard = ETrue;
+                }
             }
             // one line: up to three hex numbers
             while (k < 3) {
@@ -306,7 +319,7 @@ static TInt WriteImage(const TDesC &aPath, const TDesC8 &aImage)
             return KErrNone;
         }
     }
-    gFs.MkDirAll(KLddDir);
+    gFs.MkDirAll(LddDir());
     TInt r = f.Replace(gFs, aPath, EFileWrite);
     if (r == KErrNone) {
         r = f.Write(aImage);
@@ -365,13 +378,13 @@ static TInt LoadOnce(TUint32 aWord, TUint32 aShift)
         sum += Rd32(d + o);
     }
     Wr32(d + 0x18, sum);
-    TInt r = WriteImage(KLddFile, p);
+    TInt r = WriteImage(LddFile(), p);
     if (r != KErrNone) {
         return r;
     }
     TTime t0, t1;
     t0.UniversalTime();
-    r = User::LoadLogicalDevice(KLddFile);
+    r = User::LoadLogicalDevice(LddFile());
     t1.UniversalTime();
     if (r == KErrNone) {
         User::FreeLogicalDevice(KLddName);
@@ -691,7 +704,8 @@ static TInt Run()
         Log(_L8("plan %d: %08x +%x width %d"), i, plan->range[i].addr, plan->range[i].length, plan->range[i].width);
         words += NGPEEK_RANGE_WORDS(&plan->range[i]);
     }
-    TInt r = WriteImage(KDllFile, TPtrC8(ngpeek_dll, sizeof ngpeek_dll));
+    Log(gCard ? _L8("driver files on the memory card (E:\\System\\Libs)") : _L8("driver files on C:\\System\\Libs"));
+    TInt r = WriteImage(DllFile(), TPtrC8(ngpeek_dll, sizeof ngpeek_dll));
     if (r == KErrNone && (gDumps || gWalkMaxNodes)) {
         r = Dump();
         if (r != KErrNone || !plan->nranges) {

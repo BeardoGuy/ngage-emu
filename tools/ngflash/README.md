@@ -130,6 +130,12 @@ card (keep `ngromdump.exe`), and boot again. Taking the card out (or
 deleting `\system\recogs\ngromdump.mdl`) disables it completely: nothing
 is copied to C: and no setting changes.
 
+The range a user-mode dump lacks (flash 0x17000-0x316FFF in V4.03) can be
+read in supervisor mode from the card too, with device/ngpeek (its
+README, "From the memory card"), and added:
+
+    py romdump.py assemble <copied ngromdump folder> flash.bin --peek <copied ngpeek folder>
+
 Run it twice and compare, to rule out a bad read:
 
     py romdump.py assemble run1 flash1.bin

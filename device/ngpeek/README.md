@@ -100,3 +100,24 @@ status after scheduling and after the capture; `-2147483647` means
 Up to 32 ranges and 32 KB in total; at about 3 seconds a word, keep them short. Reading device registers can have side
 effects (some clear on read), so new ranges are added only after the page
 tables from the first run show they are mapped.
+
+## From the memory card, nothing written to C:
+
+Drive C: is in the phone's flash. On a phone whose flash must not be
+written, put a line `card` in `E:\ngpeek\ranges.txt`: ngpeek then writes
+`NGPEEK.LDD` and `NGPEEKK.DLL` to the card's `E:\System\Libs\` and loads
+the driver from there; nothing else changes. Without ngage-link,
+`device/ngromdump`'s recognizer starts it from the card at boot:
+
+    \system\recogs\ngromdump.mdl
+    \ngpeek\ngpeek.exe
+    \ngpeek\ranges.txt        card
+                              dump 51400000 400000
+
+The recognizer writes `\ngpeek\started.txt` first and starts nothing while
+that is there (delete it to run again). The example reads ENOS's window on
+flash 0-0x3FFFFF, which user mode may not read (docs/FLASHING.md, section
+13), in 16 files; `romdump.py assemble ... --peek <copied \ngpeek folder>`
+adds them to a ngromdump dump. [EMU] Tested on V4.03: the driver loaded
+from the card, the 4 MB took 40 s, and nothing of it reached C: (no
+"NGPEEK" in the flash changes). Not yet run on a phone.

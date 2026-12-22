@@ -744,11 +744,14 @@ tools/ngflash/README.md, "romdump".
   supervisor mode. The two views of chip 0 agreed, and in the emulator the
   pages matched the installed image except the PM, which the running
   phone had changed.
-- [OPEN] Reading 0x17000-0x316FFF without writing flash needs kernel-side
-  code: device/ngpeek's dump (a driver's factory function, supervisor
-  mode) reads it, but ngpeek writes its driver to C:, which is flash.
-  Whether `User::LoadLogicalDevice` takes the driver and its DLL from the
-  memory card is not tried yet. The PM (0x7F0000) and 0x770000-0x7EFFFF
+- Reading 0x17000-0x316FFF without writing flash needs kernel-side code:
+  device/ngpeek's dump (a driver's factory function, supervisor mode).
+  With a line `card` in its ranges.txt it writes its driver and DLL to
+  the card's `E:\System\Libs\` instead of C: (which is flash), and
+  ngromdump's recognizer starts it from the card. [EMU] V4.03: the driver
+  loaded from the card, ENOS's window on flash 0-0x3FFFFF came out in
+  40 s, and romdump `--peek` then had every page of both files' areas,
+  all views agreeing. [OPEN] On a phone. The PM (0x7F0000) and 0x770000-0x7EFFFF
   come along through the 0x50000000 window. Drive C: (0x02400000 on) is
   not mapped; ngdump or a file copy reads that.
 - The emulator needed chip 0's mirror at 0x00800000 for it (machine.c):

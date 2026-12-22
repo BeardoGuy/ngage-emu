@@ -143,7 +143,36 @@ def gaps(have, lo, hi):
     return out
 
 
-def assemble(folder):
+PEEK_PIECE = 0x40000  # ngpeek's dump files: 256 KB each
+
+
+def read_peek(folder, problems):
+    """device/ngpeek's supervisor-mode dumps: (address, bytes) per piece,
+    from the "dump ADDRESS +LENGTH" lines of ngpeek.txt and dumpNN.bin.
+    ngpeek fills its buffer with A5 before each copy, so a piece that is
+    all A5 was not copied. ngpeek logs no CRCs: the pieces are checked
+    only against other views of the same flash."""
+    log = open(os.path.join(folder, "ngpeek.txt"), encoding="latin-1").read()
+    if not re.search(r"^result 0\s*$", log, re.M):
+        problems.append("ngpeek.txt has no \"result 0\": ngpeek did not finish")
+    out, piece = [], 0
+    for m in re.finditer(r"^dump ([0-9a-f]{8}) \+([0-9a-f]+) ", log, re.M):
+        addr, n = int(m.group(1), 16), int(m.group(2), 16)
+        for done in range(0, n, PEEK_PIECE):
+            path = os.path.join(folder, "dump%02d.bin" % piece)
+            piece += 1
+            if not os.path.exists(path):
+                problems.append("%s missing" % os.path.basename(path))
+                continue
+            data = open(path, "rb").read()
+            if data.count(0xA5) == len(data):
+                problems.append("%s: still the fill pattern, not copied" % os.path.basename(path))
+                continue
+            out.append((addr + done, data))
+    return out
+
+
+def assemble(folder, peek=None):
     crcs, bad = read_log(folder)
     split = bootstrap_split(folder)
     if split is None:
@@ -176,6 +205,11 @@ def assemble(folder):
                 if a is None or unreadable(va, bad):
                     continue
                 have.setdefault(a, []).append((va, data[p:p + PAGE]))
+    for base, data in read_peek(peek, problems) if peek else []:
+        for p in range(0, len(data) - PAGE + 1, PAGE):
+            a = flash_of(base + p)
+            if a is not None:
+                have.setdefault(a, []).append((base + p, data[p:p + PAGE]))
     disagree = []
     for a, views in sorted(have.items()):
         first = views[0][1]
@@ -205,7 +239,7 @@ def area_list(path, kind):
 
 
 def cmd_assemble(args):
-    img, have, problems, disagree = assemble(args.folder)
+    img, have, problems, disagree = assemble(args.folder, args.peek)
     open(args.out, "wb").write(img)
     for p in problems[:10]:
         print("PROBLEM:", p)
@@ -252,6 +286,7 @@ def main():
     a.add_argument("out", help="flash image to write (24 MB)")
     a.add_argument("--mcu", help="MCU file whose areas to check (default: V4.03's)")
     a.add_argument("--ppm", help="language pack whose areas to check (default: V4.03's)")
+    a.add_argument("--peek", help="a folder of device/ngpeek's supervisor-mode dumps (ngpeek.txt, dumpNN.bin), e.g. of ENOS's window, added as one more view")
     a.add_argument("--compare", help="a flash image to compare with, e.g. the emulator's FLASH.BIN")
     args = p.parse_args()
     try:
