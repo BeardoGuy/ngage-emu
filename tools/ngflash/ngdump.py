@@ -250,16 +250,17 @@ def parse(data, store):
 # ------------------------------------------------------------- the phone
 
 def flash(path, args, log):
-    cmd = [sys.executable, os.path.join(HERE, "ngflash.py"), "flash", "--mcu", path, "--yes-flash", "--backend", args.backend]
+    # --verbose: the detail lines below are what this function reads.
+    cmd = [sys.executable, os.path.join(HERE, "ngflash.py"), "flash", "--mcu", path, "--yes-flash", "--verbose", "--backend", args.backend]
     if args.dll:
         cmd += ["--dll", args.dll]
     if args.dir:
         cmd += ["--dir", args.dir]
     r = subprocess.run(cmd, capture_output=True, text=True)
-    lines = [l for l in r.stdout.splitlines() if " MSID " in l or "erase 0x" in l or "programming done" in l or "P_Data: box" in l or "ERROR" in l or "log written" in l]
+    lines = [l for l in r.stdout.splitlines() if " MSID " in l or "erase 0x" in l or "programming done" in l or "P_Data: box" in l or "ERROR" in l or "FAIL:" in l or "log written" in l]
     for l in lines:
         log("  ngflash:" + l)
-    if r.returncode or "ERROR" in r.stdout or "programming done" not in r.stdout:
+    if r.returncode or "ERROR" in r.stdout or "FAIL:" in r.stdout or "programming done" not in r.stdout:
         raise DumpError("flashing %s failed (see the ngflash log). If the box answered 0872, unplug and replug the box (or reset its USB port) and run again." % os.path.basename(path))
 
 
@@ -285,6 +286,7 @@ def capture(args, seconds, out_path, log):
     """Power the phone on through the box and save what it sends."""
     import ngflash
     s = ngflash.Session(args, "dump")
+    s.silent = not getattr(args, "verbose", False)
     total = 0
     try:
         s.open()
@@ -387,10 +389,11 @@ def cmd_restore(args):
     try:
         p = os.path.join(im.tmp, "restore.3c1")
         open(p, "wb").write(im.restore())
-        flash(p, args, print)
+        print("Writing the three sectors back (about 30 s) ...")
+        flash(p, args, print if args.verbose else (lambda m: None))
     finally:
         im.close()
-    print("the three sectors are as in the files again")
+    print("OK: the three sectors are as in the files again")
 
 
 def cmd_run(args):
@@ -400,22 +403,29 @@ def cmd_run(args):
     st = Store(args.out, areas)
     logf = open(os.path.join(args.out, "ngdump-%s.log" % time.strftime("%Y%m%d-%H%M%S")), "w")
 
-    def log(m):
+    def log(m, show=False):
+        """Into the log file; on screen with show or --verbose."""
         line = "%s %s" % (time.strftime("%H:%M:%S"), m)
-        print(line, flush=True)
+        if args.verbose:
+            print(line, flush=True)
+        elif show:
+            print(m, flush=True)
         logf.write(line + "\n")
         logf.flush()
 
     for name, a, n in areas:
-        log("%-8s 0x%08X-0x%08X: %d of %d blocks still missing" % (name, a, a + n - 1, st.missing(name), n // BLOCK))
+        log("%-8s 0x%08X-0x%08X: %d of %d blocks still missing" % (name, a, a + n - 1, st.missing(name), n // BLOCK), True)
     if not st.next_gap():
-        log("everything is there already")
+        log("everything is there already", True)
         return
     if not ngflash.confirm(args.yes_flash, "This rewrites flash sectors 0x0, 0x320000 and 0x46B0000 again and again (about 65 s a round), and writes them back from %s and %s at the end. The phone must have that firmware." % (os.path.basename(mcu), os.path.basename(ppm))):
         return
     im = Images(mcu, ppm, log)
     empty = 0
     rnd = 0
+    total = sum(n // BLOCK for _, _, n in areas)
+    t_start = time.time()
+    have0 = total - sum(st.missing(name) for name, _, _ in areas)
     try:
         while True:
             gap = st.next_gap()
@@ -433,21 +443,27 @@ def cmd_run(args):
             g, new, bad = parse(open(raw, "rb").read(), st)
             st.save()
             log("round %d: %d new blocks, %d good, %d bad sums, %.0f s" % (rnd, new, g, bad, time.time() - t0))
+            have = total - sum(st.missing(nm) for nm, _, _ in areas)
+            rate = (have - have0) / (time.time() - t_start)
+            eta = " ETA %d:%02d" % divmod(int((total - have) / rate), 60) if rate > 0 and have < total else ""
+            log("Round %d: %d/%d blocks (%d%%), %d new, %d bad sums, %.0f s%s" % (rnd, have, total, 100 * have // total, new, bad, time.time() - t0, eta), not args.verbose)
             empty = empty + 1 if new == 0 else 0
             if empty >= 2:
                 raise DumpError("two rounds without a new block: stopping (the blocks so far are kept)")
         log("all blocks are there")
+        log("OK: all %d blocks are there" % total, not args.verbose)
         for name, a, n in areas:
-            log("%s.bin: md5 %s" % (name, hashlib.md5(st.data[name]).hexdigest()))
+            log("%s.bin: md5 %s" % (name, hashlib.md5(st.data[name]).hexdigest()), True)
     finally:
         if rnd and not args.no_restore:
             log("writing the three sectors back from the MCU and PPM files")
+            log("Writing the three sectors back ...", not args.verbose)
             p = os.path.join(im.tmp, "restore.3c1")
             open(p, "wb").write(im.restore())
             try:
                 flash(p, args, log)
             except DumpError as e:
-                log("RESTORE FAILED: %s; run `py ngdump.py restore --ppm %s` once the box answers again" % (e, os.path.basename(ppm)))
+                log("RESTORE FAILED: %s; run `py ngdump.py restore --ppm %s` once the box answers again" % (e, os.path.basename(ppm)), True)
         im.close()
         logf.close()
 
@@ -478,6 +494,7 @@ def main():
         c.add_argument("--backend", choices=("auto", "d2xx", "winusb"), default="auto")
         c.add_argument("--dll", help="D2XX DLL for --backend d2xx")
         c.add_argument("--log", help=argparse.SUPPRESS)
+        c.add_argument("-v", "--verbose", action="store_true", help="show every step and the ngflash detail on screen, as in the log")
     for name in ("run", "image", "parse"):
         cmds[name].add_argument("--area", action="append", help="pm, 770000, c, or START-END in hex; repeat (default: pm)")
     cmds["run"].add_argument("--out", required=True, help="folder for the dump (kept between runs)")
@@ -491,11 +508,11 @@ def main():
     try:
         {"run": cmd_run, "restore": cmd_restore, "image": cmd_image, "parse": cmd_parse, "areaimage": cmd_areaimage}[args.cmd](args)
     except DumpError as e:
-        print("ERROR:", e)
+        print("FAIL:", e)
         sys.exit(1)
     except Exception as e:
         if type(e).__name__ == "BoxError":
-            print("ERROR:", e)
+            print("FAIL:", e)
             sys.exit(1)
         raise
 

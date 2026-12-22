@@ -23,6 +23,11 @@ Nokia files and the box driver are found automatically (see README.md):
   py ngflash.py flash --ppm nem440.303
 
 The phone is switched off at the end of every command.
+
+On screen each command shows short steps, a progress bar for erasing and
+programming and an OK/FAIL line at the end; the log file (ngflash-*.log)
+keeps every box byte, frame and status. --verbose shows that detail on
+screen too.
 """
 
 import argparse
@@ -30,6 +35,7 @@ import os
 import sys
 import time
 
+import ui
 from faid import faid_from_msid, format_faid, self_test
 from ufsbox import BoxError, Ftdi, PyFtdiBox, UfsBox
 
@@ -146,12 +152,24 @@ class Session:
         self.t0 = time.time()
         self.f = None
         self.box = None
+        self.ui = ui.Console(getattr(args, "verbose", False))
 
     def log(self, msg):
+        """Into the log file; on screen only with --verbose."""
         line = "%9.3f %s" % (time.time() - self.t0, msg)
-        print(line, flush=True)
+        self.ui.detail(line)
         self.logf.write(line + "\n")
         self.logf.flush()
+
+    def step(self, msg):
+        """A short step line on screen (and in the log)."""
+        self.log(msg)
+        self.ui.step(msg)
+
+    def warn(self, msg):
+        self.log("warning: " + msg)
+        if not self.ui.verbose:
+            self.ui.warn(msg)
 
     def open(self):
         self.f = open_box(self.args, self.log)
@@ -167,7 +185,10 @@ class Session:
         if self.f:
             self.f.close()
         self.logf.close()
-        print("log written to", self.log_path)
+        if self.ui.bar:
+            self.ui.bar.abort()
+        if not getattr(self, "silent", False):
+            print("log written to", self.log_path)
 
     def ack(self, what):
         """After each algorithm step UFS reads register 0x22 (1 byte); it was
@@ -181,12 +202,14 @@ class Session:
         box = self.box
         self.f.reset()
         self.f.timeouts(1000, 1000)
+        self.step("Connecting to the box ...")
         self.log("identifying the box (as UFS does on connect)")
         box.identify()
         self.log("box idle mode")
         box.repower_off()
         box.idle_mode()
         self.log("session start")
+        self.step("Starting the phone in flash mode ...")
         box.session_start()
         asic = box.boot_rom_hello()
         self.log("boot ROM answered, ASIC ID %04X" % asic)
@@ -211,6 +234,8 @@ class Session:
             cs = rec[i]
             w = [int.from_bytes(rec[i + 1 + 2 * k : i + 3 + 2 * k], "little") for k in range(4)]
             self.log("  chip select %d at 0x%08X: %04X %04X %04X %04X" % (cs, cs * 0x01000000, *w))
+        chips = [rec[i] for i in range(0, 36, 9) if rec[i + 1:i + 3] not in (b"\x00\x00", b"\xff\xff")]
+        self.step("Phone answered: ASIC %04X, flash chips on chip selects %s" % (asic, ", ".join(str(c) for c in chips) or "none"))
         return rec
 
     def algorithm(self, rec):
@@ -234,6 +259,7 @@ class Session:
         self.log("message 17 (image signature)")
         box.message(0x17, sig)
         self.ack("signature")
+        self.step("Reading the phone's MSID ...")
         self.log("message 16 (read MSID)")
         box.message(0x16, bytes(7))
         reply = b""
@@ -253,8 +279,11 @@ class Session:
         try:
             dec, f = faid_from_msid(msid)
             self.log("decoded MSID %s, FAID %s" % (dec.hex().upper(), format_faid(f)))
+            self.ui.step("MSID %s, FAID %s" % (msid.hex().upper(), format_faid(f)))
         except ValueError as e:
             self.log("cannot compute the FAID: %s" % e)
+            self.ui.step("MSID %s" % msid.hex().upper())
+            self.warn("cannot compute the FAID: %s" % e)
         return msid
 
 
@@ -305,6 +334,7 @@ def _p_data(self):
     else UFS reports "Per 2"), then read one byte of register 0x2A (the
     message flags 0x22 + 8). UFS only checks that the read is answered."""
     box = self.box
+    self.step("Finishing (P_Data) ...")
     for attempt in (1, 2):
         box.wait_status_mask(0x40, 0x40, 1000)
         self.log("message 18 (P_Data)")
@@ -324,7 +354,7 @@ def _p_data(self):
             # here with "Per 2"; ngflash waits and sends it once more.
             if attempt == 2:
                 raise BoxError("P_Data: %s (UFS: Per 2). Run: py ngflash.py finish" % e)
-            self.log("P_Data: %s; phone did not take message 18, sending it again in 1 s (not UFS)" % e)
+            self.warn("P_Data: %s; phone did not take message 18, sending it again in 1 s (not UFS)" % e)
             time.sleep(1.0)
     v, st = box.read(0xFF, 0x2A, 1)
     self.log("P_Data: register 2A = %s (status %02x)" % (v.hex(), st))
@@ -485,7 +515,8 @@ def resolve_files(args):
     args.mcu = find_file(args.mcu or MCU_FILE, "MCU file")
     if getattr(args, "image", None):
         args.image = [find_file(p, "image file") for p in args.image]
-    print("files: loaders from %s, MCU %s%s" % (args.files, args.mcu, "".join(", " + p for p in (getattr(args, "image", None) or []))))
+    if getattr(args, "verbose", False):
+        print("files: loaders from %s, MCU %s%s" % (args.files, args.mcu, "".join(", " + p for p in (getattr(args, "image", None) or []))))
 
 
 def confirm(flag, question):
@@ -534,6 +565,7 @@ def unlock(s, args, rec):
         raise BoxError("cannot compute the FAID for this phone (%s); stopping" % e)
     if faid is not None and faid != computed:
         raise BoxError("--faid %s is not this phone's FAID %s: stopping" % (format_faid(faid), format_faid(computed)))
+    s.step("Unlocking the flash (FAID) ...")
     s.log("message 1B (FAID %s)" % format_faid(computed))
     s.box.message(0x1B, computed)
     s.ack("FAID")
@@ -555,6 +587,7 @@ def cmd_probe(args):
     try:
         s.open()
         s.probe()
+        s.ui.step("OK")
     finally:
         s.close()
 
@@ -710,6 +743,7 @@ def diag_resources(s, fb, expected, full):
             there.add(r)
     missing = sorted(set(expected) - there)
     extra = sorted(there - set(expected))
+    s.ui.step("  %d servers answer%s" % (len(there), "; missing: " + " ".join("%02X" % r for r in missing) if missing else ""))
     s.log("  %d resources answer; missing against phone C's list: %s; extra: %s" % (
         len(there), " ".join("%02X" % r for r in missing) or "none",
         " ".join("%02X" % r for r in extra) or "none"))
@@ -756,7 +790,7 @@ def cmd_diag(args):
         s.f.reset()
         s.f.timeouts(1000, 1000)
         s.box.identify()
-        s.log("powering the phone on, FBUS pass-through")
+        s.step("Powering the phone on (FBUS pass-through) ...")
         s.box.repower_off()
         fb = Fbus(s)
         boot = fb.frames(8)
@@ -765,16 +799,16 @@ def cmd_diag(args):
         verdicts.append(("start-up frames (D0 power-up, 15 MTC state)", 0xD0 in types and 0x15 in types))
         ngdump.set_divisor(s.f, ngdump.divisor(115200)[0])
         m = fb.mode()
-        s.log("mode: %s" % ("no answer" if m is None else "%d, %s" % (m, PHONE_MODES.get(m, "unknown"))))
+        s.step("Phone mode: %s" % ("no answer" if m is None else "%d, %s" % (m, PHONE_MODES.get(m, "unknown"))))
         verdicts.append(("answers the mode read", m is not None))
         if m is None:
             raise BoxError("the phone does not answer over FBUS; its firmware does not get to ENOS's servers")
-        s.log("ENOS servers in mode %d:" % m)
+        s.step("Checking ENOS servers in mode %d ..." % m)
         there = diag_resources(s, fb, RESOURCES_NORMAL if m == 1 else RESOURCES_LOCAL, args.full)
         verdicts.append(("ENOS servers (mode %d)" % m, set(RESOURCES_NORMAL if m == 1 else RESOURCES_LOCAL) <= there))
         diag_readings(s, fb)
         if m != 1:
-            s.log("setting normal mode")
+            s.step("Restarting in normal mode (up to %d s) ..." % args.wait)
             fb.send(0x15, (0x00, 0x06, 0x00, 0x01, 0x01, 0x00))
             got = fb.frames(args.wait)
             restarted = any(t == 0xD0 for t, _ in got)
@@ -782,17 +816,21 @@ def cmd_diag(args):
             s.log("after %d s: %s, mode %s" % (args.wait, "restarted" if restarted else "no restart seen", m))
             verdicts.append(("restarts into normal mode", m == 1))
             if m == 1:
-                s.log("ENOS servers in normal mode:")
+                s.step("Checking ENOS servers in normal mode ...")
                 there = diag_resources(s, fb, RESOURCES_NORMAL, args.full)
                 verdicts.append(("cellular servers start", set(RESOURCES_NORMAL) <= there))
                 diag_readings(s, fb)
         s.log("watching %d s for a restart or switch-off" % args.watch)
+        s.ui.step("Watching for a restart or switch-off ...")
         t0 = time.time()
         lost = restarts = 0
+        bar = s.ui.progress("Watching", args.watch, "s")
         while time.time() < t0 + args.watch:
             restarts += sum(1 for t, _ in fb.frames(min(15, t0 + args.watch - time.time())) if t == 0xD0)
             if fb.mode(tries=2) is None:
                 lost += 1
+            bar.update(done=min(args.watch, int(time.time() - t0)))
+        bar.close()
         verdicts.append(("stays up (no restart, answers)", restarts == 0 and lost == 0))
         s.log("  restarts %d, unanswered mode reads %d" % (restarts, lost))
         s.log("leaving the phone on")
@@ -800,6 +838,9 @@ def cmd_diag(args):
     finally:
         for name, ok in verdicts:
             s.log("%-46s %s" % (name, "OK" if ok else "FAIL"))
+        if verdicts and not s.ui.verbose:
+            s.ui.step("Result:")
+            s.ui.result(verdicts)
         s.close()
 
 
@@ -815,9 +856,10 @@ def cmd_normal(args):
         s.open()
         s.f.reset()
         s.f.timeouts(1000, 1000)
+        s.step("Connecting to the box ...")
         s.log("identifying the box (as UFS does on connect)")
         s.box.identify()
-        s.log("powering the phone on, FBUS pass-through")
+        s.step("Powering the phone on (FBUS pass-through) ...")
         s.box.repower_off()
         fb = Fbus(s)
         boot = fbus_frames(fb.rx(8))
@@ -826,11 +868,11 @@ def cmd_normal(args):
         m = fb.mode()
         if m is None:
             raise BoxError("the phone does not answer the mode read")
-        s.log("phone mode %d: %s" % (m, PHONE_MODES.get(m, "unknown")))
+        s.step("Phone mode %d: %s" % (m, PHONE_MODES.get(m, "unknown")))
         if m == 1 and not args.force:
-            s.log("already normal; nothing to do")
+            s.step("OK: already in normal mode")
         else:
-            s.log("setting normal mode")
+            s.step("Restarting in normal mode (up to %d s) ..." % args.wait)
             fb.send(0x15, (0x00, 0x06, 0x00, 0x01, 0x01, 0x00))
             ok = [p for t, p in fbus_frames(fb.rx(3)) if t == 0x15 and p[:4] == b"\x06\x27\x00\x64"]
             if not ok:
@@ -844,6 +886,7 @@ def cmd_normal(args):
             s.log("phone mode %d: %s" % (m, PHONE_MODES.get(m, "unknown")))
             if m != 1:
                 raise BoxError("the phone did not come back in normal mode")
+            s.ui.step("OK: phone runs in normal mode")
         s.log("leaving the phone on")
         s.box = None
     finally:
@@ -857,8 +900,18 @@ def cmd_msid(args):
         s.open()
         rec = s.probe()
         s.algorithm(rec)
+        s.ui.step("OK")
     finally:
         s.close()
+
+
+def erase_with_bar(s, steps, label="Erasing"):
+    """Erase steps with one progress bar, in KB."""
+    bar = s.ui.progress(label, sum(en - st + 1 for st, en in steps), "KB", 1024)
+    for st, en in steps:
+        s.erase_step(st, en)
+        bar.update(add=en - st + 1)
+    bar.close()
 
 
 def cmd_erase(args):
@@ -877,9 +930,10 @@ def cmd_erase(args):
         rec = s.probe()
         box = unlock(s, args, rec)
         t_all = time.time()
-        for st, en in steps:
-            s.erase_step(st, en)
+        s.step("Erasing the firmware areas ...")
+        erase_with_bar(s, steps)
         s.log("erase done: %d steps in %.1f s" % (len(steps), time.time() - t_all))
+        s.ui.step("OK: erased")
     finally:
         s.close()
 
@@ -913,9 +967,10 @@ def cmd_format(args):
         rec = s.probe()
         unlock(s, args, rec)
         t0 = time.time()
-        for st, en in steps:
-            s.erase_step(st, en)
+        s.step("Erasing C: ...")
+        erase_with_bar(s, steps)
         s.log("C: erased: %d steps in %.1f s" % (len(steps), time.time() - t0))
+        s.ui.step("OK: C: erased")
     finally:
         s.close()
 
@@ -1013,24 +1068,30 @@ def cmd_flash(args):
                 t0 = time.time()
                 fsteps = erase_steps(image_areas([p]))
                 s.log("erasing for %s: %d steps" % (os.path.basename(p), len(fsteps)))
-                for st, en in fsteps:
-                    s.erase_step(st, en)
+                s.ui.step("Erasing for %s ..." % os.path.basename(p))
+                erase_with_bar(s, fsteps)
                 s.log("erase done in %.1f s" % (time.time() - t0))
             s.log("programming %s" % os.path.basename(p))
-            for blk in image_blocks(p):
+            s.ui.step("Programming %s ..." % os.path.basename(p))
+            blocks = list(image_blocks(p))
+            bar = s.ui.progress("Programming", sum(len(b) - 10 for b in blocks), "KB", 1024)
+            for blk in blocks:
                 quiet = done % 64 != 0
                 ready = s.program_block(blk, ready, args.mode_byte, quiet=quiet)
                 done += 1
+                bar.update(add=len(blk) - 10)
                 if not quiet:
                     s.log("  %d of %d blocks, %.0f s" % (done, nblocks, time.time() - t1))
+            bar.close()
         if not ready:
             box.wait_status_mask(0x40, 0x40, 3000)
         s.log("programming done: %d blocks in %.1f s" % (done, time.time() - t1))
         # UFS reads nothing here: it goes straight on to P_Data.
         if args.no_p_data:
-            s.log("P_Data step skipped (--no-p-data)")
+            s.step("P_Data step skipped (--no-p-data)")
         else:
             s.p_data()
+        s.ui.step("OK: %d blocks written" % done)
     finally:
         s.close()
 
@@ -1088,6 +1149,7 @@ def main():
         pr.add_argument("--backend", choices=("auto", "d2xx", "winusb"), default="auto", help="USB transport (default auto: d2xx, then WinUSB)")
         pr.add_argument("--dll", help="D2XX DLL for --backend d2xx (default ftd2xx.dll)")
         pr.add_argument("--log", help="log file name")
+        pr.add_argument("-v", "--verbose", action="store_true", help="show every box byte and status on screen, as in the log")
     for name in ("erase", "progtest", "flash", "finish", "format"):
         e = cmds[name]
         e.add_argument("--msid", help="optional: expected MSID, checked before anything is written")
@@ -1112,7 +1174,7 @@ def main():
             resolve_files(args)
         {"faid": cmd_faid, "probe": cmd_probe, "msid": cmd_msid, "erase": cmd_erase, "progtest": cmd_progtest, "flash": cmd_flash, "finish": cmd_finish, "format": cmd_format, "normal": cmd_normal, "diag": cmd_diag}[args.cmd](args)
     except BoxError as err:
-        print("ERROR:", err)
+        print("FAIL:", err)
         sys.exit(1)
 
 

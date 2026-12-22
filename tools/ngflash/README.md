@@ -116,8 +116,8 @@ No paths are needed. ngflash looks for the Nokia files itself, in this order:
 the folder given with --dir, the NEM-4 folder next to ngflash.py, then the
 Phoenix folders (FLASH and Products\NEM-4) of UFS in
 Downloads\SarasSoft\UFS\Phoenix, C:\Phoenix and Program Files\Nokia\Phoenix.
-It prints which files it uses. --files, --mcu and --ppm still take full
-paths for a single file from elsewhere.
+With --verbose it prints which files it uses. --files, --mcu and --ppm still
+take full paths for a single file from elsewhere.
 
 The box is opened with the FTDI driver if it is installed, otherwise with
 WinUSB (after Zadig), so --backend is not needed either.
@@ -127,8 +127,24 @@ The --yes options skip the question (for scripts).
 
 `py ngflash.py faid <MSID>` prints the FAID for an MSID without the box.
 
-Every command prints and logs every byte sent and received
-(ngflash-<command>-<date>-<time>.log in the current folder).
+On screen every command shows short steps, a progress bar for the long
+phases (erasing and programming in KB, with speed and time left) and OK or
+FAIL at the end; warnings and errors are always shown. For example:
+
+    Connecting to the box ...
+    Starting the phone in flash mode ...
+    Phone answered: ASIC 0082, flash chips on chip selects 0, 2, 4
+    MSID 849308158702BAB283CED4188A, FAID 365F8C57-43D06CFE-83446591
+    Unlocking the flash (FAID) ...
+    Erasing C: ...
+    Erasing      [###########.............]  46%  1920/4096 KB  42.1 KB/s  ETA 0:51
+
+The log file (ngflash-<command>-<date>-<time>.log in the current folder)
+keeps every byte sent and received, every frame and status, as before.
+`-v` / `--verbose` shows that detail on screen too. On a terminal the bar
+is redrawn in place; into a file or pipe it is a line every 10 %. ngdump.py
+works the same way (one line per round, with blocks done and time left;
+--verbose for everything). The progress bar lives in ui.py.
 
 If Windows has no ftd2xx.dll: give the DLL with `--dll <path>` (UFS2XX.dll
 from UFS_USB_Driver works too, but only with 32-bit Python, `py -3-32`).
