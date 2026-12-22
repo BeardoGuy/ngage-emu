@@ -3,6 +3,7 @@
 #include "input.h"
 #include "layout.h"
 #include "log.h"
+#include "netgw.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -501,6 +502,9 @@ static int run_headless(NgMachine *m, const NgHostOptions *opt)
         s = ng_machine_run(m, slice);
         prof_busy(0);
         done = m->cpu.cycles - before;
+        if (opt->net) {
+            ng_netgw_poll(opt->net, m->cpu.cycles, m->cpu_hz);
+        }
         if (prof.on) {
             prof_time(&prof.emu, &t);
         }
@@ -578,6 +582,9 @@ static int SDLCALL emu_thread(void *data)
             prof_busy(1);
             s = ng_machine_run(m, want);
             prof_busy(0);
+            if (sh->opt->net) {
+                ng_netgw_poll(sh->opt->net, m->cpu.cycles, m->cpu_hz);
+            }
             emu_ns += (double)(m->cpu.cycles - before) * 1e9 / hz;
             if (prof.on) {
                 prof_time(&prof.emu, &t);

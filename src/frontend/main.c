@@ -8,6 +8,8 @@
  *   ngage-emu imei [IMEI]           show or set the virtual phone's IMEI
  *   ngage-emu cid [CID]             show or set the memory card's CID
  *   ngage-emu modem [auto|off|PORT] find a GSM modem, or set where to look
+ *   ngage-emu network [on|off]      show or set whether the phone's data
+ *                                   connection reaches the host's network
  *   ngage-emu bluetooth [off|WHERE] list Bluetooth controllers, or set which
  *                                   one the phone's Bluetooth uses
  */
@@ -21,6 +23,7 @@
 #include "log.h"
 #include "machine.h"
 #include "modem.h"
+#include "netgw.h"
 #include "nokiadat.h"
 
 #include <SDL3/SDL.h>
@@ -51,6 +54,11 @@
  * module's own firmware (btcpu.h), kept in BT_FW_FILE. */
 #define BLUETOOTH_FILE "BLUETOOTH.txt"
 #define BT_FW_FILE     "BTMODULE.BIN"
+
+/* Whether the phone's data connection reaches the host's network (netgw.h):
+ * "on" or "off" (the default). */
+#define NETWORK_FILE "NETWORK.txt"
+
 /* The Bluetooth module's address, 12 hex digits. */
 #define BT_ADDR_FILE "BTADDR.txt"
 
@@ -89,6 +97,9 @@ static void usage(void)
             "                                  or tcp:HOST:PORT (H4 packets over TCP) (kept);\n"
             "                                  or module, the Bluetooth module's own firmware\n"
             "                                  (module:MCUFILE takes it from that file)\n"
+            "  ngage-emu network [on|off]      show whether the phone's data connection reaches\n"
+            "                                  this computer's network and the Internet, or\n"
+            "                                  set it (kept; off is the default)\n"
             "  ngage-emu btaddr [ADDR]         show the phone's Bluetooth address (made at the\n"
             "                                  first start and kept), or keep ADDR, 12 hex\n"
             "                                  digits; a host controller keeps its own\n"
@@ -114,6 +125,8 @@ static void usage(void)
             "                   run only (see ngage-emu modem)\n"
             "  --bluetooth WHERE  the host's Bluetooth controller for this run only (see\n"
             "                   ngage-emu bluetooth)\n"
+            "  --network on|off  connect the phone to this computer's network, or not, for\n"
+            "                   this run only (see ngage-emu network)\n"
             "  --cid CID        use this memory card CID for this run only (otherwise an\n"
             "                   \"(MMC-ID ...)\" in the card's name, or the kept one; an\n"
             "                   ECP-protected game's own card token goes into it)\n"
@@ -401,6 +414,37 @@ static void load_bluetooth_setting(char *out, size_t cap)
     if (!load_setting(BLUETOOTH_FILE, out, cap) || !out[0]) {
         SDL_strlcpy(out, "off", cap);
     }
+}
+
+/* "on" or "off" as 1 or 0, -1 for anything else. */
+static int on_off(const char *s)
+{
+    if (!SDL_strcasecmp(s, "on")) {
+        return 1;
+    }
+    return SDL_strcasecmp(s, "off") ? -1 : 0;
+}
+
+static int network_setting(void)
+{
+    char s[16];
+    return load_setting(NETWORK_FILE, s, sizeof s) && on_off(s) == 1;
+}
+
+static int cmd_network(const char *value)
+{
+    if (value) {
+        if (on_off(value) < 0) {
+            fprintf(stderr, "ngage-emu network: give on or off\n");
+            return 1;
+        }
+        if (!save_setting(NETWORK_FILE, on_off(value) ? "on" : "off")) {
+            return 1;
+        }
+    }
+    printf("Network: %s\n", network_setting() ? "on (the phone's data connection uses this computer's network)"
+                                              : "off (the phone can connect, but reaches nothing)");
+    return 0;
 }
 
 static int save_installed(const char *file, const void *data, size_t size, char **where);
@@ -1677,12 +1721,19 @@ static unsigned long long host_local_seconds(void)
     return (unsigned long long)(SDL_NS_TO_SECONDS(now) + dt.utc_offset);
 }
 
+/* What the gateway has for the phone. */
+static int net_to_phone(void *ctx, const u8 *pkt, u32 n)
+{
+    return ng_gprs_ip_in((NgGprs *)ctx, pkt, n);
+}
+
 static int cmd_run(int argc, char **argv)
 {
     NgHostOptions opt;
     const char *app_dir = NULL, *imei_arg = NULL, *cid_arg = NULL, *shot = NULL, *modem_arg = NULL;
     const char *bt_arg = NULL;
     NgBtHostLink *bt_link = NULL;
+    int net_on = -1; /* -1: as kept */
     NgBtCpu *bt_module = NULL;
     const char *app = NULL, *recognizer = NULL;
     char *default_recognizer = NULL;
@@ -1764,6 +1815,8 @@ static int cmd_run(int argc, char **argv)
             modem_arg = argv[++i];
         } else if (!strcmp(argv[i], "--bluetooth") && i + 1 < argc) {
             bt_arg = argv[++i];
+        } else if (!strcmp(argv[i], "--network") && i + 1 < argc && on_off(argv[i + 1]) >= 0) {
+            net_on = on_off(argv[++i]);
         } else if (!strcmp(argv[i], "--cid") && i + 1 < argc) {
             cid_arg = argv[++i];
         } else if (!strcmp(argv[i], "--wav") && i + 1 < argc) {
@@ -2067,6 +2120,16 @@ static int cmd_run(int argc, char **argv)
             ng_log(NG_LOG_WARN, "Bluetooth: %s cannot be used: %s; the module's stand-in answers", where, err);
         }
     }
+    if (net_on < 0 ? network_setting() : net_on) {
+        opt.net = ng_netgw_open(net_to_phone, &m->asic.cell.gprs, err, (int)sizeof err);
+        if (opt.net) {
+            m->asic.cell.gprs.ip_ctx = opt.net;
+            m->asic.cell.gprs.ip = ng_netgw_packet;
+            ng_log(NG_LOG_INFO, "network: the phone's data connection uses this computer's");
+        } else {
+            ng_log(NG_LOG_WARN, "network: cannot be used: %s", err);
+        }
+    }
     ng_crash_watch(m);
     code = ng_host_run(m, &opt);
     ng_crash_watch(NULL);
@@ -2080,6 +2143,8 @@ static int cmd_run(int argc, char **argv)
         ng_log(NG_LOG_WARN, "memory card not written back: %s", err);
     }
     SDL_free(flash);
+    m->asic.cell.gprs.ip = NULL;
+    ng_netgw_close(opt.net);
     ng_bt_attach(&m->asic.bt, NULL);
     ng_bt_attach_firmware(&m->asic.bt, NULL);
     ng_bthost_close(bt_link);
@@ -2130,6 +2195,9 @@ int main(int argc, char **argv)
     }
     if (!strcmp(argv[1], "btaddr") && argc <= 3) {
         return cmd_btaddr(argc == 3 ? argv[2] : NULL);
+    }
+    if (!strcmp(argv[1], "network") && argc <= 3) {
+        return cmd_network(argc == 3 ? argv[2] : NULL);
     }
     if (!strcmp(argv[1], "bluetooth") && argc <= 3) {
         return cmd_bluetooth(argc == 3 ? argv[2] : NULL);

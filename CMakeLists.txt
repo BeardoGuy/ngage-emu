@@ -138,7 +138,7 @@ set_source_files_properties(src/frontend/btwsl.c PROPERTIES INCLUDE_DIRECTORIES
 add_executable(ngage-emu src/frontend/main.c src/frontend/sdl_host.c src/frontend/input.c
   src/frontend/card.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/nokiadat.c src/frontend/aaruimg.c
   src/frontend/crash.c src/frontend/gdbstub.c src/frontend/gdbnet.c
-  src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c src/frontend/btwsl.c)
+  src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c src/frontend/btwsl.c src/frontend/netgw.c)
 target_link_libraries(ngage-emu PRIVATE ngcore SDL3::SDL3-static SDL3_net::SDL3_net-static)
 if(WIN32)
   target_link_libraries(ngage-emu PRIVATE setupapi winusb) # serial.c: listing the serial ports; bthost.c: USB Bluetooth
@@ -267,7 +267,7 @@ add_test(NAME ngcore-tests COMMAND ngcore-tests)
 # Input mapping tests (keyboard/gamepad to N-Gage keys; needs SDL, no window).
 add_executable(ngfront-tests tests/test_input.c src/frontend/input.c
   tests/test_card.c src/frontend/card.c src/frontend/aaruimg.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/nokiadat.c
-  tests/test_modem.c tests/test_bthost.c src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c src/frontend/btwsl.c)
+  tests/test_modem.c tests/test_bthost.c tests/test_netgw.c src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c src/frontend/btwsl.c src/frontend/netgw.c)
 target_include_directories(ngfront-tests PRIVATE src/frontend)
 target_link_libraries(ngfront-tests PRIVATE ngcore SDL3::SDL3-static SDL3_net::SDL3_net-static)
 if(WIN32)
@@ -280,7 +280,7 @@ add_test(NAME ngfront-tests COMMAND ngfront-tests)
 add_executable(ngsetup-tests tests/test_setup.c src/frontend/sdl_host.c src/frontend/input.c
   src/frontend/card.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/nokiadat.c src/frontend/aaruimg.c
   src/frontend/crash.c src/frontend/gdbstub.c src/frontend/gdbnet.c
-  src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c src/frontend/btwsl.c)
+  src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c src/frontend/btwsl.c src/frontend/netgw.c)
 target_include_directories(ngsetup-tests PRIVATE src/frontend)
 target_link_libraries(ngsetup-tests PRIVATE ngcore SDL3::SDL3-static SDL3_net::SDL3_net-static)
 if(WIN32)

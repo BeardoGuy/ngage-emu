@@ -65,6 +65,7 @@ Common options include:
 --fullscreen
 --imei IMEI
 --modem auto|off|PORT
+--network on|off
 --cid CID
 --mmc-writable
 --fresh
@@ -116,6 +117,30 @@ ngage-emu modem auto       # look on USB serial ports again (the default)
 and other devices' USB ports are never probed unless named. The modem is
 not used for anything else yet: the phone's network is still the
 simulated cell.
+
+## Network
+
+The simulated cell offers GPRS, so programs on the phone can open a data
+connection. By default nothing is behind it. To let the phone use this
+computer's network, and through it the Internet:
+
+```text
+ngage-emu network on       # from now on
+ngage-emu network off      # not any more (the default)
+```
+
+`--network on|off` does the same for one run. The phone needs an access
+point with GPRS as its data bearer; the cell takes any access point name,
+user name and password. `device/ngnet` is a small program that makes one
+and tries it.
+
+The phone is 10.0.2.15 on a network of its own. 10.0.2.2 is this computer
+(its 127.0.0.1), 10.0.2.3 the name server, which looks names up as this
+computer does. TCP, UDP and name lookups work, for connections the phone
+opens; nothing can connect to the phone. A ping is answered only by the two
+addresses above. Programs on the phone can reach whatever this computer can,
+its local network included. The connection is as slow as a GPRS phone's on
+one timeslot with the most robust coding, about 1 kilobyte a second.
 
 ## Bluetooth
 

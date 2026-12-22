@@ -65,6 +65,27 @@ the card or the DMA controller has something due fixes the delay, but
 changed the timing enough that the SIM interface fell out of step at
 start-up, so it is not done yet.
 
+## Data connections are slow and partly simplified
+
+The cell's network side of GPRS (`src/core/gprs.c`) answers ENOS's own RLC,
+LLC, SNDCP, mobility and session management, and `src/frontend/netgw.c`
+passes the IP packets on to the host's network through SDL3_net. Missing:
+
+- One timeslot and coding scheme CS-1 only: about 1 KB/s. The phone can do
+  more timeslots and CS-2 to CS-4.
+- One connection (PDP context) at a time, no ciphering or authentication,
+  no compression, LLC's acknowledged mode is not offered.
+- Losses on the air are not simulated, and the DSP's quality report always
+  says the same. The interference levels in it are left out.
+- SDL3_net has streams and datagrams only: no ICMP beyond the gateway, and
+  nothing can connect to the phone. It cannot close one direction of a
+  stream: when the phone does, the host's stream is closed once the other
+  side has been silent for 5 seconds. Fragmented packets from the phone are
+  dropped.
+- Symbian's resolver repeats a lookup of a name that does not exist and then
+  reports a time-out. The answer it gets is "no such name"; whether a real
+  network's answer (with an SOA record) ends it sooner has not been tried.
+
 ## Ring tone volume is a guess
 
 ENOS tells the cellular DSP the profile's volume level (resource 0xF3,
@@ -83,7 +104,8 @@ cell assigns an SDCCH, accepts the location update and releases the channel,
 and ENOS writes the new location area to the SIM. Once camped, the cell
 reports a received level of -60 dBm each multiframe, and the home screen
 shows full signal bars and the SIM's service provider name, "EmuTel" (the
-test network itself has no name, so without it ENOS shows "001 01"). There is
+test network itself has no name, so without it ENOS shows "001 01"). Data
+connections (GPRS) work, see "Data connections are slow and partly simplified". There is
 no SACCH, so nothing is measured in dedicated mode, and there are no calls
 or SMS. What follows is how this was found and what is still missing.
 
