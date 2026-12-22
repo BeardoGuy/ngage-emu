@@ -12,6 +12,9 @@ env:
   # ngage-toolchain release used for the N-Gage programs in device/ (pinned)
   NGAGESDK_RELEASE: v2.0.5
   NGAGESDK_SHA256: 061ad43dc4aef3eafdd20a2adf6dae2541abff2bcbfbf837a0eb311de47faccb
+  # Pico SDK and clang-format for ngbox (tools/ngflash/pico, pinned)
+  PICO_SDK_TAG: 2.3.0
+  CLANG_FORMAT_VERSION: 22.1.3
 
 jobs:
   windows-pgo:
@@ -186,9 +189,55 @@ jobs:
             dist/ngromdump.zip
           if-no-files-found: error
 
+  # ngbox, the open stand-in for the flasher box (docs/PICO-BOX.md): its
+  # command parser's host test, the firmware for a Raspberry Pi Pico with
+  # the pinned Pico SDK, and the formatting of its sources.
+  ngbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+          pip install "clang-format==$CLANG_FORMAT_VERSION"
+      - name: Check formatting
+        run: clang-format --dry-run --Werror tools/ngflash/pico/src/*.c tools/ngflash/pico/src/*.h tools/ngflash/pico/test/*.c
+      - name: Host test of the command parser
+        run: |
+          cmake -S tools/ngflash/pico -B out/pico-host -G Ninja
+          cmake --build out/pico-host
+          ctest --test-dir out/pico-host --output-on-failure
+      - name: Fetch Pico SDK
+        run: |
+          git clone --depth 1 --branch "$PICO_SDK_TAG" https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
+          git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1 lib/tinyusb
+          echo "PICO_SDK_PATH=$RUNNER_TEMP/pico-sdk" >> "$GITHUB_ENV"
+      - name: Build firmware
+        run: |
+          cmake -S tools/ngflash/pico -B out/pico -G Ninja -DPICO_BOARD=pico
+          cmake --build out/pico
+          test -s out/pico/ngbox.uf2 || { echo "::error::missing ngbox.uf2"; exit 1; }
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p dist/stage/ngbox
+          cp out/pico/ngbox.uf2 docs/PICO-BOX.md dist/stage/ngbox/
+          printf '%s\n' "ngbox, built by ngage-emu CI" \
+            "commit:   $GITHUB_SHA" \
+            "Pico SDK: $PICO_SDK_TAG" \
+            "The phone side is unverified: see PICO-BOX.md before use." > dist/stage/ngbox/BUILD-INFO.txt
+          (cd dist/stage && zip -r -9 -X ../ngbox.zip ngbox)
+          unzip -l dist/ngbox.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ngage-emu-ngbox
+          path: dist/ngbox.zip
+          if-no-files-found: error
+
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [windows-pgo, macos, device]
+    needs: [windows-pgo, macos, device, ngbox]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -222,6 +271,11 @@ jobs:
         with:
           name: ngage-emu-device
           path: dist/device
+      - uses: actions/download-artifact@v4
+        if: steps.latest.outputs.publish == 'true'
+        with:
+          name: ngage-emu-ngbox
+          path: dist/device
       - name: Publish rolling pre-release
         if: steps.latest.outputs.publish == 'true'
         env:
@@ -232,7 +286,7 @@ jobs:
           test -s dist/ngage-emu-windows-x64-pgo.zip
           test -s dist/ngage-emu-windows-x64-pgo-source.zip
           test -s dist/ngage-emu-macos-universal.zip
-          for p in ngbench ngfill ngpeek ngrescue ngromdump; do test -s "dist/device/$p.zip"; done
+          for p in ngbench ngfill ngpeek ngrescue ngromdump ngbox; do test -s "dist/device/$p.zip"; done
           api_status() {
             curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
               -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
@@ -258,6 +312,7 @@ jobs:
             'The macOS application is not notarized: if macOS refuses to open it, use Open Anyway in System Settings, Privacy & Security.' \
             'The source archive includes the patched AaruFormat source used for both.' \
             '' '`ngbench.zip`, `ngfill.zip`, `ngpeek.zip`, `ngrescue.zip` and `ngromdump.zip` hold the N-Gage programs from `device/`, built with ngage-toolchain '"$NGAGESDK_RELEASE"': `ngrescue.zip` and `ngromdump.zip` are laid out as the memory card (extract them to the card'"'"'s root); the others are the program'"'"'s folder from the repository with the built files in `out/build/ngage-release/`, where its README expects them.' \
+            '' '`ngbox.zip` holds the firmware for ngbox, the open stand-in for the flasher box on a Raspberry Pi Pico, with its setup document; its phone side is unverified.' \
             '' 'None of the archives contains firmware or games.' \
             > release-notes.md
           gh release create "$CI_RELEASE_TAG" dist/ngage-emu-windows-x64-pgo.zip \

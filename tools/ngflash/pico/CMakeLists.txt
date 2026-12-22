@@ -9,8 +9,12 @@
 #   cmake --build out/pico-host && ctest --test-dir out/pico-host
 cmake_minimum_required(VERSION 3.13)
 
-if(DEFINED ENV{PICO_SDK_PATH} OR DEFINED PICO_SDK_PATH)
-    include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+if(NOT DEFINED PICO_SDK_PATH AND DEFINED ENV{PICO_SDK_PATH})
+    set(PICO_SDK_PATH $ENV{PICO_SDK_PATH})
+endif()
+
+if(PICO_SDK_PATH)
+    include(${PICO_SDK_PATH}/external/pico_sdk_import.cmake)
     project(ngbox C CXX ASM)
     pico_sdk_init()
     add_executable(ngbox src/main.c src/box.c src/link_pico.c src/usb_descriptors.c)
@@ -18,6 +22,10 @@ if(DEFINED ENV{PICO_SDK_PATH} OR DEFINED PICO_SDK_PATH)
     target_compile_options(ngbox PRIVATE -Wall -Wextra)
     target_link_libraries(ngbox PRIVATE pico_stdlib hardware_uart hardware_adc
                           tinyusb_device tinyusb_board)
+    # UART0 on GP0/GP1 is the phone's FBUS and USB is ngbox's own serial
+    # port: no stdio on either
+    pico_enable_stdio_uart(ngbox 0)
+    pico_enable_stdio_usb(ngbox 0)
     pico_add_extra_outputs(ngbox)
 else()
     project(ngbox_host C)
