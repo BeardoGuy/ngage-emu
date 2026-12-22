@@ -216,8 +216,32 @@ static void test_uem_watchdog(void)
     CHECK_EQ("watchdog: 0 switches off at once", a_asic.power_off, 1);
 }
 
+/* The UEM ADC: the channel field (bits 11-15 of 0x39) is UEM channel x 2
+ * + 1; channel 6 is the BSI, which --bsi sets (5-49: a service jig). */
+static u32 adc_read(u32 field)
+{
+    ng_bus_write(&a_bus, SBUS + 0x00, 15, 2, NULL); /* 16 bits */
+    ng_bus_write(&a_bus, SBUS + 0x02, 0x39u, 2, NULL);
+    ng_bus_write(&a_bus, SBUS + 0x06, field << 11, 2, NULL);
+    return sbus_read16(0x3Au);
+}
+
+static void test_uem_adc(void)
+{
+    ng_bus_init(&a_bus);
+    ng_asic_init(&a_asic, &a_bus, &a_cpu);
+    ng_asic_reset(&a_asic);
+    CHECK_EQ("adc: BSI of a Nokia battery", adc_read(13u), 0x1E0u);
+    CHECK_EQ("adc: VBAT 3.9 V", adc_read(25u), 0x28Au);
+    CHECK_EQ("adc: UEM 1 as a phone read it", adc_read(3u), 288u);
+    CHECK_EQ("adc: an even field reads 0", adc_read(20u), 0u);
+    a_asic.bsi = 14u;
+    CHECK_EQ("adc: BSI of a service jig", adc_read(13u), 14u);
+}
+
 void test_asic(void)
 {
+    test_uem_adc();
     test_dpll_clock_transition();
     test_timer_modes();
     test_usb_pin();

@@ -119,6 +119,10 @@ static void usage(void)
             "  --lcd-fit        like --lcd-only, stretched to fill the display\n"
             "  --app FILE       stage and start an .exe or .app on the emulated card\n"
             "  --recognizer FILE  boot recognizer for --app (or $NGAGESDK/lib/ngagelink/ngagelink.mdl)\n"
+            "  --bsi N          the battery's BSI reading, 0-1023, for this run only:\n"
+            "                   480 a Nokia battery (default); 5-49 as on a flasher\n"
+            "                   box's service jig starts ENOS in local mode, with no\n"
+            "                   user interface\n"
             "  --imei IMEI      use this IMEI for this run only (otherwise a GSM modem's,\n"
             "                   if one is found, or the kept one)\n"
             "  --modem WHERE    look for a GSM modem auto, off or on one port, for this\n"
@@ -1734,6 +1738,7 @@ static int cmd_run(int argc, char **argv)
     const char *bt_arg = NULL;
     NgBtHostLink *bt_link = NULL;
     int net_on = -1; /* -1: as kept */
+    int bsi = -1;    /* -1: a Nokia battery */
     NgBtCpu *bt_module = NULL;
     const char *app = NULL, *recognizer = NULL;
     char *default_recognizer = NULL;
@@ -1811,6 +1816,14 @@ static int cmd_run(int argc, char **argv)
             recognizer = argv[++i];
         } else if (!strcmp(argv[i], "--imei") && i + 1 < argc) {
             imei_arg = argv[++i];
+        } else if (!strcmp(argv[i], "--bsi") && i + 1 < argc) {
+            char *end;
+            long v = strtol(argv[++i], &end, 0);
+            if (*end || v < 0 || v > 1023) {
+                fprintf(stderr, "--bsi takes a 10-bit reading, 0-1023\n");
+                return 1;
+            }
+            bsi = (int)v;
         } else if (!strcmp(argv[i], "--modem") && i + 1 < argc) {
             modem_arg = argv[++i];
         } else if (!strcmp(argv[i], "--bluetooth") && i + 1 < argc) {
@@ -2041,6 +2054,10 @@ static int cmd_run(int argc, char **argv)
     }
     memcpy(m->imei, imei, sizeof m->imei);
     memcpy(m->mmc_cid, cid, sizeof m->mmc_cid);
+    if (bsi >= 0) {
+        m->asic.bsi = (u16)bsi;
+        ng_log(NG_LOG_INFO, "BSI reads %d%s", bsi, bsi >= 5 && bsi <= 49 ? ": local mode, no user interface" : "");
+    }
     m->card = card.image;
     m->card_blocks = card.blocks;
     m->card_read_only = ecp != 0 && !writable;

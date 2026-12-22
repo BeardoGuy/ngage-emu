@@ -404,6 +404,7 @@ static const u32 grp_enable[NG_IRQ_GROUPS] = {
  * Twister, no charger), raw. Names after the slash are [HYP]. */
 #define UEM_ADC_CTRL  0x39u
 #define ADC_UEM_COUNT 14u
+#define ADC_UEM_BSI   6u
 
 static const u16 adc_uem_value[ADC_UEM_COUNT] = {
     0,                  /* 0: not read by ENOS */
@@ -412,7 +413,7 @@ static const u16 adc_uem_value[ADC_UEM_COUNT] = {
     1010,               /* 3: logical 10, read by the radio code / a temperature */
     682,                /* 4: logical 8 */
     5,                  /* 5: logical 6, read by the accessory code */
-    NG_UEM_ADC_BATTERY, /* 6: logical 4, BSI */
+    NG_UEM_ADC_BATTERY, /* 6: logical 4, BSI (NgAsic.bsi) */
     505,                /* 7: logical 11 */
     328,                /* 8: logical 12 */
     1,                  /* 9: logical 2 / charger voltage, none */
@@ -427,6 +428,9 @@ static u32 uem_adc(const NgAsic *a)
     unsigned field = (unsigned)(a->adc_sel >> 11);
     if (!(field & 1u) || (field >> 1) >= ADC_UEM_COUNT) {
         return 0;
+    }
+    if ((field >> 1) == ADC_UEM_BSI) {
+        return a->bsi;
     }
     return adc_uem_value[field >> 1];
 }
@@ -3470,6 +3474,7 @@ void ng_asic_reset(NgAsic *a)
     u16 *fb = a->lcd_fb;
     u32 pixels = a->lcd_pixels;
     const char *imei = a->imei;
+    u16 bsi = a->bsi;
     const NgBtHost *bt_host = a->bt.host; /* the host's controller stays attached */
     struct NgBtCpu *bt_fw = a->bt.fw;     /* and so does the module's firmware */
     u8 bt_addr[6];
@@ -3491,6 +3496,7 @@ void ng_asic_reset(NgAsic *a)
     a->lcd_fb = fb;
     a->lcd_pixels = pixels;
     a->imei = imei;
+    a->bsi = bsi;
     a->bt.host = bt_host;
     a->bt.fw = bt_fw;
     memcpy(a->bt.addr, bt_addr, sizeof bt_addr);
@@ -3563,6 +3569,7 @@ void ng_asic_init(NgAsic *a, NgBus *bus, ArmCpu *cpu)
     cpu->rom_hle = rom_hle;
     cpu->rom_hle_ctx = a;
     a->sbus_regs[UEM_RTC_SET] = UEM_RTC_SET_VALUE; /* power-on, see UEM_RTC_SET */
+    a->bsi = NG_UEM_ADC_BATTERY;
     map_ticks(ng_bus_map_io(bus, "onchip", NG_ISRAM_PA, NG_ISRAM_SIZE, onchip_read, onchip_write, a, 0, 0),
               TICKS_ISRAM_R, TICKS_ISRAM_W, NULL);
     ng_bus_map_io(bus, "memctl", NG_MEMCTL_PA, NG_MEMCTL_SIZE, memctl_read, memctl_write, a,

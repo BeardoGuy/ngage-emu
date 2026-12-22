@@ -139,6 +139,7 @@ typedef struct NgAsic
     int power_off;  /* the watchdog ran out: the UEM switched the phone off */
     u64 rtc_start;  /* UEM real-time clock at reset, in seconds; see asic.c */
     u16 adc_sel;    /* UEM ADC control (channel), see asic.c */
+    u16 bsi;        /* the battery's BSI reading (UEM ADC channel 6), see asic.c */
     /* Keypad and the pin ports D and E it is wired to, see asic.c. */
     u32 keys;           /* NG_KEY_BIT mask of the keys held */
     u16 port_data[2];   /* 0x150400, 0x15040C: output data */

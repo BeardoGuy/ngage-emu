@@ -64,6 +64,7 @@ Common options include:
 --scale N
 --fullscreen
 --imei IMEI
+--bsi N
 --modem auto|off|PORT
 --network on|off
 --cid CID
@@ -82,6 +83,8 @@ Common options include:
 Use `--headless --press C KEY` to hold a key from the emulated CPU cycle C for 100 ms. Repeat `--press` up to 32 times. Run `ngage-emu keys` to list key names.
 
 Use `--wav FILE.wav` to record 16-bit mono 48 kHz phone audio.
+
+Use `--bsi N` to set the battery's BSI reading (0-1023) for a run. The default, 480, is a Nokia battery. A reading of 5-49, such as the 14 a flasher box's service jig gives, starts the firmware in local mode: no user interface, as on a phone on the box.
 
 ## Memory cards
 
