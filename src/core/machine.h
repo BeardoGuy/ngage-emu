@@ -61,7 +61,6 @@ typedef struct NgMachine
     struct
     {
         u32 entry, exit_, fn, a1, a2;
-        int pending; /* set while the aux start hook still holds the CPU hook */
     } mmcif;
 } NgMachine;
 

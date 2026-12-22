@@ -42,57 +42,83 @@
  * permanent memory (PMM, item 0xD4/3, read at 0x516689D4) and, when the
  * item is missing ("EKIF: AUX startup reason not found from PMM"), uses
  * 100 (0x516689FC: movs r0, #100, after the lookup answered 0x11).
- * [HYP] Stand-in until the PMM area is understood or dumped: while C: is
- * still erased, that default reads 105, so the phone's own code formats
- * C: as a phone does after a service format of its user area. */
-#define AUX_START_PC     0x516689FCu /* movs r0, #100 (Thumb) */
-#define AUX_START_INSN   0x2064u
+ *
+ * [EMU] 105 is a one-shot request: given a PMM that holds only the
+ * catalogue header and the record 0xD4/3 = 105, ENOS reads it itself
+ * ("auxstart 105"), EStart formats C:, the phone starts to its first-boot
+ * time dialog, and ENOS marks the record deleted (status 0xF4 -> 0xA4)
+ * and writes 0xD4/3 = 100. [DEV] Phone C's PMM (docs/FLASHING.md 12.6)
+ * has no 0xD4/3: with an erased C: it gets 100 and starts to a white
+ * screen, also after `ngflash format`.
+ * [HYP] A new phone leaves the factory with C: prepared, which the
+ * firmware files do not hold. So a fresh install, whose PMM and C: are
+ * both erased, gets a PMM with the request alone, as if the factory had
+ * asked for a format; the phone's own code does the rest. A PMM that
+ * already exists is never touched, so an erased C: under it ends as on
+ * phone C.
+ *
+ * The PMM: ENOS's 16 KB boot sectors at chip 0 0x7F0000 [ROM]. Each
+ * starts with a header (bytes as ENOS writes them in the emulator [EMU]),
+ * records from +0x20: status 0xF4, item, sub-index (u16), 55 FF FF FF,
+ * length (u16), the offset of the next record (u16), the data [DEV]. */
+#define PMM_OFFSET       0x007F0000u
+#define PMM_SIZE         0x00010000u
+#define PMM_SECTOR       0x4000u
+#define PMM_RECORDS      0x20u
+#define AUX_START_ITEM   0xD4u
+#define AUX_START_SUB    3u
 #define AUX_START_FORMAT 105u
 #define CDRIVE_CHIP      1
 #define CDRIVE_OFFSET    0x00400000u
 #define CDRIVE_SIZE      0x00400000u
 
-static int mmcif_hook(ArmCpu *c, void *ctx);
+static const u8 pmm_head_active[16] = { 0xF0, 0xF0, 0xF8, 0xFF, 0x02, 0x00, 'P', 'M',
+                                        'M', 'C', 'A', 'T', 0x01, 0x00, 0x00, 0x00 };
+static const u8 pmm_head_area0[12] = { 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x02, 0x00, 0xFF, 0xFF };
+static const u8 pmm_head_spare[16] = { 0xF0, 0xF0, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                       0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00 };
 
-static int aux_start_hook(ArmCpu *c, void *ctx)
+static int all_erased(const u8 *p, u32 n)
 {
-    NgMachine *m = (NgMachine *)ctx;
-    if (!(c->cpsr & PSR_T)) {
-        return 0;
-    }
-    c->r[0] = AUX_START_FORMAT;
-    c->next_pc = c->pc + 2u;
-    ng_log(NG_LOG_INFO, "C: is erased: AUX start-up reason %u, so the phone formats C: [HYP]",
-           AUX_START_FORMAT);
-    if (m->mmcif.pending) {
-        /* the format runs once; the card-driver trace takes the CPU hook now */
-        m->mmcif.pending = 0;
-        c->fw_hook_pc = m->mmcif.entry;
-        c->fw_hook = mmcif_hook;
-        c->fw_hook_ctx = m;
+    u32 i;
+    for (i = 0; i < n; i++) {
+        if (p[i] != 0xFF) {
+            return 0;
+        }
     }
     return 1;
 }
 
-/* Installs the stand-in above when C: is erased and the firmware has the
- * expected instruction there. */
+/* On a fresh install, writes the PMM with the AUX start-up reason 105, so
+ * that the phone formats C: on its first boot (see above). */
 static void cdrive_first_boot(NgMachine *m)
 {
-    const u8 *c = m->rom + (size_t)CDRIVE_CHIP * NG_FLASH_CHIP_SIZE + CDRIVE_OFFSET;
-    const u8 *insn = m->rom + (AUX_START_PC - 0x51400000u);
-    u32 i;
-    for (i = 0; i < CDRIVE_SIZE; i++) {
-        if (c[i] != 0xFF) {
-            return;
-        }
-    }
-    if ((u16)(insn[0] | (insn[1] << 8)) != AUX_START_INSN) {
+    u8 *pmm = m->rom + PMM_OFFSET;
+    u8 *rec = pmm + PMM_RECORDS;
+    u32 next = PMM_RECORDS + 12u + 2u;
+    if (!all_erased(m->rom + (size_t)CDRIVE_CHIP * NG_FLASH_CHIP_SIZE + CDRIVE_OFFSET, CDRIVE_SIZE) ||
+        !all_erased(pmm, PMM_SIZE)) {
         return;
     }
-    m->cpu.fw_hook_pc = AUX_START_PC;
-    m->cpu.fw_hook = aux_start_hook;
-    m->cpu.fw_hook_ctx = m;
+    memcpy(pmm, pmm_head_active, sizeof pmm_head_active);
+    memcpy(pmm + 16, pmm_head_area0, sizeof pmm_head_area0);
+    memcpy(pmm + PMM_SECTOR, pmm_head_spare, sizeof pmm_head_spare);
+    rec[0] = 0xF4u;
+    rec[1] = AUX_START_ITEM;
+    rec[2] = AUX_START_SUB;
+    rec[3] = 0;
+    rec[4] = 0x55u;
+    rec[8] = 2u; /* length */
+    rec[9] = 0;
+    rec[10] = (u8)next;
+    rec[11] = (u8)(next >> 8);
+    rec[12] = AUX_START_FORMAT;
+    rec[13] = 0;
+    ng_log(NG_LOG_INFO, "fresh install: the PMM asks for a format of C: (AUX start-up reason %u) [HYP]",
+           AUX_START_FORMAT);
 }
+
+static int mmcif_hook(ArmCpu *c, void *ctx);
 #define SDRAM_SIZE 0x01000000u
 /* For accesses other than the CPU's, which arm920t.c times itself
  * (NG_MEM_SDRAM): an uncached word read [DEV]. */
@@ -153,13 +179,9 @@ int ng_machine_trace_mmcif(NgMachine *m, char *err, int errlen)
             ng_rd32le(m->rom + off + MMCIF_EXIT_OFF + 4u) == exit_code[1]) {
             m->mmcif.entry = MMCIF_ROM_VA + off;
             m->mmcif.exit_ = m->mmcif.entry + MMCIF_EXIT_OFF;
-            if (m->cpu.fw_hook) {
-                m->mmcif.pending = 1; /* the aux start hook passes it on */
-            } else {
-                m->cpu.fw_hook_pc = m->mmcif.entry;
-                m->cpu.fw_hook = mmcif_hook;
-                m->cpu.fw_hook_ctx = m;
-            }
+            m->cpu.fw_hook_pc = m->mmcif.entry;
+            m->cpu.fw_hook = mmcif_hook;
+            m->cpu.fw_hook_ctx = m;
             ng_log(NG_LOG_INFO, "MmcIf: tracing the card driver's DoControl at %08X", (unsigned)m->mmcif.entry);
             return 1;
         }

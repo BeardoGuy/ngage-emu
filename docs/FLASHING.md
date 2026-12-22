@@ -521,9 +521,12 @@ each power-on (18 power-ons, about 65 s each) and dumped:
   unmountable C: instead of formatting it (it formats only for 105), and
   Starter stops because C: is not flash. That explains why phone C still
   starts to a white screen after `ngflash format`: on a real phone with
-  no 0xD4/3, an erased C: is never formatted. The emulator formats it
-  only because it reads 105 as a stand-in. [HYP] for the screen; the
-  record and the code path are read.
+  no 0xD4/3, an erased C: is never formatted. [EMU] Given a PMM with the
+  record 0xD4/3 = 105 alone, the emulated phone formats C: and replaces
+  the record with 100: a one-shot request. The emulator writes that PMM
+  on a fresh install only, so an erased C: under an existing PMM starts
+  to a white screen there too. [HYP] for the screen; the record and the
+  code path are read.
 A dump is a backup and a way to get at files; writing it back is possible
 with ngflash's block format, but the PM belongs to the one phone it came
 from and was not written back.
