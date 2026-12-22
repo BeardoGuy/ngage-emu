@@ -90,8 +90,19 @@ void test_nokiafw(void)
             memcpy(image + 0xA000, coded, sizeof coded);
             CHECK_EQ("decodes", ng_fw_decode(image, err, sizeof err), 1);
             CHECK_EQ("plain words", memcmp(image + 0xA000, plain, sizeof plain), 0);
+            /* the key words do not matter; the key id and the end do */
             image[0x174 + 12] ^= 1;
-            CHECK_EQ("unknown key", ng_fw_decode(image, err, sizeof err), -1);
+            CHECK_EQ("other key words", ng_fw_decode(image, err, sizeof err), 1);
+            image[0x174 + 8] ^= 1;
+            CHECK_EQ("unknown key id", ng_fw_decode(image, err, sizeof err), -1);
+            image[0x174 + 8] ^= 1;
+            image[0x174 + 6] = 0x2C; /* end 0x2C3000, past the known ones */
+            CHECK_EQ("end too late", ng_fw_decode(image, err, sizeof err), -1);
+            image[0x174 + 6] = 0x2B;
+            image[0x174 + 5] = 0x10; /* V3.47's end, 0x2B1000 */
+            memcpy(image + 0xA000, coded, sizeof coded);
+            CHECK_EQ("earlier end", ng_fw_decode(image, err, sizeof err), 1);
+            CHECK_EQ("same words", memcmp(image + 0xA000, plain, sizeof plain), 0);
         }
         free(image);
     }

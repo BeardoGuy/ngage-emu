@@ -126,10 +126,21 @@ boot reads every page of the firmware files' areas.
    the sizes in the ROM headers. It takes ngpeek's dump from the `ngpeek`
    folder next to the given one (or `--peek FOLDER`). It then checks the
    bootstrap's own ROM check MD5s (sector 0, 0x8F00) against the image:
-   both match only if every byte they cover was read right. A log whose
-   last run has no "all done" gets a warning. Pages of the coded area
-   read through chip 0's alias come out coded (the flash holds them so);
-   they are left out of the image, which holds the plain form.
+   both match only if every byte they cover was read right. Pages of the
+   coded area read through chip 0's alias come out coded (the flash holds
+   them so); they are left out of the image, which holds the plain form.
+   A log whose last run has no "all done" gets a warning.
+5. To make flashable files of it, give a released pair of the same
+   layout as a pattern:
+
+       py romdump.py files flash.bin out --mcu nem434.7c5 --ppm nem434.740
+
+   The files hold the dump in the pattern's C8 areas (an area grows where
+   the ROM checks cover more), coded as the flash holds it, with the
+   pattern's header fields, D3 and Bluetooth block, and no block for the
+   security record. It checks that they unpack to the image again. The
+   pattern's D3 may not fit (docs/FLASHING.md, section 13): try them in
+   the emulator (`ngage-emu install out`) before any phone.
 
 The card starts the dump once: `ngromdump.exe` writes `started.txt`
 before anything else and `done.txt` at the end, and the recognizer starts

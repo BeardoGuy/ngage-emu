@@ -11,6 +11,11 @@ MCU and language pack areas, how much is covered, from which views, and
 whether views of the same flash agree.
 
     py romdump.py assemble E:\\ngromdump flash.bin [--mcu nem440.3c1 --ppm nem440.326]
+    py romdump.py files flash.bin OUTDIR --mcu nem434.7c5 --ppm nem434.740
+
+files turns a complete image into an MCU file and a language pack, in the
+layout of released files of the same layout (their C8 areas, header
+fields, D3 and Bluetooth block are reused), coded as the flash holds it.
 
 The image is 24 MB, three 8 MB chips (chip select k at flash k * 0x02000000
 is image offset k * 0x800000), FF where nothing was read, like the
@@ -20,6 +25,7 @@ PM if they were readable: keep it private.
 import argparse
 import binascii
 import hashlib
+import json
 import os
 import re
 import sys
@@ -328,6 +334,131 @@ def cmd_assemble(args):
     return 1 if problems else 0
 
 
+def grow_areas(man, covered, img, others):
+    """Where the ROM checks cover data past the end of one of the released
+    file's areas (a longer language pack, say), make that area longer: its
+    C8 end and more 4 KB blocks, up to the last page that is not blank and
+    not past the start of an area of either file (others: the other's)."""
+    areas = [list(x) for x in man["areas"]]
+    for lo, hi in covered:
+        for ar in areas:
+            a, e = ar
+            if not a <= lo <= e or hi - 1 <= e:
+                continue
+            nxt = min([b for b, _ in areas + others if b > e] + [hi])
+            last = e
+            for p in range(e + 1, min(hi, nxt), PAGE):
+                if img[image_offset(p):image_offset(p) + PAGE].strip(b"\xff"):
+                    last = p + PAGE - 1
+            if last == e:
+                continue
+            at = max(i for i, it in enumerate(man["layout"]) if it[0] == "14" and a <= it[1] <= e) + 1
+            new = [["14", x, PAGE] for x in range(e + 1, last + 1, PAGE)]
+            man["layout"][at:at] = new
+            print("%s: area 0x%08X-0x%08X made longer, to 0x%08X (%d blocks of 4 KB more)"
+                  % (man["source"], a, e, last, len(new)))
+            ar[1] = last
+    man["areas"] = [tuple(x) for x in areas]
+    c8 = b"".join(a.to_bytes(4, "big") + e.to_bytes(4, "big") for a, e in man["areas"])
+    old = dict((t, v) for t, v in man["fields"])
+    if c8.hex() != old[0xC8]:
+        man["fields"] = [[t, c8.hex() if t == 0xC8 else v] for t, v in man["fields"]]
+
+
+# Sector 0's security record: the phone's own. Released files have no block
+# for it (docs/FLASHING.md, 2.3), and neither do the files made here; the
+# released file's bytes stand in for it in the areas all the same.
+SECURITY = (0x12C, 0x164)
+
+
+def cmd_files(args):
+    import argparse as ap
+    import shutil
+    import tempfile
+
+    img = open(args.image, "rb").read()
+    if len(img) != 3 * CHIP:
+        raise RomDumpError("%s is not a 24 MB flash image" % args.image)
+
+    def get(addr, n):
+        o = image_offset(addr)
+        return img[o:o + n]
+
+    for at in fwtool.MD5_TABLE:
+        start, end = (int.from_bytes(img[at + k:at + k + 4], "little") for k in (0, 4))
+        if start != 0xFFFFFFFF and hashlib.md5(fwtool.rom_bytes(get, start, end)).digest() != img[at + 8:at + 24]:
+            raise RomDumpError("the ROM check MD5 at 0x%X does not match the image: it is not complete or not exact" % at)
+    # The flash the ROM checks cover, as (start, end) pieces.
+    covered = []
+    for at in fwtool.MD5_TABLE:
+        start, stop = (int.from_bytes(img[at + k:at + k + 4], "little") for k in (0, 4))
+        if start != 0xFFFFFFFF:
+            fwtool.rom_bytes(lambda a, n: covered.append((a, a + n)) or get(a, n), start, stop)
+    end = fwtool.coded_end(img[:0x10000])
+    if end is None:
+        raise RomDumpError("the image's coded area header (0x174) is not one fwtool knows")
+    tmp = tempfile.mkdtemp(prefix="romdump-")
+    try:
+        dirs = {}
+        for kind, path in (("mcu", args.mcu), ("ppm", args.ppm)):
+            dirs[kind] = os.path.join(tmp, kind)
+            fwtool.cmd_unpack(ap.Namespace(file=path, dir=dirs[kind], raw=False))
+        mans = {k: json.load(open(os.path.join(dirs[k], "manifest.json"))) for k in dirs}
+        for kind, path in (("mcu", args.mcu), ("ppm", args.ppm)):
+            d = dirs[kind]
+            man = mans[kind]
+            other = mans["ppm" if kind == "mcu" else "mcu"]["areas"]
+            if not man["coded_area_decoded"]:
+                raise RomDumpError("%s has no coded area fwtool can decode" % path)
+            grow_areas(man, covered, img, [list(x) for x in other])
+            json.dump(man, open(os.path.join(d, "manifest.json"), "w"), indent=1)
+            for a, e in man["areas"]:
+                if a <= 0x7FFFFF and e >= 0x760000 and a < STRIDE:
+                    raise RomDumpError("%s has an area in the PM (0x%08X-0x%08X)" % (path, a, e))
+                name = os.path.join(d, fwtool.area_name(a))
+                old = bytearray(open(name, "rb").read()) if os.path.exists(name) else bytearray()
+                if a == 0:
+                    if fwtool.coded_end(old) != end:
+                        raise RomDumpError("%s's coded area ends elsewhere than the image's: not the same layout" % path)
+                    sec = old[SECURITY[0]:SECURITY[1]]
+                new = bytearray(get(a, e - a + 1))
+                if a == 0:
+                    new[SECURITY[0]:SECURITY[1]] = sec  # the released file's, not the phone's
+                open(name, "wb").write(new)
+        os.makedirs(args.out, exist_ok=True)
+        outs = {}
+        for kind, other in (("mcu", "ppm"), ("ppm", "mcu")):
+            outs[kind] = os.path.join(args.out, os.path.basename(getattr(args, kind)))
+            fwtool.cmd_pack(ap.Namespace(dir=dirs[kind], out=outs[kind], with_dirs=[dirs[other]]))
+        # Like released files, no block may write the security record.
+        for kind in outs:
+            _, _, items = fwtool.parse(open(outs[kind], "rb").read())
+            if any(it[0] == "14" and it[1] < SECURITY[1] and it[1] + len(it[2]) > SECURITY[0] for it in items):
+                raise RomDumpError("%s would write sector 0's security record" % outs[kind])
+        print("no block writes 0x%X-0x%X (the security record), as in released files" % (SECURITY[0], SECURITY[1] - 1))
+        # Round trip: unpack what was written and compare with the image.
+        back = []
+        for kind in ("mcu", "ppm"):
+            d = os.path.join(tmp, "back-" + kind)
+            fwtool.cmd_unpack(ap.Namespace(file=outs[kind], dir=d, raw=False))
+            back.append(d)
+        view = fwtool.flash_view(back)
+        bad = 0
+        for d in back:
+            for a, e in json.load(open(os.path.join(d, "manifest.json")))["areas"]:
+                got, want = bytearray(view(a, e - a + 1)), bytearray(get(a, e - a + 1))
+                if a == 0:
+                    got[SECURITY[0]:SECURITY[1]] = want[SECURITY[0]:SECURITY[1]]
+                bad += sum(1 for i in range(0, len(got), PAGE) if got[i:i + PAGE] != want[i:i + PAGE])
+        print("round trip: %s" % ("every page of both files' areas equals the image (but the security record)"
+                                  if not bad else "%d pages differ from the image" % bad))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("keep these private if the image came from a phone whose firmware has no other copy;")
+    print("D3 is the released files' and may not fit this firmware (docs/FLASHING.md, section 13)")
+    return 1 if bad else 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -338,10 +469,15 @@ def main():
     a.add_argument("--ppm", help="language pack whose areas to check (default: V4.03's)")
     a.add_argument("--peek", help="a folder of device/ngpeek's supervisor-mode dumps (ngpeek.txt, dumpNN.bin), e.g. of ENOS's window, added as one more view (default: an ngpeek folder next to FOLDER, as on the card)")
     a.add_argument("--compare", help="a flash image to compare with, e.g. the emulator's FLASH.BIN")
+    f = sub.add_parser("files", help="make an MCU file and a language pack from a complete image (offline)")
+    f.add_argument("image", help="a complete flash image from assemble")
+    f.add_argument("out", help="folder for the two files")
+    f.add_argument("--mcu", required=True, help="a released MCU file of the same layout, whose C8 areas, fields, D3 and Bluetooth block are reused")
+    f.add_argument("--ppm", required=True, help="a released language pack of the same layout, likewise; its security record goes into sector 0")
     args = p.parse_args()
     try:
-        sys.exit({"assemble": cmd_assemble}[args.cmd](args))
-    except RomDumpError as e:
+        sys.exit({"assemble": cmd_assemble, "files": cmd_files}[args.cmd](args))
+    except (RomDumpError, fwtool.FwError) as e:
         print("FAIL:", e)
         sys.exit(1)
 

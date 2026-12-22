@@ -130,15 +130,29 @@ def areas_of(fields):
 # plain: each 16-bit word w at byte address a is stored as L(w) ^ Q(a >> 1).
 # Tables from the emulator (src/core/nokiafw.c), found by comparing the file
 # with a phone's flash; the bootstrap's MD5 over the decoded area matches.
-# Other versions use other keys (nem433's MD5 does not match), so only the
-# V4.03 MCU file's coded-area header is accepted.
+# [FILE] The coding depends on the address alone: V4.33 (nem433.0c1) and
+# V3.47 (nem434.7c5) decode with the same tables, up to the end their own
+# header names, and their main MD5s then match. [DEV] A V3.46 phone's flash
+# holds the area coded the same way (docs/HARDWARE.md, step 9).
 
-# Sector 0 at 0x174: start, end, key id, two key words. The MCU file and the
-# V4.03 language packs carry different key words; both code the area the same
-# way (the MD5 over the decoded area matches with either sector 0).
-CODED_HDRS_403 = (bytes.fromhex("00a0000000302b00c4110000fa4d9e91a6e8cec1"),
-                  bytes.fromhex("00a0000000302b00c40b0000bc2d236152430480"))
-CODED_START, CODED_END = 0xA000, 0x2B3000
+# Sector 0 at 0x174: start, end, key id, two key words. The key words differ
+# between versions and between MCU files and language packs; the coding
+# does not. The end does: 0x2B3000 in V4.03, 0x2B2000 in V4.33, 0x2B1000 in
+# V3.47.
+CODED_START, CODED_END = 0xA000, 0x2B3000  # CODED_END: the latest end known
+CODED_KEY_IDS = (0x11C4, 0x0BC4)  # MCU files, language packs
+
+
+def coded_end(sector0):
+    """The coded area's end from sector 0's header at 0x174, or None if the
+    header is not one this coding is known for."""
+    if len(sector0) < 0x188:
+        return None
+    start, end, key = (int.from_bytes(sector0[o : o + 4], "little") for o in (0x174, 0x178, 0x17C))
+    if start != CODED_START or not CODED_START < end <= CODED_END or end & 0xFFF or key not in CODED_KEY_IDS:
+        return None
+    return end
+
 _LINV = (0x0401, 0x0012, 0x2004, 0x8008, 0x0010, 0x00A0, 0x0144, 0x0080, 0x0109, 0x0202, 0x4400, 0x0840, 0x1000, 0x2200, 0x5000, 0x8020)
 _CONST = 0x6F33
 _LIN = (0xE16C, 0x270B, 0xA21E, 0x0212, 0x3216, 0x775F, 0xAB4F, 0xBB5E, 0xA3BF, 0xA2A6, 0xFF6F, 0xD5ED, 0xA3BF, 0xFFEF, 0x1212, 0x0080, 0x5401, 0x77F7, 0xFDED, 0xA2B6, 0xD509)
@@ -175,13 +189,13 @@ def _table(cols):
     return lo, hi
 
 
-def _masks():
+def _masks(end=CODED_END):
     """Q(h) for every halfword address in the coded area."""
     try:
         import numpy as np
     except ImportError:
         np = None
-    h0, h1 = CODED_START >> 1, CODED_END >> 1
+    h0, h1 = CODED_START >> 1, end >> 1
     if np is not None:
         h = np.arange(h0, h1, dtype=np.uint32)
         v = np.full(h.shape, _CONST, dtype=np.uint16)
@@ -204,11 +218,11 @@ def _masks():
     return out
 
 
-def _code(flash, base, decode):
-    """Decode (or encode) the coded area inside flash (a bytearray whose
-    byte 0 is flash address base)."""
+def _code(flash, base, decode, end=CODED_END):
+    """Decode (or encode) the coded area, up to end, inside flash (a
+    bytearray whose byte 0 is flash address base)."""
     lo, hi = _table(_LINV if decode else _LFWD)
-    m = _masks()
+    m = _masks(end)
     o = CODED_START - base
     for k in range(len(m)):
         p = o + 2 * k
@@ -225,18 +239,20 @@ def _code(flash, base, decode):
 def code_areas(flash, decode):
     """Decode (or encode) in place the part of the coded area that the file
     holds: sector 0 from 0xA000 (MCU file and language packs) and, in the MCU
-    file, 0x10000-0x2B2FFF. Returns True if the file has V4.03's coded area."""
+    file, 0x10000 up to the end its header names. Returns True if the file
+    has a coded area this coding is known for."""
     lo_area, hi_area = flash.get(0), flash.get(0x10000)
-    if lo_area is None or len(lo_area) != 0x10000 or bytes(lo_area[0x174:0x188]) not in CODED_HDRS_403:
+    end = coded_end(lo_area) if lo_area is not None and len(lo_area) == 0x10000 else None
+    if end is None:
         return False
-    buf = bytearray(b"\xff" * CODED_END)
+    buf = bytearray(b"\xff" * end)
     buf[:0x10000] = lo_area
     if hi_area is not None:
-        buf[0x10000:CODED_END] = hi_area[: CODED_END - 0x10000]
-    _code(buf, 0, decode)
+        buf[0x10000:end] = hi_area[: end - 0x10000]
+    _code(buf, 0, decode, end)
     lo_area[:] = buf[:0x10000]
     if hi_area is not None:
-        hi_area[: CODED_END - 0x10000] = buf[0x10000:]
+        hi_area[: end - 0x10000] = buf[0x10000:]
     return True
 
 
@@ -348,7 +364,7 @@ def cmd_unpack(args):
             open(os.path.join(args.dir, "bt.bin"), "wb").write(b"".join(chunks))
             layout.append(["25", h25.hex(), [len(c) for c in chunks]])
     decoded = not args.raw and code_areas(flash, decode=True)
-    # A coded area this tool cannot decode (other versions' keys) leaves the
+    # A coded area this tool cannot decode (a header it does not know) leaves the
     # ROM check MD5s impossible to recompute.
     unknown_coding = not decoded and 0 in flash and bytes(flash[0][0x174:0x178]) not in (b"", b"\xff\xff\xff\xff")
     for a in flash:
@@ -482,7 +498,7 @@ def cmd_build(args):
     halves = json.load(open(os.path.join(work, "_unpacked", "halves.json")))
     for d in halves.values():
         if json.load(open(os.path.join(d, "manifest.json"))).get("coded_area_unknown"):
-            raise FwError("this firmware's coded area uses a key fwtool does not know, so the ROM check cannot be fixed (V4.03 / nem440 works)")
+            raise FwError("this firmware's coded area uses a key fwtool does not know, so the ROM check cannot be fixed (V3.47, V4.03 and V4.33 work)")
     os.makedirs(args.out, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="fwtool-")
     try:

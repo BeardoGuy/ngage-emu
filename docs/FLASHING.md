@@ -63,7 +63,12 @@ Language pack nem440.301: C8 = 0-FFFF, 04730000-047FFFFF, 00700000-0075EFFE. [FI
 - Every file, MCU and language pack, writes 0x0000-0x012B and 0x0164-0xFFFF of chip 0
   and leaves 0x012C-0x0163 alone: that gap holds the phone's own data (the security
   record at 0x13A that HARDWARE.md describes). The two files carry different content
-  for 0x164-0xFFFF, so the last file written wins. [FILE]
+  for 0x164-0xFFFF, so the last file written wins. [FILE] Phone C kept its
+  identity through every flash of sector 0 on 2026-12-21/22 (stock files
+  and test files built the same way), so whatever erases the 0x0000-0x1FFF
+  block keeps those bytes: the flash algorithm saving and writing them
+  back, or a copy elsewhere. Which of the two is not known. [DEV]/[OPEN]
+  Files made by fwtool or romdump keep this gap without blocks too.
 - 0x25 (MCU file only) and its 0x20 chunks: see section 4.
 
 ### 2.4 Loader and algorithm files
@@ -349,9 +354,11 @@ where stated, in the emulator.
   image with the old MD5 stops in the bootstrap and the UEM watchdog switches
   the phone off after 32 s; with updated MD5s it boots to the Nokia screen.
   [EMU]
-- The coded DSP area (flash 0xA000-0x2B2FFF, header at 0x174) codes the
-  same way under the MCU's and the V4.03 language packs' key words. V4.33
-  uses another coding; its MD5 does not match with V4.03's tables. [FILE]
+- The coded DSP area (flash 0xA000 up to the end the header at 0x174
+  names) codes the same way under every key word seen: V4.03's MCU file
+  and language packs, V4.33 (end 0x2B2000) and V3.47 (end 0x2B1000); each
+  main MD5 matches once decoded to its own end. [FILE] (An earlier note
+  here said V4.33 used another coding: it was decoded to V4.03's end.)
 - D3 (64 bytes per file) is sent to the algorithm as message 17 before the
   erase. Whether it is checked against the data is unknown. [OPEN] A cheap
   test: send a changed D3 in an ngflash msid run (writes nothing) and see if
@@ -794,8 +801,16 @@ phone:
   9). The coding depends only on the address, not on the key words at
   0x174: it decodes V3.47's file too (area end 0x2B1000), and V3.47's
   main MD5 then matches. So an image from a dump is coded back the same
-  way. fwtool still accepts only V4.03's headers at 0x174 and codes up
-  to V4.03's end 0x2B3000. [OPEN] for other versions.
+  way. fwtool and the emulator take the end from 0x174 (key id 0xBC4 or
+  0x11C4, end up to 0x2B3000).
+- A complete image becomes a pair of files with `romdump.py files` (tools
+  README): a released pair of the same layout gives the C8 areas, header
+  fields, D3 and Bluetooth block; an area is made longer where the ROM
+  checks cover data past it. [EMU] The dev unit's V3.46 image, with
+  V3.47's files as the pattern (its language pack is 4 KB longer): the
+  pair unpacks to the image again byte for byte, installs, and boots to
+  the idle screen. Its D3 is V3.47's: [OPEN] whether a phone takes it
+  (above).
 - Per-phone data: sector 0's security record (0x12C-0x163) and the PM
   belong to the phone that was read. They stay out of anything flashed to
   another phone, and out of the repository.

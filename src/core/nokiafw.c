@@ -168,21 +168,25 @@ u32 ng_fw_bt_firmware(const u8 *file, size_t size, u8 *out)
 
 /* ---------------------------------------------------------- the coded area
  *
- * [DEV] The MCU file holds flash 0x0000A000-0x002B2FFF coded; a phone holds
- * it plain (the bootstrap's MD5 check covers it). The ROM header names the
+ * [DEV] The MCU file holds flash 0x0000A000-0x002B2FFF coded; a phone reads
+ * it plain (the bootstrap's MD5 check covers it), though its flash holds it
+ * coded as well (docs/HARDWARE.md, step 9). The emulator keeps it plain. The ROM header names the
  * area at 0x174: start, end, then three words that look like a key id and
  * key. Found by comparing the V4.03 files with a phone's flash: every
  * 16-bit word w at byte address a is stored as L(w) ^ Q(a >> 1), with L a
  * fixed linear map of the word's bits and Q a quadratic function of the
  * halfword address's 21 bits (a constant, one word per bit, one per pair
  * of bits). The tables below undo it; they hold for all 1.39 million words
- * of the area. Other key ids need their own tables. */
+ * of the area. [FILE] The coding depends on the address alone: V3.47 and
+ * V4.33 decode with the same tables up to the end their own header names
+ * (0x2B1000, 0x2B2000), and their main MD5s then match; the key words
+ * differ between versions and do not matter. [DEV] A V3.46 phone's flash
+ * holds the area coded the same way. */
 #define FW_CODED_AT    0x174u
 #define FW_CODED_START 0x0000A000u
-#define FW_CODED_END   0x002B3000u
-#define FW_KEY_ID      0x00000BC4u
-#define FW_KEY_0       0x61232DBCu
-#define FW_KEY_1       0x80044352u
+#define FW_CODED_END   0x002B3000u /* the latest end known (V4.03) */
+#define FW_KEY_ID_PPM  0x00000BC4u /* language packs, and so a phone */
+#define FW_KEY_ID_MCU  0x000011C4u /* MCU files */
 
 /* L^-1 as columns: bit j of the stored word flips the word by fw_linv[j] */
 static const u16 fw_linv[16] = { 0x0401, 0x0012, 0x2004, 0x8008, 0x0010, 0x00A0, 0x0144, 0x0080, 0x0109, 0x0202, 0x4400, 0x0840, 0x1000, 0x2200, 0x5000, 0x8020 };
@@ -242,12 +246,12 @@ int ng_fw_decode(u8 *image, char *err, int errlen)
     if (start == 0xFFFFFFFFu) {
         return 0; /* no coded area */
     }
-    if (start != FW_CODED_START || end != FW_CODED_END || le32(h + 8) != FW_KEY_ID ||
-        le32(h + 12) != FW_KEY_0 || le32(h + 16) != FW_KEY_1) {
-        snprintf(err, (size_t)errlen, "the ROM's coded area (%08lX-%08lX, key %08lX) is not one this "
-                                      "emulator can decode (only V4.03's)",
+    if (start != FW_CODED_START || end <= start || end > FW_CODED_END || (end & 0xFFFu) ||
+        (le32(h + 8) != FW_KEY_ID_PPM && le32(h + 8) != FW_KEY_ID_MCU)) {
+        snprintf(err, (size_t)errlen, "the ROM's coded area (%08lX-%08lX, key id %08lX) is not one this "
+                                      "emulator can decode",
                  (unsigned long)start, (unsigned long)end,
-                 (unsigned long)le32(h + 12));
+                 (unsigned long)le32(h + 8));
         return -1;
     }
     for (a = start; a < end; a += 2) {
