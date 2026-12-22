@@ -27,6 +27,11 @@ and UFS's unpacked code; the protocol is described in
   Then the P_Data step (message 18) that UFS sends after the last block;
   without it the phone stays dark. For dead phones only. Asks yes first.
 - `finish`: only the P_Data step, for a phone flashed without it.
+- `normal` (writes no flash): powers the phone on through the box, reads
+  its mode over FBUS and, if it is not normal, sets normal mode, which is
+  what UFS's "Reboot in Normal Mode" does. The phone restarts and is left
+  running. A phone on the box starts in local (service) mode, which never
+  starts the user interface (docs/FLASHING.md 12.9).
 - `format`: erases the C: drive, flash 0x02400000-0x027FFFFF (until
   2026-12-22 it stopped at 0x027EFFFF and left C:'s last block). All files
   on C: are lost; the firmware and the PM are left alone. The phone formats

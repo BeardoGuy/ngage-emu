@@ -562,8 +562,51 @@ sequence):
 
 So a service format needs a phone whose software runs and answers FBUS.
 It never writes the PM itself; whether the phone's software sets the
-start-up reason (item 0xD4/3) on the way is [OPEN]. ngflash's `format`
+start-up reason (item 0xD4/3) on the way is [OPEN]. The mode numbers
+are those of 12.9. ngflash's `format`
 is a raw erase of C: instead, which a phone formats only with reason 105
 (12.6). Since the box passes FBUS straight through after its power-on
-sequence (12.4), these frames could be sent with the box too. [OPEN] for
-a phone that stops at a white screen: whether it still answers FBUS.
+sequence (12.4), these frames can be sent with the box too (12.9).
+
+### 12.9 The phone's mode, and UFS's "Reboot in Normal Mode" [TESTED]
+
+UFS's tick box "Reboot in Normal Mode" ("Init Normal Mode ...", routine
+0x4B4B3C) writes no flash and sends no box command. It sends two FBUS
+frames to the phone's running software, through the box's pass-through
+(12.4), which `ngflash.py normal` now does too:
+
+1. Mode read: type 0x15, payload 00 06 00 02 00 00. The phone ACKs
+   (type 0x7F) and answers type 0x15, payload 06 27 00 65 m m. m: 1
+   normal, 4 test, 5 local (UFS's templates set exactly these three).
+2. If m is not 1, "Changing Mode": type 0x15, payload 00 06 00 01 01 00
+   (01 04 and 01 05 set test and local). The phone answers 06 27 00 64
+   00 00 and restarts.
+3. UFS then waits for frames from the phone (0x4B814C reads any frame).
+   ", don't Startup" and ", no SIM Card" are only the names it gives a
+   step that failed: no answer to the mode change, and no first frame
+   after it. They are not a status the phone reports.
+
+Seen on a NEM-4 on the Twister (phone C, 2026-12-22, three times):
+
+- About 3 s after the box powers it, the phone broadcasts type 0xD0
+  (payload 01 then 01 E0 00, power-up) and type 0x15 with 00 27 00 C0
+  05 04 01: its mode, 5. On the box a phone starts in local mode,
+  [HYP] because its battery-type line (BSI, HARDWARE.md) reads as a
+  service jig there, not as a battery. Local mode never starts the user
+  interface, so a phone on the box shows nothing of its screen state.
+- The phone sends nothing more on its own, in either mode.
+- Frames from the PC reach the phone only after the FTDI's 115200
+  divisor is set again after the box's power-on sequence; before that,
+  the same frames went unanswered. Why is [OPEN].
+- After the mode change: answer 06 27 00 64 00 00, about 20 s later the
+  power-up frame again, and the mode read then gives 1, normal. The
+  phone stays powered and keeps answering FBUS.
+- The phone always starts in local mode again at the next power-on from
+  the box: the mode is not kept.
+- A version request (type 0xD1, 00 03 00) got 03 00 00 06 AB CD EF AB
+  CD EF: [OPEN] whether the request was wrong or the phone has no
+  version text to give in this state.
+
+For the emulator: the first frames a phone sends at start-up, and its
+answer to the mode read, are what a service tool sees; the mode is the
+start-up reason's local/test/normal split (HARDWARE.md, the BSI ranges).

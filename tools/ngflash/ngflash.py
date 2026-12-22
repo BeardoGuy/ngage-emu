@@ -559,6 +559,130 @@ def cmd_probe(args):
         s.close()
 
 
+# FBUS on the phone's own software, through the box. [TESTED] After the
+# box's power-on sequence (UfsBox.repower_off) the FTDI is a plain UART on
+# the phone's FBUS line at 115200, and the phone runs from its flash. The
+# phone's frames reach the PC at once, but the PC's reach the phone only
+# after the FTDI's 115200 divisor is set again (why is [OPEN]). Frames are
+# UFS's own (its templates at 0x55BBC8, docs/FLASHING.md 12.8): 1E, to,
+# from, type, u16 length, payload, frames left 01, sequence, padding to an
+# even length, then the XOR of the even and of the odd bytes.
+FBUS_PHONE, FBUS_PC = 0x00, 0x10
+PHONE_MODES = {1: "normal", 4: "test", 5: "local (service: no user interface)"}
+
+
+def fbus_frame(msg_type, payload, seq):
+    body = bytes(payload) + bytes((0x01, seq & 0xFF))
+    f = bytes((0x1E, FBUS_PHONE, FBUS_PC, msg_type, len(body) >> 8, len(body) & 0xFF)) + body
+    if len(f) % 2:
+        f += b"\x00"
+    a = b = 0
+    for i in range(0, len(f), 2):
+        a ^= f[i]
+        b ^= f[i + 1]
+    return f + bytes((a, b))
+
+
+def fbus_frames(data):
+    """Split received bytes into (type, payload) of the phone's frames."""
+    out = []
+    i = 0
+    while True:
+        i = data.find(b"\x1e", i)
+        if i < 0 or i + 6 > len(data):
+            return out
+        n = data[i + 4] << 8 | data[i + 5]
+        end = i + 6 + n + (n & 1) + 2
+        f = data[i:end]
+        if len(f) == end - i and data[i + 1] in (FBUS_PC, 0xFF):
+            a = b = 0
+            for k in range(0, len(f) - 2, 2):
+                a ^= f[k]
+                b ^= f[k + 1]
+            if (a, b) == (f[-2], f[-1]):
+                out.append((f[3], f[6:6 + n - 2]))
+                i = end
+                continue
+        i += 1
+
+
+class Fbus:
+    def __init__(self, s):
+        self.s = s
+        self.seq = 0x40
+
+    def rx(self, seconds):
+        end = time.time() + seconds
+        got = b""
+        while time.time() < end:
+            d = self.s.f.read(4096, 0.05)
+            if d:
+                got += d
+        return got
+
+    def send(self, msg_type, payload):
+        self.seq = 0x40 | ((self.seq + 1) & 7)
+        # UFS sends 128 x 0x55 first so that the phone's UART finds the rate.
+        self.s.f.write(b"\x55" * 128 + fbus_frame(msg_type, payload, self.seq))
+
+    def mode(self, tries=3):
+        """Mode read (type 0x15, 00 06 00 02 00 00): the answer's payload is
+        06 27 00 65 m m; None if the phone does not answer."""
+        for _ in range(tries):
+            self.send(0x15, (0x00, 0x06, 0x00, 0x02, 0x00, 0x00))
+            for t, p in fbus_frames(self.rx(3)):
+                if t == 0x15 and len(p) >= 5 and p[:4] == b"\x06\x27\x00\x65":
+                    return p[4]
+        return None
+
+
+def cmd_normal(args):
+    """Writes no flash. Power the phone on through the box, read its mode
+    over FBUS and, if it is not normal, set normal mode (type 0x15,
+    00 06 00 01 01 00), as UFS's "Reboot in Normal Mode" does; the phone
+    restarts and is left running. On the box a phone starts in local
+    (service) mode, which never starts the user interface."""
+    import ngdump
+    s = Session(args, "normal")
+    try:
+        s.open()
+        s.f.reset()
+        s.f.timeouts(1000, 1000)
+        s.log("identifying the box (as UFS does on connect)")
+        s.box.identify()
+        s.log("powering the phone on, FBUS pass-through")
+        s.box.repower_off()
+        fb = Fbus(s)
+        boot = fbus_frames(fb.rx(8))
+        s.log("phone sent: %s" % (", ".join("type %02X %s" % (t, p.hex()) for t, p in boot) or "nothing"))
+        ngdump.set_divisor(s.f, ngdump.divisor(115200)[0])
+        m = fb.mode()
+        if m is None:
+            raise BoxError("the phone does not answer the mode read")
+        s.log("phone mode %d: %s" % (m, PHONE_MODES.get(m, "unknown")))
+        if m == 1 and not args.force:
+            s.log("already normal; nothing to do")
+        else:
+            s.log("setting normal mode")
+            fb.send(0x15, (0x00, 0x06, 0x00, 0x01, 0x01, 0x00))
+            ok = [p for t, p in fbus_frames(fb.rx(3)) if t == 0x15 and p[:4] == b"\x06\x27\x00\x64"]
+            if not ok:
+                raise BoxError("the phone did not accept the mode change")
+            s.log("accepted (%s); waiting %d s for the restart" % (ok[0].hex(), args.wait))
+            frames = fbus_frames(fb.rx(args.wait))
+            s.log("phone sent: %s" % (", ".join("type %02X %s" % (t, p.hex()) for t, p in frames) or "nothing"))
+            m = fb.mode()
+            if m is None:
+                raise BoxError("no answer to the mode read after the restart")
+            s.log("phone mode %d: %s" % (m, PHONE_MODES.get(m, "unknown")))
+            if m != 1:
+                raise BoxError("the phone did not come back in normal mode")
+        s.log("leaving the phone on")
+        s.box = None
+    finally:
+        s.close()
+
+
 def cmd_msid(args):
     check_files(args, (os.path.join(args.files, ALGORITHM),))
     s = Session(args, "msid")
@@ -778,7 +902,10 @@ def main():
         "flash": sub.add_parser("flash", help="ERASES and programs the images (dead phones only)"),
         "finish": sub.add_parser("finish", help="only the after-flash step (message 18, P_Data)"),
         "format": sub.add_parser("format", help="ERASES the C: drive (user area), for a white screen from a full C:"),
+        "normal": sub.add_parser("normal", help="restart the phone in normal mode over FBUS (no flash writes)"),
     }
+    cmds["normal"].add_argument("--wait", type=int, default=40, help="seconds to wait for the restart (default 40)")
+    cmds["normal"].add_argument("--force", action="store_true", help="set normal mode even if the phone reports it already")
     fa = sub.add_parser("faid", help="compute the FAID for one or more MSIDs (offline)")
     fa.add_argument("msids", nargs="+", help="MSID, 26 hex digits")
     for pr in cmds.values():
@@ -810,7 +937,7 @@ def main():
     try:
         if args.cmd != "faid":
             resolve_files(args)
-        {"faid": cmd_faid, "probe": cmd_probe, "msid": cmd_msid, "erase": cmd_erase, "progtest": cmd_progtest, "flash": cmd_flash, "finish": cmd_finish, "format": cmd_format}[args.cmd](args)
+        {"faid": cmd_faid, "probe": cmd_probe, "msid": cmd_msid, "erase": cmd_erase, "progtest": cmd_progtest, "flash": cmd_flash, "finish": cmd_finish, "format": cmd_format, "normal": cmd_normal}[args.cmd](args)
     except BoxError as err:
         print("ERROR:", err)
         sys.exit(1)
