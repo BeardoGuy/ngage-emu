@@ -804,8 +804,9 @@ phone:
   a dump (V3.46, `romdump.py files` with V3.47's files as the pattern,
   so V3.47's D3 and header fields, contents different almost everywhere
   and inside the MD5 ranges, MD5s matching) was flashed, MCU file and
-  language pack, 2420 blocks and P_Data OK. The phone started and
-  *#0000# shows V3.46. So D3 does not sign the programmed data; it is
+  language pack, 2420 blocks and P_Data OK. The phone started on its
+  battery, *#0000# shows V3.46, and its IMEI (*#06#) and start-up to the
+  PIN prompt and idle screen work: it kept its own security record. So D3 does not sign the programmed data; it is
   checked (a changed D3 stops the phone), most likely against the header
   fields. A released D3 of the same layout does for any contents.
   (The box stopped answering in three earlier tries, an erase step with
