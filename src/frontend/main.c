@@ -67,6 +67,10 @@ static void usage(void)
     fprintf(stderr,
             "ngage-emu %s - Nokia N-Gage emulator\n\n"
             "usage:\n"
+            "  ngage-emu                       install the firmware if there is none yet (a\n"
+            "                                  folder dialog opens), then boot with an empty\n"
+            "                                  memory card, as \"ngage-emu run\" does\n"
+            "  ngage-emu --help                show this text\n"
             "  ngage-emu install <files|dir>   install the phone's firmware (once): the two\n"
             "                                  service files (e.g. nem440.3c1 and nem440.326)\n"
             "                                  and the audio DSP's image (e.g. E403A400H450.USB),\n"
@@ -2176,8 +2180,13 @@ int main(int argc, char **argv)
 {
     ng_log_set_sink(log_sink);
     if (argc < 2) {
+        /* No arguments: a run, which asks for the firmware first when none
+         * is installed. */
+        return cmd_run(0, NULL);
+    }
+    if (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) {
         usage();
-        return 1;
+        return 0;
     }
     if (!strcmp(argv[1], "install")) {
         if (argc == 2) {

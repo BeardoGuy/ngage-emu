@@ -79,6 +79,7 @@ This project does not include firmware or games.
 ## Run
 
 ```sh
+ngage-emu                             # install firmware if needed, then run
 ngage-emu run                         # empty temporary memory card
 ngage-emu run <folder-or-zip>         # memory card made from a folder or zip
 ngage-emu run <card.aaruf>            # AaruFormat memory card image

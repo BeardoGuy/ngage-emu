@@ -80,6 +80,8 @@ int main(void)
     char nested[1200], nested_path[1300], flash[1200], changes[1200], adsp[1200], imei[1200], missing[1200];
     char modem[1200], btaddr[1200];
     u8 addr[6], again[6];
+    char *no_args[] = { "ngage-emu", NULL };
+    char *help[] = { "ngage-emu", "--help", NULL };
     char *headless[] = { "--headless", "--fresh", "--cycles", "1" };
     char *graphical[] = { missing };
     char *writable[] = { "--headless", "--mmc-writable" };
@@ -119,8 +121,9 @@ int main(void)
     CHECK("headless missing firmware fails", cmd_run(4, headless) == 1);
     CHECK("headless does not show a dialog", dialogs == 0);
     CHECK("temporary card cannot be written back", cmd_run(2, writable) == 1);
+    CHECK("help succeeds without setup", ngage_program_main(2, help) == 0 && dialogs == 0);
     selected_folder = NULL;
-    CHECK("cancelled setup fails", cmd_run(0, NULL) == 1);
+    CHECK("start without arguments asks for firmware", ngage_program_main(1, no_args) == 1);
     CHECK("cancel shows folder dialog", dialogs == 1);
     CHECK("cancel does not install firmware", !has_installed_firmware());
     selected_folder = input;

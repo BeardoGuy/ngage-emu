@@ -34,11 +34,13 @@ The emulator writes the installed flash image to:
 
 A `SYM.ROM` dump is accepted, but it normally represents only the first flash chip and boot may stop early.
 
-With no firmware installed, a graphical run opens a folder selector. A headless run prints installation instructions.
+Started without arguments, `ngage-emu` runs the phone with an empty memory card, the same as `ngage-emu run`. With no firmware installed, it first opens a folder selector, installs the firmware from the chosen folder and then starts the phone. Any other graphical run does the same. A headless run prints installation instructions instead.
 
 ## Commands
 
 ```text
+ngage-emu                          # install firmware if needed, then run
+ngage-emu --help                   # show all commands and options
 ngage-emu install <folder>         # install firmware
 ngage-emu info                     # show installed firmware
 ngage-emu adsp [--io] [--discover]
