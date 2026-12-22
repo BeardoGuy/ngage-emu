@@ -90,6 +90,7 @@ See [Running and using ngage-emu](docs/USAGE.md) for command-line options, contr
 
 - [Build guide](docs/BUILD.md)
 - [Usage guide](docs/USAGE.md)
+- [Keypad codes](docs/CODES.md)
 - [Releases](docs/RELEASING.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Accuracy and limitations](docs/ACCURACY.md)
