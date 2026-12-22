@@ -27,6 +27,11 @@ and UFS's unpacked code; the protocol is described in
   Then the P_Data step (message 18) that UFS sends after the last block;
   without it the phone stays dark. For dead phones only. Asks yes first.
 - `finish`: only the P_Data step, for a phone flashed without it.
+- `diag` (writes no flash, presses no key): checks over FBUS how far the
+  firmware starts (start-up frames, mode, ENOS's servers in local and
+  normal mode, restart into normal mode, no restart for --watch s), OK or
+  FAIL per step; --flash adds probe's boot ROM, loader and flash chip
+  checks. It cannot see the screen or Symbian (docs/FLASHING.md 12.11).
 - `normal` (writes no flash): powers the phone on through the box, reads
   its mode over FBUS and, if it is not normal, sets normal mode, which is
   what UFS's "Reboot in Normal Mode" does. The phone restarts and is left

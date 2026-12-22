@@ -646,3 +646,29 @@ type 0xD0, then MTC state 0xC0) some seconds after the requests to
 resources 0xE0 and up. Left alone in normal mode it ran for 345 s
 without a restart, so those resources, not the phone, caused it; sweep
 only 0x00-0xDF.
+
+### 12.11 `ngflash.py diag` [TESTED]
+
+Writes no flash and presses no key. Powers the phone on through the box
+and checks over FBUS how far its firmware starts, with an OK or FAIL per
+step:
+
+| Check | What a FAIL points to |
+|---|---|
+| (--flash) boot ROM answers, loader runs, 3 flash chips (0001 257E 2502 0040 on chip selects 0, 2, 4) | the chip set, the flash, or the service connection itself |
+| start-up frames: D0 (power-up) and 15 (MTC state) within 8 s | firmware that does not get to ENOS's FBUS driver |
+| answers the mode read | ENOS's MTC server not running, or the PC-to-phone line |
+| ENOS servers in local mode (12.10's list) | a server that fails to start |
+| restarts into normal mode | a phone that cannot leave local mode |
+| cellular servers start (12.10's normal-mode list) | the cellular side (DSP, RF) stopping ENOS's start-up [HYP] |
+| stays up: no D0 and every mode read answered for --watch seconds | a restart loop or a switch-off |
+
+It also logs the raw answers to two gnokii DCT4 read requests (battery
+level, 0x17 0A 02 00; RF level, 0x0A 0B 00 02 00 00 00) without decoding
+them. --full asks every resource 0x00-0xDF instead of the list.
+
+What it cannot see: the screen, Symbian's user interface (no FBUS answer
+depends on it), and regulator outputs that nothing reads back.
+
+Phone C (white screen; clean C: written, 12.6) passes every check: the
+fault, if one is left, is after ENOS, in Symbian's start-up.

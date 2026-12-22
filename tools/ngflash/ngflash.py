@@ -625,15 +625,182 @@ class Fbus:
         # UFS sends 128 x 0x55 first so that the phone's UART finds the rate.
         self.s.f.write(b"\x55" * 128 + fbus_frame(msg_type, payload, self.seq))
 
+    def frames(self, seconds, until=None):
+        """Frames from the phone for up to `seconds` (or until one of type
+        `until` came), each ACKed as FBUS wants (type 0x7F, payload: its
+        type and sequence & 7); unACKed, the phone sends every frame three
+        times and falls behind [TESTED]. Returns (type, payload)."""
+        got = []
+        buf = b""
+        end = time.time() + seconds
+        while time.time() < end:
+            d = self.s.f.read(4096, 0.03)
+            if not d:
+                continue
+            buf += d
+            while True:
+                i = buf.find(b"\x1e")
+                if i < 0:
+                    buf = b""
+                    break
+                buf = buf[i:]
+                if len(buf) < 6:
+                    break
+                n = buf[4] << 8 | buf[5]
+                size = 6 + n + (n & 1) + 2
+                if len(buf) < size:
+                    break
+                f = buf[:size]
+                a = b = 0
+                for k in range(0, size - 2, 2):
+                    a ^= f[k]
+                    b ^= f[k + 1]
+                if (a, b) != (f[-2], f[-1]) or f[1] not in (FBUS_PC, 0xFF) or n < 2:
+                    buf = buf[1:]
+                    continue
+                buf = buf[size:]
+                if f[3] == 0x7F:
+                    continue
+                got.append((f[3], f[6:6 + n - 2]))
+                ack = bytes((0x1E, FBUS_PHONE, FBUS_PC, 0x7F, 0x00, 0x02, f[3], f[6 + n - 1] & 7))
+                a = b = 0
+                for k in range(0, 8, 2):
+                    a ^= ack[k]
+                    b ^= ack[k + 1]
+                self.s.f.write(ack + bytes((a, b)))
+            if until is not None and any(t == until for t, _ in got):
+                break
+        return got
+
+    def ask(self, msg_type, payload, seconds=2.0):
+        """Send one ISI request and return the payloads of the answers of
+        the same type."""
+        self.send(msg_type, payload)
+        return [p for t, p in self.frames(seconds, until=msg_type) if t == msg_type]
+
     def mode(self, tries=3):
         """Mode read (type 0x15, 00 06 00 02 00 00): the answer's payload is
         06 27 00 65 m m; None if the phone does not answer."""
         for _ in range(tries):
-            self.send(0x15, (0x00, 0x06, 0x00, 0x02, 0x00, 0x00))
-            for t, p in fbus_frames(self.rx(3)):
-                if t == 0x15 and len(p) >= 5 and p[:4] == b"\x06\x27\x00\x65":
+            for p in self.ask(0x15, (0x00, 0x06, 0x00, 0x02, 0x00, 0x00), 3.0):
+                if len(p) >= 5 and p[1:4] == b"\x27\x00\x65":
                     return p[4]
         return None
+
+
+# The PhoNet resources a NEM-4 answers over FBUS (phone C, 2026-12-22,
+# docs/FLASHING.md 12.10): all ENOS servers. Normal mode starts the
+# cellular ones on top and drops 0x59.
+RESOURCES_LOCAL = (0x08, 0x09, 0x0B, 0x14, 0x15, 0x17, 0x19, 0x1B, 0x1C, 0x1F, 0x23,
+                   0x35, 0x38, 0x3A, 0x3E, 0x43, 0x53, 0x54, 0x59)
+RESOURCES_NORMAL = tuple(sorted(set(RESOURCES_LOCAL) - {0x59} | {
+    0x01, 0x02, 0x03, 0x06, 0x07, 0x0A, 0x16, 0x31, 0x32, 0x3C, 0x60}))
+
+
+def diag_resources(s, fb, expected, full):
+    """Ask each resource for its ISI version (common message F0 12, read
+    only). Returns the set that answered. Resources 0xE0 and up are never
+    asked: requests there made a phone restart (FLASHING.md 12.10)."""
+    there = set()
+    for r in (range(0xE0) if full else expected):
+        if r == 0x7F:
+            continue
+        ans = fb.ask(r, (0x00, 0x06, 0x00, 0xF0, 0x12, 0x00), 0.6)
+        if any(len(p) >= 5 and p[3] == 0xF0 for p in ans):
+            there.add(r)
+    missing = sorted(set(expected) - there)
+    extra = sorted(there - set(expected))
+    s.log("  %d resources answer; missing against phone C's list: %s; extra: %s" % (
+        len(there), " ".join("%02X" % r for r in missing) or "none",
+        " ".join("%02X" % r for r in extra) or "none"))
+    return there
+
+
+def diag_readings(s, fb):
+    """Read-only requests from gnokii's DCT4 driver ([HYP] for the N-Gage;
+    the answers' meaning is not decoded beyond the raw bytes)."""
+    for name, t, p in (("battery (0x17, 0A 02 00)", 0x17, (0, 6, 0, 0x0A, 0x02, 0x00)),
+                       ("RF level (0x0A, 0B 00 02 00 00 00)", 0x0A, (0, 6, 0, 0x0B, 0, 2, 0, 0, 0))):
+        ans = fb.ask(t, p)
+        s.log("  %s: %s" % (name, ans[0][3:].hex(" ") if ans else "no answer"))
+
+
+def cmd_diag(args):
+    """Writes no flash and presses no key. Powers the phone on through the
+    box and checks, over FBUS, how far its firmware starts: whether it
+    sends its start-up frames, answers the mode read, which ENOS servers
+    answer in local mode, and, after a switch to normal mode, whether it
+    restarts into it and starts its cellular servers. What it cannot see:
+    the screen and whether Symbian's user interface runs (no FBUS answer
+    depends on it). --flash adds the boot ROM, loader and flash chip
+    checks of `probe` first."""
+    import ngdump
+    if args.flash:
+        check_files(args)
+        s = Session(args, "diag-flash")
+        chips = []
+        try:
+            s.open()
+            rec = s.probe()
+            # [TESTED] a NEM-4 reports 0001 257E 2502 0040 (AMD-command-set
+            # flash) on chip selects 0, 2 and 4; chip select 6 is empty.
+            chips = [rec[i] for i in range(0, 36, 9) if rec[i + 1:i + 3] == b"\x01\x00"]
+        finally:
+            s.close()
+    s = Session(args, "diag")
+    verdicts = []
+    if args.flash:
+        verdicts.append(("boot ROM, loader, 3 flash chips (%s)" % " ".join(str(c) for c in chips), len(chips) == 3))
+    try:
+        s.open()
+        s.f.reset()
+        s.f.timeouts(1000, 1000)
+        s.box.identify()
+        s.log("powering the phone on, FBUS pass-through")
+        s.box.repower_off()
+        fb = Fbus(s)
+        boot = fb.frames(8)
+        types = sorted({t for t, _ in boot})
+        s.log("start-up frames: %s" % (" ".join("%02X" % t for t in types) or "none"))
+        verdicts.append(("start-up frames (D0 power-up, 15 MTC state)", 0xD0 in types and 0x15 in types))
+        ngdump.set_divisor(s.f, ngdump.divisor(115200)[0])
+        m = fb.mode()
+        s.log("mode: %s" % ("no answer" if m is None else "%d, %s" % (m, PHONE_MODES.get(m, "unknown"))))
+        verdicts.append(("answers the mode read", m is not None))
+        if m is None:
+            raise BoxError("the phone does not answer over FBUS; its firmware does not get to ENOS's servers")
+        s.log("ENOS servers in mode %d:" % m)
+        there = diag_resources(s, fb, RESOURCES_NORMAL if m == 1 else RESOURCES_LOCAL, args.full)
+        verdicts.append(("ENOS servers (mode %d)" % m, set(RESOURCES_NORMAL if m == 1 else RESOURCES_LOCAL) <= there))
+        diag_readings(s, fb)
+        if m != 1:
+            s.log("setting normal mode")
+            fb.send(0x15, (0x00, 0x06, 0x00, 0x01, 0x01, 0x00))
+            got = fb.frames(args.wait)
+            restarted = any(t == 0xD0 for t, _ in got)
+            m = fb.mode()
+            s.log("after %d s: %s, mode %s" % (args.wait, "restarted" if restarted else "no restart seen", m))
+            verdicts.append(("restarts into normal mode", m == 1))
+            if m == 1:
+                s.log("ENOS servers in normal mode:")
+                there = diag_resources(s, fb, RESOURCES_NORMAL, args.full)
+                verdicts.append(("cellular servers start", set(RESOURCES_NORMAL) <= there))
+                diag_readings(s, fb)
+        s.log("watching %d s for a restart or switch-off" % args.watch)
+        t0 = time.time()
+        lost = restarts = 0
+        while time.time() < t0 + args.watch:
+            restarts += sum(1 for t, _ in fb.frames(min(15, t0 + args.watch - time.time())) if t == 0xD0)
+            if fb.mode(tries=2) is None:
+                lost += 1
+        verdicts.append(("stays up (no restart, answers)", restarts == 0 and lost == 0))
+        s.log("  restarts %d, unanswered mode reads %d" % (restarts, lost))
+        s.log("leaving the phone on")
+        s.box = None
+    finally:
+        for name, ok in verdicts:
+            s.log("%-46s %s" % (name, "OK" if ok else "FAIL"))
+        s.close()
 
 
 def cmd_normal(args):
@@ -903,7 +1070,13 @@ def main():
         "finish": sub.add_parser("finish", help="only the after-flash step (message 18, P_Data)"),
         "format": sub.add_parser("format", help="ERASES the C: drive (user area), for a white screen from a full C:"),
         "normal": sub.add_parser("normal", help="restart the phone in normal mode over FBUS (no flash writes)"),
+        "diag": sub.add_parser("diag", help="check over FBUS how far the firmware starts (no writes, no key presses)"),
     }
+    d = cmds["diag"]
+    d.add_argument("--flash", action="store_true", help="first the boot ROM, loader and flash chip checks of probe")
+    d.add_argument("--full", action="store_true", help="ask every resource 00-DF, not only phone C's list")
+    d.add_argument("--wait", type=int, default=40, help="seconds to wait for the restart into normal mode (default 40)")
+    d.add_argument("--watch", type=int, default=60, help="seconds to watch for a restart at the end (default 60)")
     cmds["normal"].add_argument("--wait", type=int, default=40, help="seconds to wait for the restart (default 40)")
     cmds["normal"].add_argument("--force", action="store_true", help="set normal mode even if the phone reports it already")
     fa = sub.add_parser("faid", help="compute the FAID for one or more MSIDs (offline)")
@@ -937,7 +1110,7 @@ def main():
     try:
         if args.cmd != "faid":
             resolve_files(args)
-        {"faid": cmd_faid, "probe": cmd_probe, "msid": cmd_msid, "erase": cmd_erase, "progtest": cmd_progtest, "flash": cmd_flash, "finish": cmd_finish, "format": cmd_format, "normal": cmd_normal}[args.cmd](args)
+        {"faid": cmd_faid, "probe": cmd_probe, "msid": cmd_msid, "erase": cmd_erase, "progtest": cmd_progtest, "flash": cmd_flash, "finish": cmd_finish, "format": cmd_format, "normal": cmd_normal, "diag": cmd_diag}[args.cmd](args)
     except BoxError as err:
         print("ERROR:", err)
         sys.exit(1)
