@@ -387,9 +387,130 @@ where stated, in the emulator.
 - Free flash: 0x046B5000-0x0472FFFF (ROM 0x511B5000-0x5122FFFF, about
   490 KB) between the MCU file's last area and the language pack is used by
   no NEM-4 file. A file placed there is read by the phone in the emulator
-  (a bigger SplashScreen.mbm shows on the start-up screen). [EMU] Whether
-  the bootstrap maps it on a real phone is [OPEN]; the language pack after
-  it is read from the same chip.
+  (a bigger SplashScreen.mbm shows on the start-up screen). [EMU] The bootstrap
+  maps it on a real phone too: code placed at 0x046B5000 runs from ROM
+  0x511B5000 (section 12.1). [TESTED]
 - fwtool extract / build turn this into a folder of files and back (see
   tools/ngflash/README.md). A build with no changes gives both files byte
   for byte; a changed build extracts again to the same folder.
+
+## 12. Reading a phone's flash with our own code (phone C, 2026-12-21/22)
+
+Phone C is a dead (white screen) NEM-4 used for these tests with Michael's
+OK. UFS's "Read PM" is not a flash-loader read (it sends FBUS message 0x23 to
+the running phone software), so the flash was read by running our own code
+on the phone and receiving its output through the box. The program is
+tools/ngflash/dumper/dumper.S, the tool that runs it is tools/ngflash/ngdump.py
+(see tools/ngflash/README.md).
+Times are from ngflash's "powered on" line (box status f3), not from the
+start of the log.
+
+### 12.1 How our code gets to run [TESTED]
+
+- Sector 0 is checked: changing any byte from its start up to somewhere
+  between 0x6E80 and 0x7000 gives a phone that never runs normally (it
+  switches off at 36 s). 0x7000, 0x7800, 0x8000 and the ROM MD5 at
+  0x8F20-0x8F2F can be changed and the phone still boots normally (stayed
+  on 50-70 s). A changed reset vector therefore never runs our code.
+- What works: the kernel's entry at flash 0x321054 (ROM 0x50321054, first
+  word 0xE92D4070) replaced by a branch to ROM 0x511B5000 (bytes E9 4F 3A
+  EA), our code placed at flash 0x046B5000 (the free space after the main
+  ROM, see section 11), and the ROM MD5 updated (fwtool does this). Our
+  code then runs about 2.6 s after power-on. So the bootstrap maps the
+  free flash at 0x046B5000 as ROM 0x511B5000 on a real phone, and a wrong
+  ROM MD5 was not tested.
+- Only three sectors have to be written for a test: 0x00000000,
+  0x00320000 and 0x046B0000 (about 22 s per flash with ngflash).
+
+### 12.2 Virtual addresses at the kernel's entry [TESTED]
+
+At that point the MMU is on with the bootstrap's page tables:
+- Flash 0x00700000-0x007FFFFF (the PM is at 0x007F0000) has no mapping of
+  its own yet. The dumper adds one: it writes the level 1 page table entry
+  0x00700C02 (a 1 MB section, read/write) at virtual 0x410016C0, which is
+  the entry for virtual 0x5B000000, then drains the write buffer and
+  flushes the TLBs. Checked: flash 0x00700000-0x00700FFF read this way
+  matches nem440.326 in all 16 blocks of 256 bytes. So the level 1 table
+  is visible at virtual 0x41000000 at this point.
+- Virtual 0x59200000 reads flash 0x02400000 (0x02400000-0x029FFFFF), so
+  the ENOS settings at 0x027F0000 are 0x595F0000. [EMU] from the
+  emulator's page tables; on the phone C: read all FF there, which fits
+  the `ngflash format` run the day before, and the settings sectors looked
+  like real data, see 12.6. The second mapping of the same flash at
+  0x59800000 (the kernel's, see ngflash.py) was not used.
+- The dumper also reads ROM 0x50000176 (flash 0x176) as ENOS's UART
+  set-up does.
+- 0x58200000-0x591FFFFF is the ASIC window at 0x0D000000 and reads all FF;
+  do not take FF there as flash contents.
+
+### 12.3 The 32 s switch-off and the UEM watchdog [TESTED]
+
+- Any boot that does not reach the normal firmware is switched off 36.0-
+  36.2 s after power-on, every time (the original dumper at the reset
+  vector, our code in a loop, broken sector 0 checks). Stock firmware
+  stays on (60 s and more). This matches the UEM watchdog of the service
+  manual (32 s from reset) plus about 4 s before the box reports power.
+- Writes to UEM register 0x12 through the serial bus at 0x0C150420 (+0x00
+  frame length - 1, +0x02 command 0x32 = write register 0x12, +0x06 data):
+  - frame length 15 (16 bits): off at once (2.68 s), whatever the value.
+  - frame length 7 (8 bits) is right. Value 2 written repeatedly: off at
+    5.12 s, about 2.5 s after the first write. Value 10 written once: off
+    at 14.01 s, about 11.4 s after it. So a small value shortens the time
+    and the unit is close to 1 s (about 1.1 s if the offset is small).
+  - Value 0x20 written every 3-23 s (several patterns, also the kernel's
+    own CBUS set-up first, and 0x1F/0x20 alternating every 4.6 s): no
+    effect at all, still off at 36.1 s.
+  So writing 0x20 does not restart the 32 s time on its own. The stock
+  firmware writes only 0x20 to 0x12 (every 2.9 s, see ACCURACY.md) and
+  stays on, so it must do something else that keeps the phone on (another
+  UEM register, the power key state, or a step the bootstrap or kernel
+  does later than 2.6 s). [OPEN] Which one; the emulator can show every
+  serial bus write of a normal boot in its first 36 s.
+
+### 12.4 The box as a serial port to the phone [TESTED]
+
+- The end of ufsbox.repower_off() (68 01, 67, 68 00, 68 01, 66, FTDI at
+  115200 8N1, A5 answered by C3) leaves the box's FTDI as a plain UART on
+  the phone's FBUS line with the phone powered. After that, reading the
+  FTDI gives the phone's bytes; nothing else has to be sent. pyftdi's
+  WinUSB backend already strips the FTDI's two status bytes per packet.
+- The box's own read commands are far too slow for this: 77 FF 80 and
+  77 FF 82 sample the line about 10,000 times a second, 77 00 FF about
+  5,200 times (a read of n bytes takes about 0.8 ms per byte, or 1.55 ms
+  for 77 00 FF); they accept lengths up to at least 0x400 (u24 length).
+
+### 12.5 FBUS UART clock at the kernel's entry [TESTED]
+
+ENOS's divisor for 115200 gives about 78 kbaud at that point: the FTDI
+receives the data correctly at 76,923 and 80,000 baud, not at 83,333 or
+115,200. ENOS's entry for 230400 gives about 156,800 baud (received with
+FTDI divisor 0xC013). The ratio 0.68 fits a 13 MHz UART clock where the
+divisor table assumes 19.2 MHz, so the UART clock is switched later in
+the boot. [HYP] for the reason; the rates are measured.
+
+### 12.6 Result
+
+With the 230400 entry and a short pause after each 8 bytes, the phone sends
+about 260 KB of real data before the 36 s switch-off (records "NGDB", u32
+address, 256 bytes, 16-bit sum; no checksum errors in about 19,000
+records). A script swapped the start address in the program block before
+each power-on (18 power-ons, about 65 s each) and dumped:
+- the PM, 0x007F0000-0x007FFFFF (verified mapping, 12.2);
+- 0x00770000-0x007EFFFF;
+- the ENOS settings, 0x027F0000-0x027FFFFF: data in the first 16 KB boot
+  sector (to about +0x9B4) and in 0x027F8000-0x027FFFFF, the sectors
+  between all FF; ASCII and UTF-16 strings and repeated 4-byte record
+  words, so real settings, not register space;
+- drive C:, 0x02400000-0x027EFFFF: all FF (erased by `ngflash format`).
+A dump is a backup and a way to get at files; writing it back is possible
+with ngflash's block format, but the PM belongs to the one phone it came
+from and was not written back.
+
+### 12.7 Box trouble seen once [TESTED]
+
+After about 20 flashes in a row, programming the first block failed three
+times with box answer 08 72 after about 4.7 s (normally E3 72 in 10 ms),
+while the boot ROM, loader, MSID and all erases still worked. A USB port
+reset of the box (libusb reset of the WinUSB device, then opening it
+again) cleared it without touching the phone: the next flash worked. So
+it was a state of the box or its USB link, not the phone.

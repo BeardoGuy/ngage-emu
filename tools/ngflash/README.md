@@ -33,6 +33,35 @@ and UFS's unpacked code; the protocol is described in
   PM and ENOS's settings (0x027F0000 on) are left alone.
 - `progtest`: the experiment used to find the block format.
 
+## ngdump: read the PM, ENOS settings and drive C:
+
+    py ngdump.py run --ppm nem440.303 --out dump
+    py ngdump.py run --ppm nem440.303 --out dump --area c
+
+(tested on a dead phone 2026-12-22: PM, settings, 0x770000 and C:, no
+checksum errors). The flash loader has no read command we know, so ngdump
+runs our own code on the phone (dumper/dumper.S): it writes three flash
+sectors (0x0, 0x320000, 0x046B0000) so that the kernel's entry jumps to the
+dumper, powers the phone on through the box and reads what the dumper sends
+out of FBUS, which the box passes straight through. The phone switches
+itself off 36 s after power-on, which gives about 260 KB a round of about
+65 s; ngdump moves the start address on and goes again until every block is
+there. At the end it writes the three sectors back from the MCU and PPM
+files, so the phone must have the firmware of those files (`restore` does
+only that step). The folder given with --out keeps the blocks and the raw
+captures, so a run can be stopped and started again; one file per area
+(pm.bin, settings.bin, 770000.bin, c.bin) plus a .have file that marks the
+blocks already received. Areas: pm (0x007F0000, 64 KB), settings
+(0x027F0000, 64 KB), 770000 (0x00770000-0x007EFFFF), c (0x02400000-
+0x027EFFFF), or START-END in hex within 0x00700000-0x007FFFFF or
+0x02400000-0x029FFFFF. Default: pm and settings. The PM belongs to the one
+phone it came from (IMEI, calibration): keep it private.
+
+If ngflash reports "box answered 0872" for the first block, the box is
+stuck: unplug and replug it (or reset its USB port), then run again.
+
+Details: docs/FLASHING.md section 12.
+
 ## MSID and FAID
 
 The FAID is no longer taken from a UFS log: faid.py computes it from the
@@ -106,9 +135,9 @@ ROM hello.
 
 ## Planned (scheduled for later)
 
-- Dump images: read flash areas back into files (a full backup before
-  flashing, the C: drive, the PM). Needs a read command in the algorithm;
-  UFS's "Rd PM" shows one exists, its message is not decoded yet.
+- Dump images of the whole flash (a full backup before flashing). ngdump
+  reads only what the dumper can map (see above); the firmware areas are in
+  Nokia's files anyway.
 - Flashing without the Twister box and flashing the emulator, see
   docs/ACCURACY.md (service mode).
 - fwtool: a ROM linker, so that executables (apps, dlls) can be changed and

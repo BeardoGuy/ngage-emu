@@ -704,6 +704,21 @@ ngage-link 1 s after the test and no longer 22 s after it. So register
 0x12 controls a switch-off; the time it took and the value's unit are
 still open (an ngage-link check takes about 5 s, too coarse to tell).
 
+[DEV] On a phone (FLASHING.md 12.3), from our own code at the kernel's
+entry: register 0x12 needs an 8-bit frame (frame length 7; a 16-bit frame
+switched the phone off at once). Value 2 switched it off about 2.5 s after
+the first write, value 10 about 11.4 s after a single write, so the unit
+is close to 1 s. Writing 0x20 every 3 to 23 s, or 0x1F and 0x20 in turn,
+did not keep a phone on past 36 s after power-on, while stock firmware,
+which also writes only 0x20 there, stays on. So a write of 0x20 alone does
+not restart the 32 s time as the emulator assumes; what else stock
+firmware does to stay on is open.
+
+[DEV] At the kernel's entry (about 2.6 s after power-on) the FBUS UART at
+0x0C150500 runs at about 0.68 of the rate its divisor is meant for (ENOS's
+115200 entry gives about 78 kbaud, its 230400 entry about 156,800): it is
+still clocked from 13 MHz there, not 19.2 MHz (FLASHING.md 12.5).
+
 ### Zocus current sensor (ngbench)
 
 `device/ngbench/tests/zocus.txt` read the current sensor's registers
