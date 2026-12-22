@@ -86,6 +86,18 @@ ngage-emu run <card.aaruf>            # AaruFormat memory card image
 
 See [Running and using ngage-emu](docs/USAGE.md) for command-line options, controls, applications, memory cards, sound, GDB, and troubleshooting.
 
+## Phone tools
+
+Python tools in [tools/ngflash](tools/ngflash/README.md) for a real NEM-4 on a Twister (UFS3) box:
+
+| Tool | Does |
+|---|---|
+| `ngflash.py` | flash firmware, `format` drive C:, read `msid`/`faid`, restart in `normal` mode, `diag` how far the phone starts |
+| `ngdump.py` | read the phone's PM and drive C: |
+| `fwtool.py` | unpack and repack firmware files, extract and rebuild drive Z: |
+
+ngflash and ngdump show short steps and progress on screen; `-v` shows every detail, which their log files always keep. See [Flashing](docs/FLASHING.md).
+
 ## Documentation
 
 - [Build guide](docs/BUILD.md)
