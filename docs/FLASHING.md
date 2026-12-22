@@ -792,8 +792,17 @@ phone:
   its contents, which only Nokia can make, and a firmware that no
   released file matches cannot be flashed this way. If it signs only the
   header or is checked against a fixed value, a released D3 would do.
-  The next test would flash the right D3 with one data byte changed
-  where nothing reads it.
+  [DEV] 2026-12-22, phone C: the same three sectors with the right D3
+  and one data byte changed (flash 0x7F, 00 to 01, in sector 0's zero
+  bytes 0x20-0x7F that nothing reads and no MD5 covers; data block
+  checksums fixed, header fields unchanged): programming and P_Data OK,
+  and the phone started: `diag` showed start-up frames, ENOS servers,
+  normal mode and no restart (cellular servers failed in the first run
+  and passed in the second). Stock restored, `diag` all OK. So D3 does
+  not sign all programmed data: a released D3 with changed contents can
+  still start. [OPEN] Whether it covers some of the data (the MD5 ranges,
+  say) or only the header fields; a file whose contents changed inside
+  the MD5 ranges (with its MD5s fixed) and a released D3 would tell.
 - The coded DSP area: the files hold flash 0xA000-0x2B2FFF coded, a phone
   reads it plain (section 10), and a dump from user mode lacks most of it
   (above). [DEV] The flash itself holds it coded, as in the file: chip
