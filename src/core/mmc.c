@@ -39,10 +39,11 @@
 /* [HYP] How long a command takes, start to response, in CPU cycles. On the
  * bus it is a 48-bit command, 2 to 64 clocks of turn-round (Ncr) and a
  * 48-bit response: 98 to 160 clocks of the 8.66 MHz card clock [DOC],
- * 1180 to 1920 cycles at 104 MHz. [DEV] The ROM writes 0x001DC130 to +0C
- * and +10 and 0x280 to +14, and a phone reads the same; [HYP] time-outs.
- * Data blocks are timed by the DMA channel that moves them (asic.c,
- * MMC_CLK_HZ). */
+ * 1180 to 1920 cycles at 104 MHz. During identification the clock is
+ * slower and a command takes clk_div times as long. [DEV] The ROM writes
+ * 0x001DC130 to +0C and +10 and 0x280 to +14, and a phone reads the same;
+ * [HYP] time-outs. Data blocks are timed by the DMA channel that moves
+ * them (asic.c, mmc_clk_hz). */
 #define CMD_CYCLES 2000u
 
 /* [HYP] An R2 (136 bits) is readable word by word as it arrives: response
@@ -300,6 +301,12 @@ u32 ng_mmc_read(NgMmc *m, u32 off)
     }
 }
 
+/* n cycles at the data clock, at the card's present clock. */
+static u64 bus_cycles(const NgMmc *m, u32 n)
+{
+    return (u64)n * (m->clk_div ? m->clk_div : 1u);
+}
+
 void ng_mmc_write(NgMmc *m, u32 off, u32 v, u64 now)
 {
     unsigned r = (off >> 2) & (NG_MMC_REGS - 1);
@@ -341,7 +348,7 @@ void ng_mmc_write(NgMmc *m, u32 off, u32 v, u64 now)
         }
     }
     m->status |= ST_CMD_BUSY;
-    m->done_at = now + CMD_CYCLES;
+    m->done_at = now + bus_cycles(m, CMD_CYCLES);
 }
 
 /* The card's status word for an R1 response. */
@@ -486,7 +493,7 @@ void ng_mmc_advance(NgMmc *m, u64 now)
     if (m->stop_due) { /* the last block has moved: the stop command */
         m->stop = m->stop_due = 0;
         m->status |= ST_CMD_BUSY;
-        m->done_at = now + CMD_CYCLES;
+        m->done_at = now + bus_cycles(m, CMD_CYCLES);
     }
     if (m->idle_at && now >= m->idle_at) {
         m->idle_at = 0;
@@ -515,7 +522,7 @@ void ng_mmc_advance(NgMmc *m, u64 now)
         m->status |= ST_RESP;
         if (fmt == FMT_R2) {
             m->status |= ST_CMD_BUSY;
-            m->idle_at = now + R2_TAIL_CYCLES;
+            m->idle_at = now + bus_cycles(m, R2_TAIL_CYCLES);
         }
     } else if (fmt != FMT_NONE) {
         m->status |= ST_TIMEOUT;

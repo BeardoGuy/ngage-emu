@@ -48,6 +48,7 @@ typedef struct NgMmc
 {
     u32 reg[NG_MMC_REGS]; /* what was written, by offset / 4 */
     u32 status;           /* +18 */
+    u32 clk_div;          /* the card clock is 8.66 MHz / this (0: 1), set by asic.c */
     u32 resp[4];          /* response words, most significant first */
     int resp_n, resp_i;   /* words in resp, words read */
     u64 done_at;          /* when the command in progress ends, 0 if none */

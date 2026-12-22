@@ -30,10 +30,10 @@ comes from; the ROM findings are also tagged in the source.
 | DPLLs | three identical: MCU (up to 104 MHz), DSP (up to 117 MHz), accessory interfaces | manual |
 | SDRAM interface | 104 MHz | manual |
 | Flash interface | 104 / 3 MHz, burst | manual |
-| MMC | 8.66 MHz | manual |
+| MMC | 8.66 MHz for data; slower while the card is identified. Programmable: bits 7-10 of 0x0C120014 / 0x0C120018, 0x480 for data and 0x580 for identification, the only two settings the firmware uses (see ACCURACY.md) | manual, ROM, device |
 | SIM | 3.25 MHz | manual |
 | Sleep clock | 32.768 kHz from UEM, to UPP_WD2, Bluetooth, the current sensor and the FM radio chip | manual |
-| Accessory DPLL (0x0C14A000) | reads 0x2C02 on a phone: bypass, so 26 MHz; the MMC clock is a third of it | device |
+| Accessory DPLL (0x0C14A000) | reads 0x2C02 on a phone: bypass, so 26 MHz. The MMC's 8.66 MHz is a third of that, but that it comes from here is a guess | device |
 
 The emulator starts the ARM at 26 MHz and paces it by `cpu_hz`, which the
 guest's DPLL programming will set once that register is decoded.
@@ -283,7 +283,7 @@ which supports the timing-channel readings.
 | CP15 TLB lockdown | D 0x01E00000, I 0x03C00000 | live exact D-TLB result from ngpeek; the earlier D value was a timing-channel uncertainty |
 | CPSR in a driver's factory function | 0x8000001B | undefined-instruction mode, interrupts enabled |
 | Vectors at virtual 0 | `ldr pc, [pc, #0x28]` for the first seven, `ldr r8, [pc, #0x2C]` for FIQ | |
-| 0x58120014, 0x58120018 | 0x2A118480 both | the clock pair, at stock speed |
+| 0x58120014, 0x58120018 | 0x2A118480 both | the clock control register, at stock speed: writes to the first set bits, to the second clear them |
 | GPIO virtual 0x58120C04 / 0x58120C14 / 0x58120C18 | five identical exact samples over about 7.9 s: 0x00820008 / 0x00800B01 / 0x0775F2FC | levels, direction, and configuration; configured inputs were 0, 8, 9, 11, 23, with pin 23 high and the others low; pin 24 was an output with its level bit low |
 | On-chip RAM 0x58004758 onwards | the flash routines the bootstrap copied there, including the AMD burst set-up (AA, 55, C0 = set configuration register) | |
 

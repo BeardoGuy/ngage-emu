@@ -91,7 +91,7 @@ typedef struct NgAsic
     u32 level[NG_INTC_BANKS];   /* sources held by interrupt groups, see asic.c */
     u32 intc_1c[NG_INTC_BANKS]; /* +1C, one per bank for IRQ and FIQ */
     NgTimer timer[NG_TIMERS];
-    u32 clock[2];                   /* 0x120014 / 0x120018 */
+    u32 clock;                      /* 0x120014 sets, 0x120018 clears bits */
     u32 clk_ctrl;                   /* 0x120004 */
     u32 clk_ack;                    /* 0x120020, see asic.c */
     char dbg_line[NG_DBGPORT_LINE]; /* debug-port message being built */

@@ -34,6 +34,17 @@ static void test_dpll_clock_transition(void)
     /* as read on a phone: 0x2210 written, 0x2213 read */
     CHECK_EQ("dpll readback as on a phone", ng_bus_read(&a_bus, DPLL_CPU, 2, NULL), 0x2213u);
     CHECK_EQ("clock pair at reset", ng_bus_read(&a_bus, 0x0C120014u, 4, NULL), 0x2A118480u);
+    /* the bootstrap's writes, then epbus.dll's for the card's slow and fast
+     * clock: +18 clears bits, +14 sets them, both read the register */
+    ng_bus_write(&a_bus, 0x0C120018u, 0x180F8000u, 4, NULL);
+    CHECK_EQ("clock pair clears", ng_bus_read(&a_bus, 0x0C120014u, 4, NULL), 0x22100480u);
+    ng_bus_write(&a_bus, 0x0C120014u, 0x08018000u, 4, NULL);
+    ng_bus_write(&a_bus, 0x0C120014u, 0x580u, 4, NULL);
+    ng_bus_write(&a_bus, 0x0C120018u, 0x200u, 4, NULL);
+    CHECK_EQ("clock pair, card identification", ng_bus_read(&a_bus, 0x0C120018u, 4, NULL), 0x2A118580u);
+    ng_bus_write(&a_bus, 0x0C120014u, 0, 4, NULL);
+    ng_bus_write(&a_bus, 0x0C120018u, 0x100u, 4, NULL);
+    CHECK_EQ("clock pair as on a phone", ng_bus_read(&a_bus, 0x0C120018u, 4, NULL), 0x2A118480u);
     ng_bus_write(&a_bus, GPIO_DIR, 0x00800B01u, 4, NULL); /* the phone's directions */
     CHECK_EQ("gpio pin 23 reads high", ng_bus_read(&a_bus, GPIO_IN, 4, NULL) & 0x00800000u, 0x00800000u);
     ng_bus_write(&a_bus, DPLL_CPU, 0x2970u, 2, NULL);

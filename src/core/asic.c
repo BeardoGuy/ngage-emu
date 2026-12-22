@@ -46,9 +46,11 @@
  *                            bit 27 = bits 0-1 written together,
  *                            bit 26 = bits 2-3, bit 25 = bit 5
  *     +120034, +120038       written 8 then 3, and 0C         [ROM]
- *     +120014, +120018       written as a pair by one kernel    [ROM]
- *                            routine; the registers Pulse
- *                            changes to overclock (see PULSE.md)
+ *     +120014, +120018       clock control: 1s written to +14  [ROM]
+ *                            set bits, 1s written to +18 clear
+ *                            them, both read the register (see
+ *                            clock_pair_write); Pulse changes it to
+ *                            overclock (see PULSE.md)
  *     +120100 + 0x40*b       IRQ bank b (0..2), 32 sources each [ROM]
  *         +04  read: the enabled sources (a running phone reads
  *              02000001, 00114000, 00000800: what the kernel enabled)
@@ -342,12 +344,22 @@
 #define DMA_STEP        0x40u
 #define DMA_SRC0        6    /* bank 0 interrupt source of channel 0 */
 #define DMA_WORD_NS     150u /* [HYP] time per 32-bit word moved */
-/* The card's bus clock: 8.66 MHz [DOC: NEM-4 service manual, baseband,
- * "MMC interface"], 26 MHz / 3. [DEV] The accessory DPLL (0x0C14A000)
- * reads 0x2C02 on a phone, which is bypass: the 26 MHz system clock. The
- * card has one data line (CLK, CMD and DAT0 [DOC]), so a block of n bytes
- * takes a start bit, 8n data bits, a 16-bit CRC and an end bit on it. */
+/* The card's bus clock is set by bits 7-10 of the clock control register
+ * (+120014 / +120018). [ROM] epbus.dll (0x503F5094) knows two settings:
+ *   0x580  before CMD0-6 and 8 after the card's power-up (0x503F5190):
+ *          identification, which the MMC specification holds to 400 kHz
+ *   0x480  before every other command (0x503F51FC): data transfer. [DEV]
+ *          What a running phone reads; 8.66 MHz [DOC: NEM-4 service
+ *          manual, baseband, "MMC interface"], [HYP] 26 MHz / 3
+ * They differ in bit 8 alone. It never looks at the speed the card's CSD
+ * allows. [HYP] The slow rate is the specification's limit; what the other
+ * values of the four bits give is not known, so they run at 8.66 MHz.
+ * The card has one data line (CLK, CMD and DAT0 [DOC]), so a block of n
+ * bytes takes a start bit, 8n data bits, a 16-bit CRC and an end bit. */
+#define CLK_MMC      0x00000780u
+#define CLK_MMC_ID   0x00000580u
 #define MMC_CLK_HZ   (SYSCLK_HZ / 3u)
+#define MMC_ID_HZ    400000u
 #define MMC_BLK_BITS 18u /* start bit, CRC and end bit */
 static void dma_finish(NgAsic *a, int ch);
 #define CHIP_REV       0x14B000u
@@ -2449,8 +2461,29 @@ static u32 dma_words(const NgAsic *a, int ch)
     return r[11] + 1u;
 }
 
+/* The card's bus clock, see CLK_MMC. */
+static u32 mmc_clk_hz(const NgAsic *a)
+{
+    return (a->clock & CLK_MMC) == CLK_MMC_ID ? MMC_ID_HZ : MMC_CLK_HZ;
+}
+
+/* A write to the clock control register: 1s set bits at +120014 and clear
+ * them at +120018. [ROM] The bootstrap clears 0x180F8000 and then sets
+ * 0x08018000 (0x500038CC), and epbus.dll sets 0x580 and clears 0x200, then
+ * clears 0x100 (through ekern 0x50325684); [DEV] a phone reads 0x2A118480
+ * at both, which has in it exactly what those writes leave: 0x08018000 of
+ * 0x180F8000 and 0x480 of 0x780. */
+static void clock_pair_write(NgAsic *a, u32 off, u32 v)
+{
+    if (off == 0x120014) {
+        a->clock |= v;
+    } else {
+        a->clock &= ~v;
+    }
+}
+
 /* The CPU cycles channel ch takes to move what it was set up for: a card
- * transfer is held to the card's bus (MMC_CLK_HZ), anything else moves at
+ * transfer is held to the card's bus (mmc_clk_hz), anything else moves at
  * DMA_WORD_NS a word. */
 static u64 dma_cycles(const NgAsic *a, int ch)
 {
@@ -2458,7 +2491,8 @@ static u64 dma_cycles(const NgAsic *a, int ch)
     u64 words = dma_words(a, ch), ns = words * DMA_WORD_NS * a->cpu_hz / 1000000000u;
     if (dma_card_port(r[5]) || dma_card_port(r[8])) {
         u64 bits = (u64)(r[11] + 1u) * 8u + MMC_BLK_BITS;
-        u64 card = (bits * a->cpu_hz + MMC_CLK_HZ - 1u) / MMC_CLK_HZ;
+        u32 hz = mmc_clk_hz(a);
+        u64 card = (bits * a->cpu_hz + hz - 1u) / hz;
         return card > ns ? card : ns;
     }
     return ns;
@@ -2631,7 +2665,7 @@ static u32 periph_read(void *ctx, u32 off, int size)
     }
     if (size == 4 && !(off & 3)) {
         if (off == 0x120014 || off == 0x120018) {
-            return a->clock[(off - 0x120014) >> 2];
+            return a->clock;
         }
         if (off == 0x120004) {
             return a->clk_ctrl;
@@ -3148,7 +3182,7 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
     }
     if (size == 4 && !(off & 3)) {
         if (off == 0x120014 || off == 0x120018) {
-            a->clock[(off - 0x120014) >> 2] = v;
+            clock_pair_write(a, off, v);
             return;
         }
         if (off == 0x120004) {
@@ -3190,6 +3224,7 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
             return;
         }
         if (off >= MMC && off < MMC + 4u * NG_MMC_REGS) {
+            a->mmc.clk_div = MMC_CLK_HZ / mmc_clk_hz(a);
             ng_mmc_write(&a->mmc, off - MMC, v, a->cpu->cycles);
             mmc_lines(a);
             return;
@@ -3516,9 +3551,11 @@ void ng_asic_reset(NgAsic *a)
     a->frame_reload = a->frame_count = FRAME_RELOAD_RESET;
     a->genio_in[0] = 0x3C56u; /* idle levels read on a phone [DEV] */
     a->genio_in[1] = 0x119Fu;
-    /* [DEV] a running phone reads 0x2A118480 in both at stock speed, and
-     * nothing the emulator runs writes them: [HYP] their reset value */
-    a->clock[0] = a->clock[1] = 0x2A118480u;
+    /* [DEV] a running phone reads 0x2A118480 at stock speed. The bootstrap
+     * and epbus.dll set bits 27, 16, 15, 10 and 7 (clock_pair_write);
+     * [HYP] the others, which nothing in the ROM writes, are its reset
+     * value, and those five read as set before they are written */
+    a->clock = 0x2A118480u;
     /* [DEV] GPIO pin 23, an input, reads high on a running phone (no
      * cable or charger); [HYP] pulled up */
     a->gpio_in = GPIO_PIN23;

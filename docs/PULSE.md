@@ -82,8 +82,12 @@ Pulse's EKERN imports resolve to these kernel functions:
 | 165, 303, 488, 497 | `DLogicalDevice` members (it is a logical device driver) |
 
 So Pulse's register numbers 0x00120014 and 0x00120018 are offsets in the
-peripheral window: physical 0x0C120014 / 0x0C120018, the pair the kernel
-also writes together. With interrupts held off, Pulse rewrites them and
+peripheral window: physical 0x0C120014 / 0x0C120018. They are one clock
+control register: 1s written to the first set bits, 1s written to the second
+clear them (see ACCURACY.md, "Clock register pair"). The presets' values
+differ in bits 15-19, 3 or 4: probably the divider of the flash clock, which
+is 104 / 3 MHz at stock speed. The memory card's clock is in bits 7-10 of the
+same register, which these values leave alone. With interrupts held off, Pulse rewrites them and
 then rescales the ASIC timers (counter and post-scaler), so that system
 time keeps running at the right rate at the new clock. This is ROM behaviour
 consistent with timer inputs changing or with software intentionally
