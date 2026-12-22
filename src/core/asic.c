@@ -853,18 +853,34 @@ static void adsp_power(NgAsic *a);
  * powering off", troubleshooting "Device does not stay on"] The time-out
  * is 32 s from reset, it cannot be disabled, a register sets it, and when
  * it runs out the UEM pulls PURX low and switches every regulator off; the
- * phone switches itself off by setting the time to zero. [HYP] The value
- * is in seconds (6 bits, 0x20 = 32 s) and each write starts it again. The
- * UEM's power key watchdog (it switches off a hung phone while the key is
+ * phone switches itself off by setting the time to zero.
+ * [DEV: docs/FLASHING.md 12.3, our code on a phone] Only an 8-bit frame
+ * sets the time; a 16-bit frame to 0x12 switches the phone off at once,
+ * whatever the value. A boot that never gets to the firmware is switched
+ * off 36.0-36.2 s after power-on, value 10 about 11.4 s after it was
+ * written, value 2 about 2.5 s after the first write: one unit is about
+ * 1.13 s, and the time after reset is 32 units. [HYP] Each 8-bit write
+ * starts the time again. On a phone, our code writing 0x20 every 3-23 s
+ * did not keep it on past 36 s, while stock firmware, which writes only
+ * 0x20 there, stays on; what else it does is open (HARDWARE.md), so the
+ * emulator keeps the restart that keeps stock firmware on. The UEM's
+ * power key watchdog (it switches off a hung phone while the key is
  * held, set up by software) is not modelled: its register is not known. */
-#define UEM_WATCHDOG         0x12u
-#define UEM_WATCHDOG_RESET_S 32u
-#define UEM_WATCHDOG_MASK    0x3Fu
-#define UEM_WATCHDOG_HZ      32768u /* the sleep clock, clock32k */
+#define UEM_WATCHDOG       0x12u
+#define UEM_WATCHDOG_RESET 32u /* units */
+#define UEM_WATCHDOG_MASK  0x3Fu
+#define UEM_WATCHDOG_HZ    32768u /* the sleep clock, clock32k */
+#define UEM_WATCHDOG_UNIT  37028u /* clock32k ticks, 1.13 s [DEV] */
+#define UEM_WATCHDOG_8BIT  8u
 
-static void uem_watchdog(NgAsic *a, u32 v)
+static void uem_watchdog(NgAsic *a, u32 v, unsigned bits)
 {
-    a->uem_wd_end = a->clock32k + (u64)(v & UEM_WATCHDOG_MASK) * UEM_WATCHDOG_HZ;
+    if (bits != UEM_WATCHDOG_8BIT) {
+        ng_log(NG_LOG_INFO, "UEM watchdog: a %u-bit frame to 0x12 switches the phone off [DEV]", bits);
+        a->power_off = 1;
+        return;
+    }
+    a->uem_wd_end = a->clock32k + (u64)(v & UEM_WATCHDOG_MASK) * UEM_WATCHDOG_UNIT;
 }
 
 static void uem_watchdog_check(NgAsic *a)
@@ -895,7 +911,7 @@ static void sbus_write_data(NgAsic *a, u16 lo)
         adsp_power(a);
     }
     if (sbus_index(a->sbus_cmd) == UEM_REG(UEM_WATCHDOG)) {
-        uem_watchdog(a, lo);
+        uem_watchdog(a, lo, (unsigned)(a->sbus_len & 31u) + 1u);
     }
     if ((sbus_index(a->sbus_cmd) & 0x1E0u) == LPRF_BASE) {
         lprf_write(a, sbus_index(a->sbus_cmd) & 0x1Fu, lo);
@@ -3467,7 +3483,7 @@ void ng_asic_reset(NgAsic *a)
     memset(a, 0, sizeof *a);
     memcpy(a->sram, sram, NG_SRAM_SIZE);
     a->rtc_start = rtc;
-    a->uem_wd_end = (u64)UEM_WATCHDOG_RESET_S * UEM_WATCHDOG_HZ;
+    a->uem_wd_end = (u64)UEM_WATCHDOG_RESET * UEM_WATCHDOG_UNIT;
     a->keys = keys;
     memcpy(&a->sbus_regs[UEM_REG(2)], battery, sizeof battery);
     a->bus = bus;

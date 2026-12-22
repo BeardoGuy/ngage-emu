@@ -693,9 +693,10 @@ The UEM's watchdog [HYP: register 0x12]: from 2.9 s after power-on the
 phone writes 0x20 there every 2.9 s (a trace of every serial bus write in
 a 20 G cycle boot; the only register written on such a steady beat), from
 the kernel side through cbus.dll's write at 0x503822BC, and never writes
-anything else to it. The emulator takes 0x20 as a 32 s time-out that each
-write starts again and, when it runs out, switches the phone off (see
-ACCURACY.md). A phone with a full C: keeps writing it in the emulator.
+anything else to it. The emulator takes 0x20 as 32 units of 1.13 s
+(36.2 s, the measured unit below) that each 8-bit write starts again and,
+when it runs out, switches the phone off; a 16-bit frame switches it off
+at once (see ACCURACY.md). A phone with a full C: keeps writing it in the emulator.
 
 [DEV] `device/ngbench/tests/watchdog.txt` wrote 1 to UEM register 0x12
 once from kernel mode (the transfer finished after 35 polls, as in the
@@ -775,8 +776,9 @@ same, converted). 0x515B7F40 maps logical to UEM channels and
 | 11 | 7 | | 505-546, 493-534 |
 | 12 | 8 | | 328-375, 325-372 |
 
-[OPEN] which of 2, 6-12 are KEYB1/2, LS, VCXOTEMP and PATEMP; the
-emulator returns 0 for every channel but 6 (BSI) and 12 (VBAT).
+[OPEN] which of 2, 6-12 are KEYB1/2, LS, VCXOTEMP and PATEMP. The
+emulator returns these raw values (the smaller of a range), with a
+Nokia battery's BSI and 3.9 V for VBAT instead of the box's.
 
 [ROM] Over FBUS, ENOS's energy management server is resource 0x17 (its
 dispatcher at 0x515937E0 keys on resource << 8 | message id). Message
