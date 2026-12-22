@@ -698,6 +698,13 @@ static void coproc_reg(ArmCpu *c, u32 i)
         return;
     }
     if (load) {
+        /* [DEV] an MRC right after another waits a cycle: back to back
+         * they take 2 each, with an instruction between them 1. For c2 and
+         * up T_MRC_MMU has it already. */
+        if (crn < 2 && c->pc - c->mrc_pc == 4u && c->cycles == c->mrc_end) {
+            c->insn_cycles++;
+        }
+        c->mrc_pc = c->pc;
         if (!cp15_mrc(c, opc1, crn, crm, opc2, &v)) {
             undefined(c, i, "MRC p15");
             return;
@@ -707,6 +714,7 @@ static void coproc_reg(ArmCpu *c, u32 i)
         } else {
             c->r[rd] = v;
             c->insn_cycles += crn >= 2 ? T_MRC_MMU : T_MRC;
+            c->mrc_end = c->cycles + (u64)c->insn_cycles;
             arm_loaded_reg(c, rd, T_LOAD_LAT);
             return;
         }

@@ -326,6 +326,7 @@ int arm_poke(ArmCpu *c, u32 va, u32 value, int size)
     for (i = 0; i < size; i++) {
         p[i] = (u8)(value >> (8 * i));
     }
+    arm_icache_drop(c, cp15_mva(c, va));
     return 1;
 }
 
@@ -437,8 +438,9 @@ int cp15_mcr(ArmCpu *c, int opc1, int crn, int crm, int opc2, u32 v)
             c->wfi = 1;
             return 1;
         } /* wait for interrupt */
-        /* Cache and write-buffer operations: the caches are timing only
-         * (arm920t.c), so these change timing, never data. */
+        /* Cache and write-buffer operations: these change timing, and
+         * the I-cache's which instructions run (arm920t.c); the D-cache
+         * holds no data. */
         {
             int cyc = arm_cache_op(c, crm, opc2, v);
             if (cyc < 0) {

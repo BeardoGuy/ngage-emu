@@ -301,9 +301,13 @@ static inline void wr_host(u8 *p, u32 v, int size)
  * fit neither random nor round-robin victims; [HYP] round robin in each
  * set, which matches the 32 KB sweep and code run cold (random with
  * 19-cycle fills matched no better). Instruction fetch misses cost less than data ones from SDRAM and
- * more from flash (MEM_IFILL_*). Only
- * the tags are kept: memory always holds the newest data, so stale cache
- * contents (self-modifying code, DMA) are not modelled. A D-cache read
+ * more from flash (MEM_IFILL_*). The
+ * I-cache keeps each line as it was filled: a store to code that is in it
+ * does not reach it, and the old instruction runs until the line is
+ * invalidated or replaced, as on the phone [DEV: device/ngbench
+ * tests/cpu.txt, smc_*]. Of the D-cache only the tags are kept: memory
+ * always holds the newest data, so stale data (DMA, or code fetched while
+ * its new version is still in a dirty line) is not modelled. A D-cache read
  * miss fills the line, waiting first for the write buffer and for the
  * write-back of a dirty victim; the rest of the line is then a hit (no
  * critical-word-first gain was measurable). Stores never allocate: a hit
@@ -573,41 +577,67 @@ static inline void dcache_write(ArmCpu *c, const NgRegion *r, u32 va, u32 pa, in
     }
 }
 
-/* An instruction fetch from a cacheable page: on a miss, the line fill.
- * The line the last fetch hit stays in the cache until an I-cache miss or
- * operation, so fetches within it skip the lookup. */
-static inline void icache_fetch(ArmCpu *c, const NgRegion *r, u32 va, u32 pa)
+/* An instruction fetch from a cacheable page: the line in the I-cache,
+ * filled first on a miss, from `host` (the byte at pa) if it is not NULL,
+ * else over the bus. NULL if the bus faults. The line the last fetch hit
+ * stays in the cache until an I-cache miss or operation, so fetches within
+ * it skip the lookup. */
+static inline const u8 *icache_fetch(ArmCpu *c, const NgRegion *r, u32 va, u32 pa, const u8 *host)
 {
     ArmMem *m = &c->mem;
-    u32 mva = mem_mva(c, va), tag = (mva & ~15u) | 1u, set;
+    u32 mva = mem_mva(c, va), tag = (mva & ~15u) | 1u, set, way, i;
     u32 *t;
+    u8 *line;
     if (tag == m->iline) {
-        return;
+        return m->idata[m->iset][m->iway];
     }
-    m->iline = tag;
     set = (mva >> 4) & (ARM_IC_SETS - 1u);
     t = m->itag[set];
     if (t[0] == tag || t[1] == tag) {
-        return;
+        way = t[0] == tag ? 0u : 1u;
+    } else {
+        way = m->ivictim[set];
+        line = m->idata[set][way];
+        t[way] = 0;
+        m->iline = 0; /* it may be the line replaced */
+        if (r) {
+            line_fill(c, r, pa, 0, 1);
+        }
+        if (host) {
+            memcpy(line, host - (pa & 15u), 16);
+        } else {
+            for (i = 0; i < 16u; i += 4u) {
+                ng_wr32le(line + i, ng_bus_read(c->bus, (pa & ~15u) + i, 4, NULL));
+                if (c->bus->fault) {
+                    return NULL;
+                }
+            }
+        }
+        t[way] = tag;
+        m->ivictim[set] ^= 1u;
     }
-    t[m->ivictim[set]] = tag;
-    m->ivictim[set] ^= 1u;
-    line_fill(c, r, pa, 0, 1);
+    m->iline = tag;
+    m->iset = set;
+    m->iway = way;
+    return m->idata[set][way];
+}
+
+void arm_icache_drop(ArmCpu *c, u32 mva)
+{
+    ArmMem *m = &c->mem;
+    u32 set = (mva >> 4) & (ARM_IC_SETS - 1u), tag = (mva & ~15u) | 1u, i;
+    for (i = 0; i < 2; i++) {
+        if (m->itag[set][i] == tag) {
+            m->itag[set][i] = 0;
+        }
+    }
+    m->iline = 0;
 }
 
 static void mem_read_cost(ArmCpu *c, const NgRegion *r, u32 va, u32 pa, int size, int attr)
 {
     if (attr & ARM_MEM_CACHED) {
         dcache_read(c, r, va, pa);
-    } else {
-        uncached_read(c, r, pa, size);
-    }
-}
-
-static void fetch_cost(ArmCpu *c, const NgRegion *r, u32 va, u32 pa, int size, int attr)
-{
-    if (attr & ARM_MEM_CACHED) {
-        icache_fetch(c, r, va, pa);
     } else {
         uncached_read(c, r, pa, size);
     }
@@ -628,7 +658,7 @@ static int dcache_clean(ArmMem *m, u32 *t, int invalidate)
 int arm_cache_op(ArmCpu *c, int crm, int opc2, u32 v)
 {
     ArmMem *m = &c->mem;
-    u32 mva = v & ~15u, set, i;
+    u32 mva = v & ~15u, set;
     int way;
     switch ((crm << 4) | opc2) {
     case 0x50: /* invalidate I-cache [DEV] 24.5 with the refill the next
@@ -637,13 +667,7 @@ int arm_cache_op(ArmCpu *c, int crm, int opc2, u32 v)
         m->iline = 0;
         return 6;
     case 0x51: /* invalidate I-cache line (MVA) [HYP] 5 */
-        set = (mva >> 4) & (ARM_IC_SETS - 1u);
-        for (i = 0; i < 2; i++) {
-            if (m->itag[set][i] == (mva | 1u)) {
-                m->itag[set][i] = 0;
-            }
-        }
-        m->iline = 0;
+        arm_icache_drop(c, mva);
         return 5;
     case 0x60: /* invalidate D-cache [HYP] as the I-cache's */
         memset(m->dtag, 0, sizeof m->dtag);
@@ -783,6 +807,29 @@ u32 arm_read(ArmCpu *c, u32 va, int size, int user)
     return v;
 }
 
+static int fetch(ArmCpu *c, u32 va, int size, u32 *out);
+
+/* A store near its own instruction: the next two were fetched before it
+ * reached memory, so they run as they were [DEV: smc_same_line]. Their
+ * lines go into the I-cache first, at the cost their own fetch would have
+ * had. Uncached code would need the two instructions themselves kept; the
+ * phone runs none that changes itself so close [HYP]. */
+static void prefetch_ahead(ArmCpu *c)
+{
+    u32 step = (c->cpsr & PSR_T) ? 2u : 4u, i, insn;
+    ArmStop stop = c->stop;
+    for (i = 1; i <= 2; i++) {
+        u32 va = c->pc + i * step, ifsr = c->cp15.ifsr;
+        ArmFastPage *e = fast_entry(c->fast_fetch, va);
+        if (e->gen == c->bus->gen && e->host && (e->attr & ARM_MEM_CACHED) &&
+            e->key == fast_key(va, (c->cpsr & 0x1Fu) == ARM_MODE_USR)) {
+            (void)fetch(c, va, (int)step, &insn);
+        }
+        c->cp15.ifsr = ifsr;
+    }
+    c->stop = stop;
+}
+
 void arm_write(ArmCpu *c, u32 va, u32 value, int size, int user)
 {
     u32 pa, fsr;
@@ -793,6 +840,9 @@ void arm_write(ArmCpu *c, u32 va, u32 value, int size, int user)
     user |= (c->cpsr & 0x1Fu) == ARM_MODE_USR;
     c->bus->effects++;
     c->st_pc = c->pc;
+    if (va - c->pc < 12u) {
+        prefetch_ahead(c);
+    }
     if ((c->cp15.control & CR_A) && (va & (u32)(size - 1))) {
         data_fault(c, va, 0x1);
         return;
@@ -843,8 +893,13 @@ static int fetch(ArmCpu *c, u32 va, int size, u32 *out)
     if (e->gen == c->bus->gen && e->key == fast_key(va, user)) {
         pa = e->pa | (va & 0x3FFu);
         if (e->host) {
-            fetch_cost(c, e->region, va, pa, size, e->attr);
-            *out = rd_host(e->host + (pa & 0x3FFu), size);
+            const u8 *p = e->host + (pa & 0x3FFu);
+            if (e->attr & ARM_MEM_CACHED) {
+                p = icache_fetch(c, e->region, va, pa, p) + (pa & 15u);
+            } else {
+                uncached_read(c, e->region, pa, size);
+            }
+            *out = rd_host(p, size);
             return 1;
         }
         attr = e->attr;
@@ -860,10 +915,15 @@ static int fetch(ArmCpu *c, u32 va, int size, u32 *out)
         fast_fill(c, c->fast_fetch, va, user, pa, 0, attr);
     }
     r = ng_bus_region(c->bus, pa);
-    if (r) {
-        fetch_cost(c, r, va, pa, size, attr);
+    if (attr & ARM_MEM_CACHED) {
+        const u8 *line = icache_fetch(c, r, va, pa, NULL);
+        *out = line ? rd_host(line + (pa & 15u), size) : 0;
+    } else {
+        if (r) {
+            uncached_read(c, r, pa, size);
+        }
+        *out = ng_bus_read(c->bus, pa, size, NULL);
     }
-    *out = ng_bus_read(c->bus, pa, size, NULL);
     if (c->bus->fault) {
         c->bus->fault = 0;
         if (c->strict) {
@@ -921,6 +981,7 @@ void arm_reset(ArmCpu *c)
     c->idle_pc = idle_pc;
     c->lfsr = 0xACE1u;
     c->st_pc = 1u;
+    c->mrc_pc = 1u;
     arm_set_clock(c, 26000000u); /* the reference clock until the DPLL locks */
     /* Registers other than CPSR are UNPREDICTABLE after reset; zero them
      * so runs are deterministic. CPSR: SVC, IRQ and FIQ masked, ARM. */
@@ -1139,12 +1200,13 @@ ArmStop arm_run(ArmCpu *c, u64 budget)
             if (e->host && e->gen == c->bus->gen &&
                 e->key == fast_key(va, (c->cpsr & 0x1Fu) == ARM_MODE_USR)) {
                 u32 pa = e->pa | (va & 0x3FFu);
+                const u8 *p = e->host + (pa & 0x3FFu);
                 if (e->attr & ARM_MEM_CACHED) {
-                    icache_fetch(c, e->region, va, pa);
+                    p = icache_fetch(c, e->region, va, pa, p) + (pa & 15u);
                 } else {
                     uncached_read(c, e->region, pa, thumb ? 2 : 4);
                 }
-                insn = rd_host(e->host + (pa & 0x3FFu), thumb ? 2 : 4);
+                insn = rd_host(p, thumb ? 2 : 4);
                 f = 1;
             } else {
                 /* On-chip ROM: emulate the routine instead of fetching

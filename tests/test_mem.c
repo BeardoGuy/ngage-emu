@@ -185,8 +185,85 @@ static void peripheral_bus(void)
     CHECK_EQ("mem: read right after a write", a, 39);
 }
 
+/* Runs n instructions from va. */
+static void run_at(u32 va, int n)
+{
+    ArmCpu *c = &rig.cpu;
+    c->next_pc = va;
+    while (n--) {
+        (void)arm_run(c, 1);
+    }
+}
+
+/* Code that changes in memory: the I-cache runs a line as it was filled
+ * until it is invalidated [DEV: device/ngbench tests/cpu.txt, smc_*]. */
+static void icache_contents(void)
+{
+    ArmCpu *c = &rig.cpu;
+    setup();
+    put_word(rig.ram + 0x1000, 0xE3A05001u); /* mov r5, #1 */
+    put_word(rig.ram + 0x1004, 0xE1A00000u); /* mov r0, r0 */
+    run_at(0x1000, 1);
+    CHECK_EQ("icache: runs", c->r[5], 1);
+    put_word(rig.ram + 0x1000, 0xE3A05002u); /* mov r5, #2 */
+    c->r[5] = 0;
+    run_at(0x1000, 1);
+    CHECK_EQ("icache: the old instruction still runs", c->r[5], 1);
+    (void)arm_cache_op(c, 5, 1, 0x2000);
+    run_at(0x1000, 1);
+    CHECK_EQ("icache: another line invalidated", c->r[5], 1);
+    (void)arm_cache_op(c, 5, 1, 0x1000);
+    run_at(0x1000, 1);
+    CHECK_EQ("icache: the new one after invalidating the line", c->r[5], 2);
+    CHECK_EQ("icache: a debugger's write", arm_poke(c, 0x1000, 0xE3A05003u, 4), 1);
+    run_at(0x1000, 1);
+    CHECK_EQ("icache: a debugger's write runs at once", c->r[5], 3);
+    /* str r1, [r0] over the instruction 8 bytes ahead, in a line that is
+     * not in the I-cache: it was fetched before the store */
+    setup();
+    put_word(rig.ram + 0x1018, 0xE5801000u); /* str r1, [r0] */
+    put_word(rig.ram + 0x101C, 0xE1A02002u); /* mov r2, r2 */
+    put_word(rig.ram + 0x1020, 0xE3A05001u); /* mov r5, #1 */
+    c->r[0] = 0x1020;
+    c->r[1] = 0xE3A05002u;
+    run_at(0x1018, 3);
+    CHECK_EQ("icache: a store 8 bytes ahead comes too late", c->r[5], 1);
+    CHECK_EQ("icache: but is in memory", rig.ram[0x1020], 2);
+    /* and further ahead, in a line not fetched yet: the new one */
+    setup();
+    put_word(rig.ram + 0x1400, 0xE3A05001u);
+    c->r[0] = 0x1400;
+    c->r[1] = 0xE3A05002u;
+    put_word(rig.ram + 0x1018, 0xE5801000u);
+    run_at(0x1018, 1);
+    run_at(0x1400, 1);
+    CHECK_EQ("icache: a store far ahead is seen", c->r[5], 2);
+}
+
+/* [DEV] MRC p15 of c0 and c1: 1 cycle, 2 right after another MRC. */
+static void mrc_back_to_back(void)
+{
+    ArmCpu *c = &rig.cpu;
+    u64 t;
+    setup();
+    put_word(rig.ram + 0x1000, 0xEE101F10u); /* mrc p15, 0, r1, c0, c0, 0 */
+    put_word(rig.ram + 0x1004, 0xEE101F10u);
+    put_word(rig.ram + 0x1008, 0xE1A00000u); /* mov r0, r0 */
+    put_word(rig.ram + 0x100C, 0xEE101F10u);
+    run_at(0x1000, 1);
+    t = c->cycles;
+    run_at(0x1004, 1);
+    CHECK_EQ("mrc: right after an mrc", c->cycles - t, 2);
+    run_at(0x1008, 1);
+    t = c->cycles;
+    run_at(0x100C, 1);
+    CHECK_EQ("mrc: with an instruction between", c->cycles - t, 1);
+}
+
 void test_mem(void)
 {
+    icache_contents();
+    mrc_back_to_back();
     dcache();
     write_buffer();
     peripheral_bus();

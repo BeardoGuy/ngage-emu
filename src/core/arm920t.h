@@ -99,8 +99,9 @@ typedef struct ArmFastPage
 #define ARM_MEM_BUFFERED 1 /* the page's B bit, with the MMU on */
 
 /* Caches, write buffer and memory timing (arm920t.c, "memory timing").
- * The caches are timing only: tags, no data, so memory always holds the
- * newest data. Not architectural state beyond the timing it gives. */
+ * The I-cache holds its lines' contents, so code changed in memory runs as
+ * it was until its line is invalidated or replaced. The D-cache is timing
+ * only: tags, no data, so memory always holds the newest data. */
 #define ARM_DC_SETS     256 /* 8 KB, 2-way, 16-byte lines [DEV] */
 #define ARM_IC_SETS     512 /* 16 KB, 2-way, 16-byte lines [DEV] */
 #define ARM_WB_DEPTH    16  /* write buffer entries (a store each) [DEV] */
@@ -111,7 +112,9 @@ typedef struct ArmMem
     /* Line MVA | 1 when valid; D-cache: | 2 when dirty. */
     u32 dtag[ARM_DC_SETS][2];
     u32 itag[ARM_IC_SETS][2];
+    u8 idata[ARM_IC_SETS][2][16];                  /* the I-cache's lines, as filled */
     u32 iline;                                     /* MVA of the line the last fetch hit | 1; 0 = none */
+    u32 iset, iway;                                /* where it is */
     u8 dvictim[ARM_DC_SETS], ivictim[ARM_IC_SETS]; /* next way to replace */
     int dirty;                                     /* dirty lines in the D-cache */
     int wb_frac;                                   /* the write buffer's drain time, 1/100 cycles left over */
@@ -211,6 +214,10 @@ typedef struct ArmCpu
      * the cycle a load right after a store loses [DEV]. */
     u32 st_pc;
     u64 st_end;
+    /* The last MRC p15 likewise: the next MRC right after it waits a
+     * cycle [DEV]. */
+    u32 mrc_pc;
+    u64 mrc_end;
 
     ArmFastPage fast_fetch[ARM_FAST_PAGES];
     ArmFastPage fast_read[ARM_FAST_PAGES];
@@ -281,6 +288,8 @@ u32 arm_read(ArmCpu *cpu, u32 va, int size, int user);
 /* CP15 c7 (cache and write-buffer operations) for cp15.c: does the
  * operation and returns its cycles, or -1 if it is not one. */
 int arm_cache_op(ArmCpu *cpu, int crm, int opc2, u32 v);
+/* Drops the I-cache's copy of the line at mva, for a debugger's write. */
+void arm_icache_drop(ArmCpu *cpu, u32 mva);
 /* An uncached read by the MMU's table walk: its cycles. */
 int arm_walk_cost(ArmCpu *cpu, u32 pa);
 /* A debugger's read through the MMU: no permission check, no TLB fill, no
