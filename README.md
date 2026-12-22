@@ -94,10 +94,12 @@ Python tools in [tools/ngflash](tools/ngflash/README.md) for a real NEM-4 on a T
 | Tool | Does |
 |---|---|
 | `ngflash.py` | flash firmware, `format` drive C:, read `msid`/`faid`, restart in `normal` mode, `diag` how far the phone starts |
-| `ngdump.py` | read the phone's PM and drive C: |
+| `ngdump.py` | read the phone's PM and drive C:; `cdrive` makes a clean C: from the emulator |
 | `fwtool.py` | unpack and repack firmware files, extract and rebuild drive Z: |
 
 ngflash and ngdump show short steps and progress on screen; `-v` shows every detail, which their log files always keep. See [Flashing](docs/FLASHING.md).
+
+A phone stuck at a white screen because its drive C: will not mount can be revived with a clean C: that the emulator formats: see [A phone with a white screen](tools/ngflash/README.md#a-phone-with-a-white-screen).
 
 ## Documentation
 

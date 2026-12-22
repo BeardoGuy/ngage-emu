@@ -358,6 +358,60 @@ def cmd_areaimage(args):
     print("flash it with: py ngflash.py flash --mcu %s" % args.out)
 
 
+# The emulator keeps a phone's flash as FLASH.BIN (the install) plus
+# FLASH-CHANGES.BIN: "NGFLCHG1", then for each changed 64 KB block its
+# offset in the 24 MB image (u32 LE) and its 64 KB (src/frontend/main.c).
+# C: is flash 0x02400000-0x027FFFFF, image offset 0xC00000-0xFFFFFF (chip 1
+# at 0x800000 in the image, C: its upper half, src/core/machine.c).
+CHANGES_MAGIC = b"NGFLCHG1"
+CHANGES_BLOCK = 0x10000
+CDRIVE_IMAGE = 0xC00000
+CDRIVE_FLASH = 0x02400000
+CDRIVE_SIZE = 0x400000
+
+
+def emulator_cdrive(data_dir):
+    """The C: drive of an emulator data folder, 4 MB, as the phone's flash
+    has it, and the number of its 64 KB blocks the emulated phone wrote."""
+    path = os.path.join(data_dir, "FLASH-CHANGES.BIN")
+    if not os.path.isfile(path):
+        raise DumpError("%s not found: run the emulator with NGAGE_EMU_DATA set to that folder first" % path)
+    d = open(path, "rb").read()
+    if not d.startswith(CHANGES_MAGIC) or (len(d) - len(CHANGES_MAGIC)) % (4 + CHANGES_BLOCK):
+        raise DumpError("%s is not an emulator flash changes file" % path)
+    img = bytearray(b"\xff" * CDRIVE_SIZE)
+    n = 0
+    for p in range(len(CHANGES_MAGIC), len(d), 4 + CHANGES_BLOCK):
+        off = struct.unpack_from("<I", d, p)[0]
+        if CDRIVE_IMAGE <= off < CDRIVE_IMAGE + CDRIVE_SIZE:
+            img[off - CDRIVE_IMAGE:off - CDRIVE_IMAGE + CHANGES_BLOCK] = d[p + 4:p + 4 + CHANGES_BLOCK]
+            n += 1
+    return bytes(img), n
+
+
+def cmd_cdrive(args):
+    """A clean C: for a phone whose C: will not mount (white screen): the C:
+    an emulated phone formatted on its first boot, as a file ngflash
+    writes (docs/FLASHING.md 12.12)."""
+    import ngflash
+    args.files = None
+    args.image = None
+    ngflash.resolve_files(args)
+    data, n = emulator_cdrive(args.data)
+    if n != CDRIVE_SIZE // CHANGES_BLOCK:
+        raise DumpError("the emulator wrote %d of C:'s %d blocks: C: is not formatted yet. Boot it to the idle "
+                        "screen once with this data folder (tools/ngflash/README.md)" % (n, CDRIVE_SIZE // CHANGES_BLOCK))
+    if args.raw:
+        open(args.raw, "wb").write(data)
+        print("wrote %s: the raw C:, %d bytes used (md5 %s)" % (args.raw, len(data) - data.count(0xFF), hashlib.md5(data).hexdigest()))
+    out = area_file(args.mcu, CDRIVE_FLASH, data)
+    open(args.out, "wb").write(out)
+    _, _, items = fwtool.parse(out)
+    print("wrote %s: erases flash 0x%08X-0x%08X and programs %d blocks of 8 KB (md5 %s)"
+          % (args.out, CDRIVE_FLASH, CDRIVE_FLASH + CDRIVE_SIZE - 1, len(items), hashlib.md5(out).hexdigest()))
+    print("flash it with: py ngflash.py flash --mcu %s" % args.out)
+
+
 def cmd_image(args):
     mcu, ppm = find_files(args)
     areas = area_list(args.area or DEFAULT_AREAS)
@@ -477,7 +531,13 @@ def main():
         "image": sub.add_parser("image", help="only build a dump (or --restore) image file (offline)"),
         "parse": sub.add_parser("parse", help="feed saved captures into --out (offline)"),
         "areaimage": sub.add_parser("areaimage", help="make a file ngflash can flash that writes a raw area, e.g. a C: image (offline)"),
+        "cdrive": sub.add_parser("cdrive", help="make a clean C: file for ngflash from an emulator data folder (offline)"),
     }
+    cmds["cdrive"].add_argument("--mcu", help="MCU file whose fields to use (default: nem440.3c1, found as ngflash finds it)")
+    cmds["cdrive"].add_argument("--dir", help="folder to look in first for the Nokia files")
+    cmds["cdrive"].add_argument("--raw", help="also write the raw 4 MB C: here")
+    cmds["cdrive"].add_argument("data", help="the emulator data folder (NGAGE_EMU_DATA) after a boot to the idle screen")
+    cmds["cdrive"].add_argument("out", help="the file for ngflash, e.g. c_clean.3c1")
     cmds["areaimage"].add_argument("--at", required=True, help="flash address in hex, a 64 KB boundary (C: is 02400000)")
     cmds["areaimage"].add_argument("--mcu", help="MCU file whose fields to use (default: nem440.3c1, found as ngflash finds it)")
     cmds["areaimage"].add_argument("--dir", help="folder to look in first for the Nokia files")
@@ -506,7 +566,8 @@ def main():
     cmds["parse"].add_argument("captures", nargs="+")
     args = p.parse_args()
     try:
-        {"run": cmd_run, "restore": cmd_restore, "image": cmd_image, "parse": cmd_parse, "areaimage": cmd_areaimage}[args.cmd](args)
+        {"run": cmd_run, "restore": cmd_restore, "image": cmd_image, "parse": cmd_parse, "areaimage": cmd_areaimage,
+         "cdrive": cmd_cdrive}[args.cmd](args)
     except DumpError as e:
         print("FAIL:", e)
         sys.exit(1)

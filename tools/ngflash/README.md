@@ -48,6 +48,45 @@ and UFS's unpacked code; the protocol is described in
   running phone to format over FBUS (FLASHING.md 12.8).
 - `progtest`: the experiment used to find the block format.
 
+## A phone with a white screen
+
+A NEM-4 whose drive C: will not mount (damaged, or erased by `ngflash
+format`) starts to a white screen and stays there: ENOS formats an
+unmountable C: only when its PM holds start-up reason 105 (item 0xD4/3),
+and a phone's PM need not (docs/FLASHING.md 12.12). Phone C was revived
+this way on 2026-12-22: it now starts and asks for the PIN.
+
+1. Make a clean C: with the emulator, in a data folder of its own (never
+   the one you play with), from the same firmware files the phone has
+   (the MCU file and its PPM, e.g. nem440.3c1 and nem440.326). The first
+   boot of a fresh install formats C:; two presses of the left softkey
+   confirm the time and date and reach the idle screen:
+
+       $env:NGAGE_EMU_DATA = "C:\temp\clean-c"
+       ngage-emu install C:\path\to\nem440.3c1 C:\path\to\nem440.326
+       ngage-emu run --headless --modem off --network off --cycles 16000000000 --press 12000000000 "left softkey" --press 13000000000 "left softkey" --screenshot C:\temp\clean-c\idle.bmp
+
+   The screenshot should show the idle screen. The run leaves C: in
+   C:\temp\clean-c\FLASH-CHANGES.BIN.
+2. Turn it into a file for ngflash (offline; --raw also keeps the 4 MB
+   image):
+
+       py ngdump.py cdrive C:\temp\clean-c c_clean.3c1
+
+   It refuses a folder whose C: is not formatted yet.
+3. Write it (box and phone as for `flash`):
+
+       py ngflash.py flash --mcu c_clean.3c1
+
+   This erases and programs only 0x02400000-0x027FFFFF; the firmware and
+   the PM are left alone. Then start the phone from its own battery: the
+   white screen is gone if C: was the fault. On the box it starts in local
+   mode and shows no user interface (docs/FLASHING.md 12.9).
+
+The image holds files the firmware copies from drive Z: (Nokia's), so keep
+it to yourself. It holds no IMEI, Bluetooth address or SIM data (checked
+for phone C's image).
+
 ## ngdump: read the PM and drive C:
 
     py ngdump.py run --ppm nem440.303 --out dump

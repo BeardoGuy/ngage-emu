@@ -1031,6 +1031,12 @@ def cmd_format(args):
     parse_ids(args)
     steps = erase_steps([USER_AREA])
     print("format: erases the C: drive, flash 0x%08X-0x%08X, in %d steps; all files on C: are lost" % (USER_AREA[0], USER_AREA[1], len(steps)))
+    print("WARNING: an erased C: is formatted at the next start only if the phone's PM asks for it\n"
+          "(start-up reason 105). A phone whose PM does not starts to a white screen.\n"
+          "To get a phone with a broken C: going again, write a clean C: instead of erasing it:\n"
+          "  py ngdump.py cdrive <emulator data folder> c_clean.3c1\n"
+          "  py ngflash.py flash --mcu c_clean.3c1\n"
+          "(tools/ngflash/README.md, \"A phone with a white screen\").")
     if not confirm(args.yes, "This ERASES everything stored on the phone's C: drive."):
         raise BoxError("nothing erased (answer y at the question)")
     s = Session(args, "format")
