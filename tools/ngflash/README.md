@@ -29,17 +29,22 @@ and UFS's unpacked code; the protocol is described in
 - `finish`: only the P_Data step, for a phone flashed without it.
 - `format` (new, not yet run on a phone): erases the C: drive, flash
   0x02400000-0x027EFFFF, so the phone formats it at the next start. For a
-  white screen from a full C:. All files on C: are lost; the firmware, the
-  PM and ENOS's settings (0x027F0000 on) are left alone.
+  white screen from a full C:. All files on C: are lost; the firmware and
+  the PM are left alone. Note (2026-12-22): C: really runs to 0x027FFFFF;
+  0x027F0000 is its last Lffs block, not ENOS's settings, so format leaves
+  one old block. And EStart formats an unmountable C: only when ENOS's
+  start-up reason (PM item 0xD4) says so, which a dead phone's PM did not
+  hold (docs/FLASHING.md 12.6): format may leave a phone at a white screen
+  instead of fixing it.
 - `progtest`: the experiment used to find the block format.
 
-## ngdump: read the PM, ENOS settings and drive C:
+## ngdump: read the PM and drive C:
 
     py ngdump.py run --ppm nem440.303 --out dump
     py ngdump.py run --ppm nem440.303 --out dump --area c
 
-(tested on a dead phone 2026-12-22: PM, settings, 0x770000 and C:, no
-checksum errors). The flash loader has no read command we know, so ngdump
+(tested on a dead phone 2026-12-22: PM, 0x770000 and C:, no checksum
+errors). The flash loader has no read command we know, so ngdump
 runs our own code on the phone (dumper/dumper.S): it writes three flash
 sectors (0x0, 0x320000, 0x046B0000) so that the kernel's entry jumps to the
 dumper, powers the phone on through the box and reads what the dumper sends
@@ -50,11 +55,11 @@ there. At the end it writes the three sectors back from the MCU and PPM
 files, so the phone must have the firmware of those files (`restore` does
 only that step). The folder given with --out keeps the blocks and the raw
 captures, so a run can be stopped and started again; one file per area
-(pm.bin, settings.bin, 770000.bin, c.bin) plus a .have file that marks the
-blocks already received. Areas: pm (0x007F0000, 64 KB), settings
-(0x027F0000, 64 KB), 770000 (0x00770000-0x007EFFFF), c (0x02400000-
-0x027EFFFF), or START-END in hex within 0x00700000-0x007FFFFF or
-0x02400000-0x029FFFFF. Default: pm and settings. The PM belongs to the one
+(pm.bin, 770000.bin, c.bin) plus a .have file that marks the blocks
+already received. Areas: pm (ENOS's permanent memory, 0x007F0000, 64 KB),
+770000 (0x00770000-0x007EFFFF), c (the whole C: drive, 0x02400000-
+0x027FFFFF, 4 MB), or START-END in hex within 0x00700000-0x007FFFFF or
+0x02400000-0x029FFFFF. Default: pm. The PM belongs to the one
 phone it came from (IMEI, calibration): keep it private.
 
 If ngflash reports "box answered 0872" for the first block, the box is

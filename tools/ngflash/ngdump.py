@@ -1,4 +1,4 @@
-"""ngdump: read a NEM-4's flash (PM, ENOS settings, drive C:) into files,
+"""ngdump: read a NEM-4's flash (the PM and drive C:) into files,
 through the UFS3 box, by running our own code on the phone.
 
 How it works (docs/FLASHING.md section 12): the phone's flash loader has no
@@ -17,7 +17,7 @@ At the end it writes the three sectors back as the MCU and PPM files have
 them (the phone must have those files' firmware), so the phone is as
 before. The other flash is never written.
 
-    py ngdump.py run --ppm nem440.303 --out dump            (PM and settings)
+    py ngdump.py run --ppm nem440.303 --out dump            (the PM)
     py ngdump.py run --ppm nem440.303 --out dump --area c   (drive C: too)
     py ngdump.py restore --ppm nem440.303                   (the 3 sectors)
     py ngdump.py parse --out dump capture.bin ...           (offline)
@@ -58,11 +58,10 @@ BAUD = 156800             # what the phone sends at (FTDI divisor 0xC013)
 # at the time our code runs (see virt()).
 AREAS = {
     "pm": (0x007F0000, 0x10000),
-    "settings": (0x027F0000, 0x10000),
     "770000": (0x00770000, 0x80000),
-    "c": (0x02400000, 0x3F0000),
+    "c": (0x02400000, 0x400000),  # Lffs, medint.pdd: to the chip's end
 }
-DEFAULT_AREAS = ("pm", "settings")
+DEFAULT_AREAS = ("pm",)
 
 
 class DumpError(Exception):
@@ -87,7 +86,7 @@ def area_list(names):
         try:
             a, e = (int(x, 16) for x in n.split("-"))
         except ValueError:
-            raise DumpError("unknown area %r: give pm, settings, 770000, c or START-END in hex" % n)
+            raise DumpError("unknown area %r: give pm, 770000, c or START-END in hex" % n)
         if a % BLOCK or (e + 1) % BLOCK or e < a:
             raise DumpError("area %s must start and end on 256-byte blocks" % n)
         virt(a), virt(e)
@@ -441,7 +440,7 @@ def main():
         c.add_argument("--dll", help="D2XX DLL for --backend d2xx")
         c.add_argument("--log", help=argparse.SUPPRESS)
     for name in ("run", "image", "parse"):
-        cmds[name].add_argument("--area", action="append", help="pm, settings, 770000, c, or START-END in hex; repeat (default: pm and settings)")
+        cmds[name].add_argument("--area", action="append", help="pm, 770000, c, or START-END in hex; repeat (default: pm)")
     cmds["run"].add_argument("--out", required=True, help="folder for the dump (kept between runs)")
     cmds["run"].add_argument("--seconds", type=int, default=40, help="capture time per power-on (default 40)")
     cmds["run"].add_argument("--no-restore", action="store_true", help="leave the dumper on the phone at the end")

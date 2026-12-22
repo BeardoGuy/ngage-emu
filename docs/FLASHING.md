@@ -433,10 +433,10 @@ At that point the MMU is on with the bootstrap's page tables:
   matches nem440.326 in all 16 blocks of 256 bytes. So the level 1 table
   is visible at virtual 0x41000000 at this point.
 - Virtual 0x59200000 reads flash 0x02400000 (0x02400000-0x029FFFFF), so
-  the ENOS settings at 0x027F0000 are 0x595F0000. [EMU] from the
-  emulator's page tables; on the phone C: read all FF there, which fits
-  the `ngflash format` run the day before, and the settings sectors looked
-  like real data, see 12.6. The second mapping of the same flash at
+  C:'s last block at 0x027F0000 is 0x595F0000. [EMU] from the emulator's
+  page tables; on the phone C: read all FF there, which fits the
+  `ngflash format` run the day before, and its last block was a real Lffs
+  block, see 12.6. The second mapping of the same flash at
   0x59800000 (the kernel's, see ngflash.py) was not used.
 - The dumper also reads ROM 0x50000176 (flash 0x176) as ENOS's UART
   set-up does.
@@ -497,11 +497,27 @@ records). A script swapped the start address in the program block before
 each power-on (18 power-ons, about 65 s each) and dumped:
 - the PM, 0x007F0000-0x007FFFFF (verified mapping, 12.2);
 - 0x00770000-0x007EFFFF;
-- the ENOS settings, 0x027F0000-0x027FFFFF: data in the first 16 KB boot
-  sector (to about +0x9B4) and in 0x027F8000-0x027FFFFF, the sectors
-  between all FF; ASCII and UTF-16 strings and repeated 4-byte record
-  words, so real settings, not register space;
-- drive C:, 0x02400000-0x027EFFFF: all FF (erased by `ngflash format`).
+- drive C:, 0x02400000-0x027EFFFF: all FF (erased by `ngflash format`);
+- 0x027F0000-0x027FFFFF, first taken for ENOS's settings, is C:'s last
+  Lffs block: C: (Lffs, medint.pdd) is the whole upper half of the chip
+  at 0x02000000, 0x02400000-0x027FFFFF (src/core/machine.c). Its header
+  has the same layout as the blocks the emulator writes when it formats
+  C: (u32 block number 0x3F, then the same 16 bytes from +0x10), and it
+  holds data in its first 16 KB (to about +0x9B4) and in its last 32 KB.
+  `ngflash format` erases only 0x02400000-0x027EFFFF, so phone C's C: is
+  63 erased blocks and this old one.
+- The PM at 0x007F0000 is ENOS's permanent memory (PMM): it starts with
+  F0 F0 F8 FF 02 00 "PMMCAT", as the block the emulator writes there on
+  its first boot, and holds records F4, item (u8), sub-index (u16 LE),
+  55 FF FF FF, length (u16 LE), a second u16, then the data. Phone C's
+  has 99 records of 19 items, among them item 0xD4 with sub-indexes 0
+  and 1 (8 bytes each) and no sub-index 3. If ENOS's lookup of 0xD4/3
+  (the AUX start-up reason, machine.c) means sub-index 3, it is missing
+  on phone C, so ENOS uses 100: EStart then puts a RAM drive on an
+  unmountable C: instead of formatting it, and Starter stops because C:
+  is not flash. [HYP] That would explain a white screen after
+  `ngflash format` on a real phone; the emulator only formats C: there
+  because it reads 105 as a stand-in.
 A dump is a backup and a way to get at files; writing it back is possible
 with ngflash's block format, but the PM belongs to the one phone it came
 from and was not written back.

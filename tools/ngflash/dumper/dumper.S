@@ -20,7 +20,7 @@
 @   it as virtual 0x5B000000 itself, one 1 MB section written into the
 @   level 1 page table (seen at virtual 0x41000000), then drains the
 @   write buffer and flushes the TLBs.
-@   Flash 0x02400000-0x029FFFFF (drive C: and the ENOS settings): the
+@   Flash 0x02400000-0x029FFFFF (drive C: is 0x02400000-0x027FFFFF): the
 @   bootstrap already maps it as virtual 0x59200000.
 @   FBUS = UART port 0: set-up as ENOS's FBUS open (flash 0xC4044), bit
 @   rate from ENOS's divisor table (flash 0x2E651C) with the clock index
