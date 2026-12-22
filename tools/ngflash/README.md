@@ -127,7 +127,9 @@ boot reads every page of the firmware files' areas.
    folder next to the given one (or `--peek FOLDER`). It then checks the
    bootstrap's own ROM check MD5s (sector 0, 0x8F00) against the image:
    both match only if every byte they cover was read right. A log whose
-   last run has no "all done" gets a warning.
+   last run has no "all done" gets a warning. Pages of the coded area
+   read through chip 0's alias come out coded (the flash holds them so);
+   they are left out of the image, which holds the plain form.
 
 The card starts the dump once: `ngromdump.exe` writes `started.txt`
 before anything else and `done.txt` at the end, and the recognizer starts

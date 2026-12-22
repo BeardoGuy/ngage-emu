@@ -66,6 +66,21 @@ class RomDumpError(Exception):
     pass
 
 
+# The coded area (sector 0 at 0x174: start, end): [DEV] the phone keeps it
+# coded in flash as in the MCU file and reads it plain below 8 MB; chip
+# 0's alias at 0x00800000 (ROM 0x50300000 on) shows it coded. Set from
+# the dump by assemble.
+CODED = (0, 0)
+
+
+def through_alias(va):
+    """Whether va reaches flash through chip 0's alias at 0x00800000."""
+    for s, e, f in VIEWS:
+        if s <= va < e:
+            return CHIP <= f + (va - s) < STRIDE
+    return False
+
+
 def flash_of(va):
     for s, e, f in VIEWS:
         if s <= va < e:
@@ -182,6 +197,13 @@ def assemble(folder, peek=None):
         if split != SPLIT_403:
             print("the bootstrap moves ROM 0x5000A000-0x%08X (V4.03: 0x%08X)" % (0x50000000 + split - 1, 0x50000000 + SPLIT_403 - 1))
         set_split(split)
+    global CODED
+    hdr = os.path.join(folder, "50000000.bin")
+    if os.path.exists(hdr):
+        h = open(hdr, "rb").read(0x188)
+        if len(h) == 0x188:
+            CODED = (int.from_bytes(h[0x174:0x178], "little"), int.from_bytes(h[0x178:0x17C], "little"))
+    coded = {}  # flash page -> its coded form, read through the alias
     img = bytearray(b"\xff" * (3 * CHIP))
     have = {}  # flash page -> list of (va, bytes)
     problems = []
@@ -205,6 +227,9 @@ def assemble(folder, peek=None):
                 a = flash_of(va)
                 if a is None or unreadable(va, bad):
                     continue
+                if CODED[0] <= a < CODED[1] and through_alias(va):
+                    coded[a] = data[p:p + PAGE]
+                    continue
                 have.setdefault(a, []).append((va, data[p:p + PAGE]))
     for base, data in read_peek(peek, problems) if peek else []:
         for p in range(0, len(data) - PAGE + 1, PAGE):
@@ -219,6 +244,11 @@ def assemble(folder, peek=None):
                 disagree.append((a, views[0][0], va))
         o = image_offset(a)
         img[o:o + PAGE] = first
+    if coded:
+        plain = sum(1 for a in coded if a in have and have[a][0][1] != coded[a])
+        print("coded area 0x%X-0x%X: %d pages also read through chip 0's alias, in coded form "
+              "(%d of them differ from the plain read, as they should); the image holds the plain form"
+              % (CODED[0], CODED[1] - 1, len(coded), plain))
     return img, have, problems, disagree
 
 

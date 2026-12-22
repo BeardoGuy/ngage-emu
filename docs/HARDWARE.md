@@ -233,7 +233,17 @@ follows it (register details in `src/core/asic.c`):
    L(w) ^ Q(a >> 1): L a fixed linear map of the word's bits, Q a
    quadratic function of the halfword address's 21 bits. Found by
    comparing the files with a phone's flash; `install` undoes it
-   (nokiafw.c), and the digest then matches.
+   (nokiafw.c), and the digest then matches. [DEV] 2026-12-22, a V3.46
+   NEM-4: the flash itself holds the area coded, as the file does, and
+   reads give it plain only below 0x00800000. Through chip 0's alias at
+   0x00800000 (ROM 0x5030A000-0x50314FFF there) user mode read flash
+   0xA000-0x14FFF coded, equal to the V3.47 MCU file, while supervisor
+   mode read it plain through ENOS's window; the two differ by exactly
+   L and Q above. The same L and Q decode V3.47's file (its area ends
+   at 0x2B1000 as its 0x174 says), and its main MD5 then matches: the
+   coding does not depend on the key words at 0x174. [EMU] The emulator
+   holds the area plain and gives it plain through the alias too.
+   [OPEN]
 8. Timer at 0x0C120A00 (0x3200): +04 control 2, +10 and +18 load
    0x0115B5C0, +08 cleared, then 0x0C120108 = 1 and IRQs on; 0x3268
    waits for +08 to become nonzero.

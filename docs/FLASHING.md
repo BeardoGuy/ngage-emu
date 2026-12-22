@@ -788,9 +788,14 @@ phone:
   The next test would flash the right D3 with one data byte changed
   where nothing reads it.
 - The coded DSP area: the files hold flash 0xA000-0x2B2FFF coded, a phone
-  holds it plain (section 10), and a dump from user mode lacks most of it
-  (above). fwtool codes it again only with V4.03's
-  key, so the dumped header at flash 0x174 must be one fwtool knows.
+  reads it plain (section 10), and a dump from user mode lacks most of it
+  (above). [DEV] The flash itself holds it coded, as in the file: chip
+  0's alias at 0x00800000 shows the coded form (docs/HARDWARE.md, step
+  9). The coding depends only on the address, not on the key words at
+  0x174: it decodes V3.47's file too (area end 0x2B1000), and V3.47's
+  main MD5 then matches. So an image from a dump is coded back the same
+  way. fwtool still accepts only V4.03's headers at 0x174 and codes up
+  to V4.03's end 0x2B3000. [OPEN] for other versions.
 - Per-phone data: sector 0's security record (0x12C-0x163) and the PM
   belong to the phone that was read. They stay out of anything flashed to
   another phone, and out of the repository.
