@@ -87,6 +87,22 @@ The image holds files the firmware copies from drive Z: (Nokia's), so keep
 it to yourself. It holds no IMEI, Bluetooth address or SIM data (checked
 for phone C's image).
 
+## romdump: a phone's firmware from its memory card
+
+A way to read a phone's firmware that writes nothing to its flash, for a
+phone whose firmware has no other copy: `device/ngromdump` is a Symbian
+program started from the card at boot (no install), which copies the ROM
+windows the phone maps for reading to the card, in user mode. Then:
+
+    py romdump.py assemble <card>\ngromdump flash.bin --mcu nem440.3c1 --ppm nem440.326
+
+checks each 64 KB against the CRC the phone logged, places the pages at
+their flash addresses, and reports how many pages of each MCU and language
+pack area were read, whether the two views of chip 0 agree, and the ROM
+headers' sizes. In the emulator (V4.03) it covers every page of both files'
+areas. The image holds the phone's own data (sector 0's security record,
+the PM): keep it private. See device/ngromdump/README.md.
+
 ## ngdump: read the PM and drive C:
 
     py ngdump.py run --ppm nem440.303 --out dump
