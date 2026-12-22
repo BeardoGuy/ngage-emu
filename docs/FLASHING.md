@@ -661,6 +661,7 @@ step:
 | ENOS servers in local mode (12.10's list) | a server that fails to start |
 | restarts into normal mode | a phone that cannot leave local mode |
 | cellular servers start (12.10's normal-mode list) | the cellular side (DSP, RF) stopping ENOS's start-up [HYP] |
+| ADC (energy management server, HARDWARE.md): VBAT 3000-5000 mV, battery temperature 253-333 K; BSI and the other channels shown | a supply, battery or sensor fault [HYP] |
 | stays up: no D0 and every mode read answered for --watch seconds | a restart loop or a switch-off |
 
 It also logs the raw answers to two gnokii DCT4 read requests (battery

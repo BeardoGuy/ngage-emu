@@ -29,7 +29,8 @@ and UFS's unpacked code; the protocol is described in
 - `finish`: only the P_Data step, for a phone flashed without it.
 - `diag` (writes no flash, presses no key): checks over FBUS how far the
   firmware starts (start-up frames, mode, ENOS's servers in local and
-  normal mode, restart into normal mode, no restart for --watch s), OK or
+  normal mode, the UEM ADC readings such as VBAT, BSI and battery
+  temperature, restart into normal mode, no restart for --watch s), OK or
   FAIL per step; --flash adds probe's boot ROM, loader and flash chip
   checks. It cannot see the screen or Symbian (docs/FLASHING.md 12.11).
 - `normal` (writes no flash): powers the phone on through the box, reads

@@ -751,23 +751,50 @@ capacitors (C226-C228). Internal: VBAT, charger voltage, charger current,
 (or 0x139) and reads the result from 0x3A (src/core/asic.c). Numbers
 seen: 13 BSI (bootstrap 0x3138, kernel 0x503831E0), 25 VBAT (ENOS's
 battery check, 6.0 mV a step), and 3, 5, 12, 23, which the kernel reads
-at start-up and which are not yet tied to the inputs above. So the
-numbers software uses are not the SLOWAD numbers: [OPEN] the mapping, which
-ENOS's ADC driver holds (sources Hw_ad.c, Adc_lib.c, Adc_ibat.c,
-Adc_median_filter.c, Em_monitor.c, Em_srv.c; ENOS runs at virtual
-flash + 0x51400000, so e.g. Em_srv.c's name is at 0x516DF0EC).
+at start-up. The register field holds UEM channel x 2 + 1 (the low
+bit set: 13 = UEM channel 6, 25 = 12).
+
+[ROM] ENOS (code at virtual flash + 0x51400000) reads the ADC by
+logical channel: 0x515B7FE8 (logical 0-15; 14 and 15 are not ADC
+channels), 0x515B8078 (the average of n readings), 0x515B80B8 (the
+same, converted). 0x515B7F40 maps logical to UEM channels and
+0x514C0FC0 does the read (writes UEM channel x 2 + 1 to bits 11-15):
+
+| Logical | UEM | Read by [ROM] | NEM-4 on the Twister [DEV]: raw, converted |
+|---|---|---|---|
+| 0, 1 | 12 | ENOS's battery check: VBAT | 735, 4601 (mV) |
+| 2 | 9 | | 1, 22: [HYP] charger voltage, mV, no charger |
+| 3 | 10 | the charger code (Em_chr_info.c) | 14, 15: [HYP] charger current, mA |
+| 4 | 6 | bootstrap and kernel: BSI | 14, 16: local mode (the box's 68k) |
+| 5 | 1 | | 288, 301: [HYP] battery temperature in K (28 C) |
+| 6 | 5 | the accessory code (Acc_local.c) | 5, 14 |
+| 7 | 13 | | 1002, 2757: [HYP] VBACK in mV |
+| 8 | 4 | | 682, 1874 |
+| 9 | 2 | | 1007, 0 |
+| 10 | 3 | the radio code (Radio_func.c) | 1010, 215: [HYP] a temperature (VCXO or PA) |
+| 11 | 7 | | 505-546, 493-534 |
+| 12 | 8 | | 328-375, 325-372 |
+
+[OPEN] which of 2, 6-12 are KEYB1/2, LS, VCXOTEMP and PATEMP; the
+emulator returns 0 for every channel but 6 (BSI) and 12 (VBAT).
+
+[ROM] Over FBUS, ENOS's energy management server is resource 0x17 (its
+dispatcher at 0x515937E0 keys on resource << 8 | message id). Message
+0x0F (payload: utid 0F channel n) answers 0x10 with the average of n raw
+readings; 0x11 answers 0x12 with the converted value. Answer payload:
+utid, 10 or 12, status (1 ok, 2 error), 00, value (s32 big-endian).
+Before reading, both reset the server's measurement mode to 0
+(0x515C69F4). `ngflash.py diag` reads channels 0-12 this way.
 
 [FILE: UFS's code in its memory dump] UFS has no ADC, battery or
 self-test function at all: none of those strings and no such handler.
-Service software that shows ADC readings (Nokia's Phoenix) is a
-different program; its request is [OPEN]. It would be an ISI message
-to ENOS's energy management server (Em_srv.c) over FBUS. Guessing message
-ids is not safe: an unknown id may switch charging or the phone off.
+Calibration values (ADC offset and gain, BSI gain in the service
+manual's limits) live in the PM and are not read.
 
 [DEV] Over FBUS, resource 0x17 answers gnokii's DCT4 battery-level
 request (00 06 00 0A 02 00) with message 0x0B and six bytes, 01 01 16
-04 07 07 on a NEM-4 powered by the Twister: [HYP] 7 of 7 bars. That
-fits 0x17 being the energy management server. The Twister's own status
+04 07 07 on a NEM-4 powered by the Twister: [HYP] 7 of 7 bars; 0x17 is
+the energy management server (above). The Twister's own status
 bytes (f3, d3, 9400ff, a372 and the rest, FLASHING.md) say nothing of
 the supply voltage or current that UFS shows.
 

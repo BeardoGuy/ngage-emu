@@ -759,6 +759,76 @@ def diag_readings(s, fb):
         s.log("  %s: %s" % (name, ans[0][3:].hex(" ") if ans else "no answer"))
 
 
+# ENOS's energy management server (resource 0x17) [ROM: its dispatcher at
+# flash 0x515937E0 keys on resource << 8 | message]: 0x0F reads a logical
+# ADC channel `count` times and answers 0x10 with the average of the raw
+# 10-bit readings (handler 0x515945E4), 0x11 answers 0x12 with the value
+# converted (0x51594648). Both: payload  utid 0F/11 channel count, answer
+# utid 10/12 status (1 ok, 2 error) 00 value (s32, big-endian). Before
+# reading, both reset the EM's measurement mode to 0 (0x515C69F4). The
+# logical channels go to UEM channels through 0x515B7F40: 0, 1 > 12;
+# 2 > 9; 3 > 10; 4 > 6; 5 > 1; 6 > 5; 7 > 13; 8 > 4; 9 > 2; 10 > 3;
+# 11 > 7; 12 > 8 (14 and 15 are not ADC channels and are never asked).
+# Names: [ROM] 0/1 VBAT (ENOS's battery check), 4 BSI, 3 read by the
+# charger code (Em_chr_info.c), 10 by the radio code (Radio_func.c), 6 by
+# the accessory code (Acc_local.c); [HYP] the units, from a NEM-4 on the
+# Twister (docs/HARDWARE.md).
+ADC_CHANNELS = (
+    # logical, name, unit of the 0x11 value, check(raw, converted) or None
+    (0, "VBAT", "mV", lambda r, c: 3000 <= c <= 5000),
+    (1, "VBAT (second channel)", "mV", lambda r, c: 3000 <= c <= 5000),
+    (2, "charger voltage [HYP]", "mV", None),
+    (3, "charger current [HYP]", "mA", None),
+    (4, "BSI", "", None),
+    (5, "battery temperature [HYP]", "K", lambda r, c: 253 <= c <= 333),
+    (6, "accessory line [HYP]", "", None),
+    (7, "channel 7", "", None),
+    (8, "channel 8", "", None),
+    (9, "channel 9", "", None),
+    (10, "radio temperature? [HYP]", "", None),
+    (11, "channel 11", "", None),
+    (12, "channel 12", "", None),
+)
+
+
+def bsi_meaning(raw):
+    """ENOS's BSI bands (src/core/asic.c)."""
+    if 5 <= raw <= 49:
+        return "local mode (service jig)"
+    if 50 <= raw <= 93:
+        return "test mode"
+    if 380 <= raw <= 590:
+        return "Nokia battery"
+    return "other"
+
+
+def diag_adc(s, fb):
+    """ADC readings through the EM server, logical channels 0-12. Returns
+    (name, ok) checks for the channels with a range."""
+    checks = []
+    s.step("Reading the UEM ADC (energy management server) ...")
+    for ch, name, unit, check in ADC_CHANNELS:
+        vals = []
+        for mid in (0x0F, 0x11):
+            ans = [p for p in fb.ask(0x17, (0x00, 0x06, 0x00, mid, ch, 4), 1.5)
+                   if len(p) >= 10 and p[3] == mid + 1 and p[4] == 1]
+            vals.append(int.from_bytes(ans[0][6:10], "big", signed=True) if ans else None)
+        raw, conv = vals
+        if raw is None or conv is None:
+            s.step("  %-28s no answer" % name)
+            continue
+        extra = ""
+        if ch == 4:
+            extra = "  (%s)" % bsi_meaning(raw)
+        verdict = ""
+        if check:
+            ok = check(raw, conv)
+            checks.append(("ADC %s in range" % name.split(" [")[0], ok))
+            verdict = "  OK" if ok else "  OUT OF RANGE"
+        s.step("  %-28s raw %4d  value %6d %s%s%s" % (name, raw, conv, unit, extra, verdict))
+    return checks
+
+
 def cmd_diag(args):
     """Writes no flash and presses no key. Powers the phone on through the
     box and checks, over FBUS, how far its firmware starts: whether it
@@ -807,6 +877,8 @@ def cmd_diag(args):
         there = diag_resources(s, fb, RESOURCES_NORMAL if m == 1 else RESOURCES_LOCAL, args.full)
         verdicts.append(("ENOS servers (mode %d)" % m, set(RESOURCES_NORMAL if m == 1 else RESOURCES_LOCAL) <= there))
         diag_readings(s, fb)
+        if not args.no_adc:
+            verdicts += diag_adc(s, fb)
         if m != 1:
             s.step("Restarting in normal mode (up to %d s) ..." % args.wait)
             fb.send(0x15, (0x00, 0x06, 0x00, 0x01, 0x01, 0x00))
@@ -1135,6 +1207,7 @@ def main():
     }
     d = cmds["diag"]
     d.add_argument("--flash", action="store_true", help="first the boot ROM, loader and flash chip checks of probe")
+    d.add_argument("--no-adc", action="store_true", help="leave out the ADC readings")
     d.add_argument("--full", action="store_true", help="ask every resource 00-DF, not only phone C's list")
     d.add_argument("--wait", type=int, default=40, help="seconds to wait for the restart into normal mode (default 40)")
     d.add_argument("--watch", type=int, default=60, help="seconds to watch for a restart at the end (default 60)")
