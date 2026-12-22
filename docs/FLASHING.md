@@ -758,11 +758,28 @@ What a dump does not give, for turning it into flash files for another
 phone:
 
 - The files' header fields, among them D3 (64 bytes, sent as message 17
-  before an erase): they are not in flash, so a rebuilt file reuses a
-  released file's. [TESTED] A phone's loader acknowledged a D3 with one
-  byte changed exactly like the right one (`ngflash msid`, writes
-  nothing), so D3 is not checked when it arrives. [OPEN] Whether it is
-  checked against the data while programming; only a write can show it.
+  before an erase): they are not in the readable flash, so a rebuilt file
+  has to reuse a released file's. [DEV] A phone's loader acknowledged a
+  D3 with one byte changed exactly like the right one (`ngflash msid`,
+  writes nothing), so D3 is not checked when it arrives.
+  [DEV] It is checked later (phone C, a NEM-4 with V4.40, 2026-12-22).
+  The three sectors 0-0xFFFF, 0x320000-0x32FFFF and 0x46B0000-0x46B4FFF
+  of V4.03's MCU file were flashed with the last byte of D3 changed. The
+  erase, the programming and P_Data (message 18) all ended OK, but the
+  phone then did not start: no start-up frames and no answer over FBUS
+  (`ngflash diag` twice, a 45 s `listen`). The same three sectors with
+  the right D3 were flashed straight after (same data, same steps), and
+  `diag` passed at once: normal mode, cellular servers, no restart.
+  So the phone keeps D3, something derived from it or a verdict on it,
+  and refuses to start on a mismatch. Neither D3 nor its first or last
+  16 bytes are in the flash a dump can read, so where it is kept is
+  [OPEN]. Also [OPEN]: what D3 is checked against. If it signs the data
+  (the areas or a digest of them), a rebuilt file needs a D3 that fits
+  its contents, which only Nokia can make, and a firmware that no
+  released file matches cannot be flashed this way. If it signs only the
+  header or is checked against a fixed value, a released D3 would do.
+  The next test would flash the right D3 with one data byte changed
+  where nothing reads it.
 - The coded DSP area: the files hold flash 0xA000-0x2B2FFF coded, a phone
   holds it plain (section 10), and a dump from user mode lacks most of it
   (above). fwtool codes it again only with V4.03's
