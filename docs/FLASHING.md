@@ -800,9 +800,17 @@ phone:
   normal mode and no restart (cellular servers failed in the first run
   and passed in the second). Stock restored, `diag` all OK. So D3 does
   not sign all programmed data: a released D3 with changed contents can
-  still start. [OPEN] Whether it covers some of the data (the MD5 ranges,
-  say) or only the header fields; a file whose contents changed inside
-  the MD5 ranges (with its MD5s fixed) and a released D3 would tell.
+  still start. [DEV] 2026-12-22, phone C: a whole firmware rebuilt from
+  a dump (V3.46, `romdump.py files` with V3.47's files as the pattern,
+  so V3.47's D3 and header fields, contents different almost everywhere
+  and inside the MD5 ranges, MD5s matching) was flashed, MCU file and
+  language pack, 2420 blocks and P_Data OK. The phone started and
+  *#0000# shows V3.46. So D3 does not sign the programmed data; it is
+  checked (a changed D3 stops the phone), most likely against the header
+  fields. A released D3 of the same layout does for any contents.
+  (The box stopped answering in three earlier tries, an erase step with
+  status e3 and two writes with 0872, at different addresses; after
+  unplugging and replugging it the fourth went through.)
 - The coded DSP area: the files hold flash 0xA000-0x2B2FFF coded, a phone
   reads it plain (section 10), and a dump from user mode lacks most of it
   (above). [DEV] The flash itself holds it coded, as in the file: chip
