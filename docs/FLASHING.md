@@ -492,8 +492,9 @@ ENOS's divisor for 115200 gives about 78 kbaud at that point: the FTDI
 receives the data correctly at 76,923 and 80,000 baud, not at 83,333 or
 115,200. ENOS's entry for 230400 gives about 156,800 baud (received with
 FTDI divisor 0xC013). The ratio 0.68 fits a 13 MHz UART clock where the
-divisor table assumes 19.2 MHz, so the UART clock is switched later in
-the boot. [HYP] for the reason; the rates are measured.
+divisor table assumes 19.44 MHz ([ROM] decoded from the table: HARDWARE.md,
+"FBUS service port"), so the UART clock is switched later in the boot.
+[HYP] for the reason; the rates are measured.
 
 ### 12.6 Result
 

@@ -61,6 +61,7 @@
 #define NG_INTC_BANKS   3 /* 3 x 32 sources */
 #define NG_TIMERS       6
 #define NG_IRQ_GROUPS   7
+#define NG_FBUS_QUEUE   1024 /* bytes on their way to the FBUS port */
 #define NG_FBUS_REGS    0x40 /* 0x150500..0x15057F, 16-bit registers */
 #define NG_PLAIN_REGS   128  /* room for asic.c's plain_regs table */
 #define NG_DPLLS        3
@@ -134,9 +135,21 @@ typedef struct NgAsic
     u16 setclr2;                                        /* 0x150034 / 0x150036 */
     u16 clkmode;                                        /* 0x150002, see asic.c */
     u16 fbus[NG_FBUS_REGS];                             /* FBUS serial port, see asic.c */
+    u64 fbus_tx_at;                                     /* cycle the half word being sent has gone out; 0: none */
+    u64 fbus_rx_at;                                     /* cycle the next received byte is complete; 0: none */
+    u8 fbus_in[NG_FBUS_QUEUE];                          /* bytes on the line to the phone */
+    u16 fbus_in_pos, fbus_in_n;
+    u8 fbus_rx;            /* last byte received */
+    u8 fbus_wake;          /* the start of a byte raises the wake-up interrupt */
+    u8 fbus_frame[2][300]; /* frame from and to the phone, for the log */
+    u16 fbus_frame_len[2];
+    void (*fbus_out)(void *ctx, u8 byte); /* what is attached to the port; NULL: nothing */
+    void *fbus_out_ctx;
+    u16 reset_cause; /* what the software wrote to 0x150000 to reset the phone; 0: power-on */
     u64 frame_frac;
     u64 clock32k;   /* 32768 Hz ticks since reset */
     u64 uem_wd_end; /* clock32k tick the UEM's watchdog runs out at, see asic.c */
+    u8 uem_wd_step; /* values of its unlock sequence seen, see asic.c */
     int power_off;  /* the watchdog ran out: the UEM switched the phone off */
     u64 rtc_start;  /* UEM real-time clock at reset, in seconds; see asic.c */
     u16 adc_sel;    /* UEM ADC control (channel), see asic.c */
@@ -219,6 +232,11 @@ u64 ng_asic_next_event(const NgAsic *a);
  * now, with that cycle, 0 for none; a byte from it. */
 int ng_asic_link_take(NgAsic *a, u64 now, u8 *byte, u64 *at);
 void ng_asic_link_put(NgAsic *a, u8 byte);
+
+/* Bytes for the phone's FBUS receiver, from whatever is attached to the
+ * port (see asic.c); it takes them at the port's bit rate. Returns how many
+ * there was room for. What the phone sends goes to fbus_out. */
+u32 ng_asic_fbus_put(NgAsic *a, const u8 *p, u32 n);
 
 /* [HYP] What the UEM's ADC result register reads (see asic.c). */
 #define NG_UEM_ADC_RESULT  0x3A

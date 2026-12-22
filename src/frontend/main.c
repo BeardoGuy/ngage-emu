@@ -17,6 +17,7 @@
 #include "bthost.h"
 #include "card.h"
 #include "crash.h"
+#include "fbusnet.h"
 #include "gdbnet.h"
 #include "host.h"
 #include "input.h"
@@ -167,6 +168,8 @@ static void usage(void)
             "  --gdb-wait [PORT]  like --gdb, and the phone waits for the debugger's first\n"
             "                   continue before it starts\n"
             "  --gdb-app [PORT]  wait for a debug-built --app and relocate its symbols\n"
+            "  --fbus [PORT]    serve the phone's FBUS service port, the bytes on the line,\n"
+            "                   on 127.0.0.1:PORT (default 2346)\n"
             "  --profile        when the run ends, report where the time went (host and\n"
             "                   emulated code) and the phone clock, for finding what is\n"
             "                   slow\n");
@@ -1784,6 +1787,15 @@ static int cmd_run(int argc, char **argv)
                 opt.gdb_port = atoi(argv[++i]);
                 if (opt.gdb_port < 1 || opt.gdb_port > 65535) {
                     fprintf(stderr, "--gdb: the port must be 1 to 65535\n");
+                    return 1;
+                }
+            }
+        } else if (!strcmp(argv[i], "--fbus")) {
+            opt.fbus_port = NG_FBUS_DEFAULT_PORT;
+            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') {
+                opt.fbus_port = atoi(argv[++i]);
+                if (opt.fbus_port < 1 || opt.fbus_port > 65535) {
+                    fprintf(stderr, "--fbus: the port must be 1 to 65535\n");
                     return 1;
                 }
             }

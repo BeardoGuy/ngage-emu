@@ -60,9 +60,9 @@
  *         +14  read: number of the pending enabled source plus 1, or 0
  *              if none [ROM]: the kernel's IRQ dispatcher (0x50322880)
  *              reads +14 of each bank, runs handler 92 + 32*b + value,
- *              and reads again until all three give 0. Its handlers do
- *              not touch the controller, so [HYP] the read acknowledges
- *              the source it returns, and the lowest number wins.
+ *              and reads again until all three give 0. The lowest
+ *              number wins [HYP]. The read acknowledges nothing: see
+ *              intc_first.
  *              Timer n is source n (bootstrap: timer0 is bit 0; kernel:
  *              value 5 is its timer4 handler).
  *     +1201C0 + 0x40*b       FIQ bank b, same layout            [ROM]
@@ -138,12 +138,14 @@
  *     +150500..+15057F       FBUS, the serial service port on the
  *                            system connector [ROM: ENOS Hw_fbus.c,
  *                            flash 0x1BB5E4 and 0x1BDC00-0x1BE200, sets it
- *                            to 115200 bit/s]. Nothing is attached, so it
- *                            is modelled as storage, except:
+ *                            to 115200 bit/s], see "FBUS service port"
+ *                            below; and the audio DSP's port. The other
+ *                            registers are storage, except:
  *         +04  read: line status. The driver's sleep path waits for
  *              bits 7-8 (and checks bits 6-8) to be set, its error path
  *              reads bits 4, 5, 7 and 8. Reads 0x1C0 [HYP: transmitter
- *              empty and the line idle]; writes are kept apart.
+ *              empty and the line idle], without bit 8 while a half word
+ *              is being sent; writes are kept apart.
  *         +14  events [ROM]: euart1.pdd, the Symbian serial driver
  *              on this port, empties the transmit FIFO (waits until
  *              the two nibbles of +5C match) and then waits, with
@@ -229,9 +231,10 @@
  *         +08  served, 1 bit: set by the timer when it expires and
  *              cleared by a write to the counter in mode 1 or 2 (not in
  *              mode 0); writes to +08 leave it alone, whatever the value
- *              [DEV] (the kernel's handlers
- *              still write 0 or 1 there; the bootstrap's wait loop at
- *              0x3268 and the kernel's at 0x50323F78 poll it)
+ *              [DEV]. The kernel's handlers write 0 or 1 there:
+ *              [HYP] that acknowledges the timer's interrupt, see
+ *              intc_first. The bootstrap's wait loop at 0x3268 and the
+ *              kernel's at 0x50323F78 poll it
  *         +0C  prescaler, 12 bits: the timer counts at its input /
  *              (prescaler + 1) [DEV] (0 in all six on a running phone)
  *         +10  counter, counting down
@@ -875,11 +878,15 @@ static void adsp_power(NgAsic *a);
  * whatever the value. A boot that never gets to the firmware is switched
  * off 36.0-36.2 s after power-on, value 10 about 11.4 s after it was
  * written, value 2 about 2.5 s after the first write: one unit is about
- * 1.13 s, and the time after reset is 32 units. [HYP] Each 8-bit write
- * starts the time again. On a phone, our code writing 0x20 every 3-23 s
- * did not keep it on past 36 s, while stock firmware, which writes only
- * 0x20 there, stays on; what else it does is open (HARDWARE.md), so the
- * emulator keeps the restart that keeps stock firmware on. The UEM's
+ * 1.13 s, and the time after reset is 32 units. Written again and again,
+ * value 2 still switched the phone off 2.5 s after the first write, and
+ * 0x20 every 3-23 s did not keep it on past 36 s: from reset, a write can
+ * shorten the time but not start it again. Stock firmware, which writes
+ * only 0x20 there, stays on, so something it does first changes that.
+ * [HYP] That is 0xAAAA, 0, 0xFFFF written to UEM register 0x16 just before
+ * its first 0x20, which looks like an unlock sequence; the other writes
+ * of that moment (UEM 0x06, 0x07, 0x0F, 0x10) are possible too
+ * (HARDWARE.md). After it each 8-bit write starts the time again. The UEM's
  * power key watchdog (it switches off a hung phone while the key is
  * held, set up by software) is not modelled: its register is not known. */
 #define UEM_WATCHDOG       0x12u
@@ -888,15 +895,34 @@ static void adsp_power(NgAsic *a);
 #define UEM_WATCHDOG_HZ    32768u /* the sleep clock, clock32k */
 #define UEM_WATCHDOG_UNIT  37028u /* clock32k ticks, 1.13 s [DEV] */
 #define UEM_WATCHDOG_8BIT  8u
+#define UEM_WATCHDOG_KEY   0x16u /* [HYP] */
+
+static const u16 uem_wd_keys[] = { 0xAAAAu, 0x0000u, 0xFFFFu };
+#define UEM_WATCHDOG_KEYS (sizeof uem_wd_keys / sizeof uem_wd_keys[0])
+
+static void uem_watchdog_key(NgAsic *a, u16 v)
+{
+    if (a->uem_wd_step >= UEM_WATCHDOG_KEYS) {
+        return;
+    }
+    if (v == uem_wd_keys[a->uem_wd_step]) {
+        a->uem_wd_step++;
+    } else {
+        a->uem_wd_step = v == uem_wd_keys[0];
+    }
+}
 
 static void uem_watchdog(NgAsic *a, u32 v, unsigned bits)
 {
+    u64 end = a->clock32k + (u64)(v & UEM_WATCHDOG_MASK) * UEM_WATCHDOG_UNIT;
     if (bits != UEM_WATCHDOG_8BIT) {
         ng_log(NG_LOG_INFO, "UEM watchdog: a %u-bit frame to 0x12 switches the phone off [DEV]", bits);
         a->power_off = 1;
         return;
     }
-    a->uem_wd_end = a->clock32k + (u64)(v & UEM_WATCHDOG_MASK) * UEM_WATCHDOG_UNIT;
+    if (a->uem_wd_step >= UEM_WATCHDOG_KEYS || end < a->uem_wd_end) {
+        a->uem_wd_end = end;
+    }
 }
 
 static void uem_watchdog_check(NgAsic *a)
@@ -926,6 +952,9 @@ static void sbus_write_data(NgAsic *a, u16 lo)
     if (sbus_index(a->sbus_cmd) == UEM_REG(UEM_ADSP)) {
         adsp_power(a);
     }
+    if (sbus_index(a->sbus_cmd) == UEM_REG(UEM_WATCHDOG_KEY)) {
+        uem_watchdog_key(a, lo);
+    }
     if (sbus_index(a->sbus_cmd) == UEM_REG(UEM_WATCHDOG)) {
         uem_watchdog(a, lo, (unsigned)(a->sbus_len & 31u) + 1u);
     }
@@ -951,7 +980,7 @@ typedef struct
 static const PlainReg plain_regs[] = {
     { 0x14F008, 2, "[ROM] bootstrap 0x617C sets bit 1 (read-modify-write, IRQs off)" },
     { 0x14F010, 2, "[ROM] bootstrap 0x61F0 sets bits 4 and 6 (read-modify-write, IRQs off)" },
-    { 0x150000, 2, "[ROM] bootstrap 0x2EA0 tests bits 1-3; when any is set it runs the SDRAM pattern test (0x60BC) [HYP] reset causes other than power-on, so 0 after power-on. ENOS's reset routine (0x514C1138) and the Symbian kernel's restart (0x50324240) store a reason byte at 0x0C00428E, write 4 here (ENOS: 8 for its reason 12) and loop: [HYP] a reset request, see RESET_REQ" },
+    { 0x150000, 2, "the reset cause. [ROM] bootstrap 0x2EA0 tests bits 1-3; when any is set it runs the SDRAM pattern test (0x60BC). ENOS's reset routine (0x514C1138) and the Symbian kernel's restart (0x50324240) store a reason byte at 0x0C00428E, write 4 here (ENOS: 8 for its reason 12, a mode change) and loop. After the reset ENOS (0x514C12B4, 0x514C11B8) takes bits 2 and 3 for a restart with that reason, and then keeps the mode asked for in the on-chip RAM, and bit 1 for another cause (its reason 25). [HYP] The bit written stays set through the reset it causes, and power-on clears them all: a phone told over FBUS to change to normal mode comes back in it [DEV], which ENOS only does with bit 2 or 3 set" },
     { 0x15021A, 2, "[ROM] kernel 0x50382E64 read-modify-write (mask 0xFFF9, value 6)" },
     { 0x150216, 2, "[ROM] kernel 0x50382E74 sets bits 4-5 (read-modify-write)" },
     { 0x14F00A, 2, "[ROM] kernel 0x503F3278 and 0x503F3288 set bits 10-11 and 0-3 (read-modify-write)" },
@@ -971,6 +1000,8 @@ static const PlainReg plain_regs[] = {
     { 0x14F012, 2, "[ROM] kernel, called from 514A5718: configuration (write, or read-modify-write)" },
     { 0x14F018, 2, "[ROM] kernel, called from 514A5728: configuration (write, or read-modify-write)" },
     { 0x14F00E, 2, "[ROM] flash driver 0x5167FA8C clears bits 12-13 (read-modify-write, IRQs off); a phone reads 0 [DEV]" },
+    { 0x150038, 2, "[ROM] only read, by ENOS's check before deep sleep (flash 0xADD90, 0xADE98), with +150040: (+40 / 8) - (+38 / 8), 25/32 of a frame counter tick each, is a time left, 0 while group 2 bit 8 (the frame counter's compare) is pending; with 7 or less the phone does not sleep. [HYP] the position and the next event of a counter the DSP or the radio runs; [OPEN] what a phone reads. 0 here, so the phone idles without deep sleep" },
+    { 0x150040, 2, "[ROM] see +150038" },
     { 0x15004A, 2, "[ROM] FBUS code (flash 0x1BDEEA) reads it; 0x1BB6A0 writes 0x10" },
     { 0x15004C, 2, "[ROM] FBUS code (flash 0x1BB5CC) writes 0x10" },
     { 0x150046, 2, "[ROM] MBUS bit-rate divisor: hw_mbus_bitrate_set() (flash 0x1B9F20) writes a divisor chosen by the system type (0xA8 for type 1)" },
@@ -1099,12 +1130,15 @@ static void update_lines(NgAsic *a)
 
 /* Reads of +14: the lowest pending source among `enable`, plus 1; 0 if
  * none, a read that changes nothing (so the CPU's idle skip can count the
- * idle loop's passes). A latched source (a timer) is acknowledged by the
- * read; a source
- * held by an interrupt group stays until the group's handler clears it,
- * since ENOS's idle loop (flash 0xAF5C8) polls +14 of every bank with
- * interrupts masked and then expects them to be taken [ROM]. */
-static u32 intc_take(NgAsic *a, int b, u32 enable)
+ * idle loop's passes). ENOS's idle loop (flash 0xAF5C8) polls +14 of every
+ * bank, with interrupts masked when the phone may not sleep, leaves on the
+ * first source and then expects the interrupt to be taken [ROM]. So the
+ * read acknowledges nothing: a read that did lost the kernel's ticks and
+ * the ends of DMA transfers there [run]. A timer's and a DMA channel's
+ * source goes when their +08 is written, as their handlers do first thing
+ * [HYP], one held by an interrupt group when the group's handler clears
+ * it. */
+static u32 intc_first(const NgAsic *a, int b, u32 enable)
 {
     u32 p = (a->source[b] | a->level[b]) & enable;
     int n = 0;
@@ -1115,8 +1149,6 @@ static u32 intc_take(NgAsic *a, int b, u32 enable)
     while (!(p & (1u << n))) {
         n++;
     }
-    a->source[b] &= ~(1u << n);
-    update_lines(a);
     return (u32)n + 1;
 }
 
@@ -1670,7 +1702,8 @@ static u16 uart_rx_take(NgAsic *a)
     return (u16)(c << 8);
 }
 
-static void adsp_log(const char *what, const u8 *f, u32 n)
+/* Logs a PhoNet frame. */
+static void pn_log(const char *who, const char *what, const u8 *f, u32 n)
 {
     static const char d[] = "0123456789ABCDEF";
     char hex[3 * 64 + 4];
@@ -1681,7 +1714,7 @@ static void adsp_log(const char *what, const u8 *f, u32 n)
         hex[3 * i + 2] = ' ';
     }
     hex[m ? 3 * m - 1 : 0] = 0;
-    ng_log(NG_LOG_DEBUG, "adsp: %s (%u bytes): %s%s", what, (unsigned)n, hex, n > m ? " ..." : "");
+    ng_log(NG_LOG_DEBUG, "%s: %s (%u bytes): %s%s", who, what, (unsigned)n, hex, n > m ? " ..." : "");
 }
 
 /* Queues a frame from the audio DSP: header (6 bytes) and payload. */
@@ -1706,7 +1739,7 @@ static void adsp_send(NgAsic *a, const u8 *f, u32 n)
     }
     a->adsp_out[a->adsp_out_len++] = x[0];
     a->adsp_out[a->adsp_out_len++] = x[1];
-    adsp_log("to the phone", a->adsp_out + start, a->adsp_out_len - start);
+    pn_log("adsp", "to the phone", a->adsp_out + start, a->adsp_out_len - start);
     if (!a->adsp_byte_at) {
         a->adsp_byte_at = a->cpu->cycles + 1u;
     }
@@ -1720,7 +1753,7 @@ static void adsp_frame(NgAsic *a, const u8 *f, u32 n)
     for (i = 0; i + 2 < n; i++) {
         x[i & 1u] ^= f[i];
     }
-    adsp_log("from the phone", f, n);
+    pn_log("adsp", "from the phone", f, n);
     if (x[0] != f[n - 2] || x[1] != f[n - 1]) {
         ng_log(NG_LOG_WARN, "adsp: frame from the phone with a bad check sum, ignored");
         return;
@@ -1838,7 +1871,7 @@ static void adsp_watch(NgAsic *a, u8 c)
     need = (u32)((a->adsp_dsp_in[4] << 8) | a->adsp_dsp_in[5]);
     need = 6u + need + (need & 1u) + 2u;
     if (a->adsp_dsp_in_len >= need || a->adsp_dsp_in_len == sizeof a->adsp_dsp_in) {
-        adsp_log("from the audio DSP", a->adsp_dsp_in, a->adsp_dsp_in_len);
+        pn_log("adsp", "from the audio DSP", a->adsp_dsp_in, a->adsp_dsp_in_len);
         a->adsp_dsp_in_len = 0;
     }
 }
@@ -1916,6 +1949,136 @@ static void adsp_advance(NgAsic *a, u64 now)
         a->adsp_byte_at += (u64)a->cpu_hz / 1000000u * UART_BYTE_NS / 1000u;
         if (a->adsp_out_pos == a->adsp_out_len) {
             a->adsp_byte_at = 0;
+        }
+    }
+}
+
+/* --- FBUS service port -------------------------------------------------
+ *
+ * The serial port on the system connector, channel 1 of the block at
+ * +150500 (channel 2 is the audio DSP's, above) [ROM: ENOS Hw_fbus.c, flash
+ * 0x1BA200-0x1BB900]:
+ *     +00  write: a half word to send, bits 8-15 first (the driver swaps
+ *          the bytes of each half word it reads from its ring).
+ *     +02  read: the last byte received, in bits 8-15.
+ *     +04  read: status. Bits 4 and 5 receive errors, bit 8 (and 7) the
+ *          transmitter is free: the driver's transmit handler asserts bit 8
+ *          and its sleep waits for bits 6-8.
+ *     +08  write: divisor. ENOS's tables (flash 0x2E64F0, 0x2E651C; one
+ *          for each system type in +150002) fit rate = clock / (bits 0-12
+ *          + bits 13-15 / 8), with a clock of 1.625, 2.43, 2.1 or
+ *          2.4 MHz for types 0x40, 0x20, 0x10 and 8: an eighth of 13,
+ *          19.44, 16.8 and 19.2 MHz, within 1 % for all rates.
+ *          [DEV] At the kernel's entry a phone sends at 77 to 80 kbaud with
+ *          the 19.44 MHz table's 115200 divisor (FLASHING.md 12.5): that
+ *          is its 13 MHz (77.0 kbaud), so the port's clock is still 13 MHz
+ *          there. What switches it is [OPEN]; here it always has the
+ *          table's clock.
+ *     +4A / +4C (at +150000)  the driver writes 0x10 to +4C before it
+ *          sleeps and to +4A when it is woken or starts to send. [HYP]
+ *          +4C arms the wake-up interrupt, +4A disarms it.
+ *     Group 1 (+1500BA) bit 0: a byte was received; bit 1: the half word has
+ *     been sent (the handler, 0x515BA225, writes the next one); bit 2: the
+ *     line woke the sleeping port (0x515BA8B1).
+ * A phone starts with 55 55, the power-up frame and its mode, and then
+ * sends nothing on its own [DEV, FLASHING.md 12.9]. The frames are the
+ * audio DSP's with media 0x1E. */
+#define FBUS_TX_DATA    0x00u
+#define FBUS_RX_DATA    0x02u
+#define FBUS_DIVISOR    0x08u
+#define FBUS_WAKE_OFF   0x15004Au
+#define FBUS_WAKE_ON    0x15004Cu
+#define FBUS_WAKE_BIT   0x0010u
+#define FBUS_TX_FREE    0x0100u /* status */
+#define FBUS_RX_EVENT   0x0001u /* group 1 */
+#define FBUS_TX_EVENT   0x0002u
+#define FBUS_WAKE_EVENT 0x0004u
+#define PN_MEDIA_FBUS   0x1Eu
+
+/* CPU cycles for n bytes (10 bits each) on the FBUS line. */
+static u64 fbus_time(const NgAsic *a, u32 n)
+{
+    u32 div = a->fbus[FBUS_DIVISOR >> 1];
+    u32 type = a->clkmode;
+    u32 hz = (type & 0x40u) ? 1625000u : (type & 0x20u) ? 2430000u
+                                     : (type & 0x10u)   ? 2100000u
+                                     : (type & 8u)      ? 2400000u
+                                                        : 1625000u;
+    u32 eighths = ((div & 0x1FFFu) << 3) | (div >> 13);
+    u64 t = (u64)a->cpu_hz * 10u * n * eighths / ((u64)hz * 8u);
+    return t ? t : 1u;
+}
+
+/* Collects the frames on the line for the log; way 0 from the phone, 1 to it. */
+static void fbus_watch(NgAsic *a, int way, u8 c)
+{
+    u8 *f = a->fbus_frame[way];
+    u32 n = a->fbus_frame_len[way], need;
+    if (!n && c != PN_MEDIA_FBUS) {
+        return;
+    }
+    f[n++] = c;
+    if (n >= 6) {
+        need = (u32)((f[4] << 8) | f[5]);
+        need = 6u + need + (need & 1u) + 2u;
+        if (n >= need || n == sizeof a->fbus_frame[way]) {
+            pn_log("fbus", way ? "to the phone" : "from the phone", f, n);
+            n = 0;
+        }
+    }
+    a->fbus_frame_len[way] = (u16)n;
+}
+
+static void fbus_send(NgAsic *a, u16 v)
+{
+    int i;
+    for (i = 8; i >= 0; i -= 8) {
+        u8 c = (u8)(v >> i);
+        fbus_watch(a, 0, c);
+        if (a->fbus_out) {
+            a->fbus_out(a->fbus_out_ctx, c);
+        }
+    }
+    a->fbus_tx_at = a->cpu->cycles + fbus_time(a, 2);
+}
+
+/* The next byte's start bit is on the line at cycle t. */
+static void fbus_rx_start(NgAsic *a, u64 t)
+{
+    a->fbus_rx_at = t + fbus_time(a, 1);
+    if (a->fbus_wake) {
+        grp_raise(a, 1, FBUS_WAKE_EVENT);
+    }
+}
+
+u32 ng_asic_fbus_put(NgAsic *a, const u8 *p, u32 n)
+{
+    u32 i;
+    for (i = 0; i < n && a->fbus_in_n < NG_FBUS_QUEUE; i++) {
+        a->fbus_in[(a->fbus_in_pos + a->fbus_in_n++) % NG_FBUS_QUEUE] = p[i];
+    }
+    if (i && !a->fbus_rx_at) {
+        fbus_rx_start(a, a->cpu->cycles);
+    }
+    return i;
+}
+
+static void fbus_advance(NgAsic *a, u64 now)
+{
+    if (a->fbus_tx_at && now >= a->fbus_tx_at) {
+        a->fbus_tx_at = 0;
+        grp_raise(a, 1, FBUS_TX_EVENT);
+    }
+    /* one byte a call: the phone's handler must take it before the next */
+    if (a->fbus_rx_at && now >= a->fbus_rx_at) {
+        a->fbus_rx_at = 0;
+        a->fbus_rx = a->fbus_in[a->fbus_in_pos];
+        a->fbus_in_pos = (u16)((a->fbus_in_pos + 1u) % NG_FBUS_QUEUE);
+        a->fbus_in_n--;
+        fbus_watch(a, 1, a->fbus_rx);
+        grp_raise(a, 1, FBUS_RX_EVENT);
+        if (a->fbus_in_n) {
+            fbus_rx_start(a, now);
         }
     }
 }
@@ -2195,6 +2358,7 @@ void ng_asic_advance(NgAsic *a, u64 now)
     a->now = now;
     dsp_advance(a, now);
     adsp_advance(a, now);
+    fbus_advance(a, now);
     a->bt.hz = a->cpu_hz;
     ng_bt_advance(&a->bt, now);
     sim_advance(a, now);
@@ -2329,6 +2493,12 @@ u64 ng_asic_next_event(const NgAsic *a)
     }
     if (a->uart_tx_done_at && a->uart_tx_done_at < best) {
         best = a->uart_tx_done_at;
+    }
+    if (a->fbus_tx_at && a->fbus_tx_at < best) {
+        best = a->fbus_tx_at;
+    }
+    if (a->fbus_rx_at && a->fbus_rx_at < best) {
+        best = a->fbus_rx_at;
     }
     if (a->sim_next_at && a->sim_next_at < best) {
         best = a->sim_next_at;
@@ -2578,6 +2748,7 @@ static void dma_write(NgAsic *a, u32 off, u32 v)
         return;
     }
     a->dma_card_wait[ch] = 0;
+    ng_asic_set_source(a, DMA_SRC0 + ch, 0); /* [HYP] see intc_first */
     if (v == 2u) {
         a->dma_done_at[ch] = a->cpu->cycles + 1u + dma_cycles(a, ch);
     } else if (v == 0u) {
@@ -2808,11 +2979,11 @@ static u32 periph_read(void *ctx, u32 off, int size)
         }
         if (off >= INTC_IRQ && off < INTC_IRQ + NG_INTC_BANKS * INTC_STEP && (off & 0x3F) == 0x14) {
             int b = (int)((off - INTC_IRQ) / INTC_STEP);
-            return intc_take(a, b, a->irq_enable[b]);
+            return intc_first(a, b, a->irq_enable[b]);
         }
         if (off >= INTC_FIQ && off < INTC_FIQ + NG_INTC_BANKS * INTC_STEP && (off & 0x3F) == 0x14) {
             int b = (int)((off - INTC_FIQ) / INTC_STEP);
-            return intc_take(a, b, a->fiq_enable[b]);
+            return intc_first(a, b, a->fiq_enable[b]);
         }
         if (off >= TIMER_BASE && off < TIMER_BASE + NG_TIMERS * TIMER_STEP) {
             NgTimer *t = &a->timer[(off - TIMER_BASE) / TIMER_STEP];
@@ -2863,7 +3034,10 @@ static u32 periph_read(void *ctx, u32 off, int size)
     }
     if (size == 2 && off >= FBUS && off < FBUS + 2u * NG_FBUS_REGS) {
         if (off == FBUS + 4) {
-            return FBUS_STATUS_IDLE;
+            return (u16)(FBUS_STATUS_IDLE & ~(a->fbus_tx_at ? FBUS_TX_FREE : 0u));
+        }
+        if (off == FBUS + FBUS_RX_DATA) {
+            return (u16)(a->fbus_rx << 8);
         }
         if (off == FBUS + FBUS_EVENTS) {
             return (u16)(a->fbus[FBUS_EVENTS >> 1] | FBUS_TX_DONE);
@@ -3334,7 +3508,10 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
                 t->frac = 0;
                 return;
             case 0x08:
-                return; /* [DEV] writes leave served as it is */
+                /* [DEV] writes leave served as it is; [HYP] they acknowledge
+                 * the interrupt, see intc_first */
+                ng_asic_set_source(a, (int)(t - a->timer), 0);
+                return;
             case 0x0C:
                 t->prescaler = v & 0xFFFu;
                 t->pre_left = 0;
@@ -3388,6 +3565,9 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
             a->fbus[FBUS_EVENTS >> 1] = (u16)(a->fbus[FBUS_EVENTS >> 1] & ~v);
             return;
         }
+        if (off == FBUS + FBUS_TX_DATA) {
+            fbus_send(a, (u16)v);
+        }
         if (off == FBUS + UART_TX_DATA) {
             adsp_take_byte(a, (u8)(v >> 8));
         }
@@ -3396,6 +3576,9 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
         }
         a->fbus[(off - FBUS) >> 1] = (u16)v;
         return;
+    }
+    if (size == 2 && (off == FBUS_WAKE_ON || off == FBUS_WAKE_OFF) && (v & FBUS_WAKE_BIT)) {
+        a->fbus_wake = off == FBUS_WAKE_ON;
     }
     if (size == 2 && off == SETCLR + 2) {
         a->setclr = (u16)(a->setclr & ~v);
@@ -3517,6 +3700,7 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
             ng_log(NG_LOG_INFO, "the phone's software resets the phone: %04X written to %08X at %08X, reason %u",
                    (unsigned)v, (unsigned)(NG_PERIPH_PA + off), (unsigned)a->cpu->pc,
                    (unsigned)a->sram[RESET_REASON & (NG_SRAM_SIZE - 1u)]);
+            a->reset_cause = (u16)(v & RESET_REQ);
             a->cpu->stop = ARM_STOP_RESET;
         }
         return;
@@ -3545,7 +3729,9 @@ void ng_asic_reset(NgAsic *a)
     u16 *fb = a->lcd_fb;
     u32 pixels = a->lcd_pixels;
     const char *imei = a->imei;
-    u16 bsi = a->bsi;
+    u16 bsi = a->bsi, cause = a->reset_cause;
+    void (*fbus_out)(void *, u8) = a->fbus_out; /* so does what is on the FBUS port */
+    void *fbus_out_ctx = a->fbus_out_ctx;
     const NgBtHost *bt_host = a->bt.host; /* the host's controller stays attached */
     struct NgBtCpu *bt_fw = a->bt.fw;     /* and so does the module's firmware */
     u8 bt_addr[6];
@@ -3568,6 +3754,8 @@ void ng_asic_reset(NgAsic *a)
     a->lcd_pixels = pixels;
     a->imei = imei;
     a->bsi = bsi;
+    a->fbus_out = fbus_out;
+    a->fbus_out_ctx = fbus_out_ctx;
     a->bt.host = bt_host;
     a->bt.fw = bt_fw;
     memcpy(a->bt.addr, bt_addr, sizeof bt_addr);
@@ -3576,6 +3764,7 @@ void ng_asic_reset(NgAsic *a)
     /* [HYP] the panel's window is the whole screen until set */
     a->lcd_x1 = NG_LCD_COLS - 1;
     a->lcd_y1 = (u16)(pixels ? pixels / NG_LCD_COLS - 1 : 0);
+    a->plain[plain_find(RESET_CTRL, 2)] = cause; /* see plain_regs */
     a->cpu_hz = SYSCLK_HZ;
     arm_set_clock(cpu, SYSCLK_HZ);
     a->now = cpu->cycles;

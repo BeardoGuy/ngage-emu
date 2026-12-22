@@ -153,7 +153,7 @@ set_source_files_properties(src/frontend/btwsl.c PROPERTIES INCLUDE_DIRECTORIES
 # Command-line frontend with the SDL3 backend.
 add_executable(ngage-emu src/frontend/main.c src/frontend/sdl_host.c src/frontend/input.c
   src/frontend/card.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/nokiadat.c src/frontend/aaruimg.c
-  src/frontend/crash.c src/frontend/gdbstub.c src/frontend/gdbnet.c
+  src/frontend/crash.c src/frontend/gdbstub.c src/frontend/gdbnet.c src/frontend/fbusnet.c
   src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c src/frontend/btwsl.c src/frontend/netgw.c)
 target_link_libraries(ngage-emu PRIVATE ngcore SDL3::SDL3-static SDL3_net::SDL3_net-static)
 if(WIN32)
@@ -307,7 +307,7 @@ add_test(NAME ngfront-tests COMMAND ngfront-tests)
 # First-run and replacement tests use a private data directory and mock dialogs.
 add_executable(ngsetup-tests tests/test_setup.c src/frontend/sdl_host.c src/frontend/input.c
   src/frontend/card.c src/frontend/fatimg.c src/frontend/zipread.c src/frontend/ecp.c src/frontend/nokiadat.c src/frontend/aaruimg.c
-  src/frontend/crash.c src/frontend/gdbstub.c src/frontend/gdbnet.c
+  src/frontend/crash.c src/frontend/gdbstub.c src/frontend/gdbnet.c src/frontend/fbusnet.c
   src/frontend/atcmd.c src/frontend/serial.c src/frontend/modem.c src/frontend/bthost.c src/frontend/btwsl.c src/frontend/netgw.c)
 target_include_directories(ngsetup-tests PRIVATE src/frontend)
 target_link_libraries(ngsetup-tests PRIVATE ngcore SDL3::SDL3-static SDL3_net::SDL3_net-static)

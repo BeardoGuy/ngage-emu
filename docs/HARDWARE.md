@@ -126,10 +126,14 @@ layouts (V4.03 code at 0x9B4): 22D1 one 16 MB flash and 8 MB RAM, 257E
 or 267E the three-chip layout above with 16 MB RAM. Only the second fits
 the NEM-4 and its firmware files. A second check (0x5AD8) reads words 01,
 0E, 0F and 03 and accepts 257E/2502/2500 or 267E/2602/2600, each only with
-bit 0 of word 03 clear. The emulator answers 0001, 257E, 2502, 2500 and
-word 03 = 0010; which of the two the Am29N643G really returns is open
-(the Am29BDS643G data sheet lists 227E/2202/2200, which this board does
-not accept).
+bit 0 of word 03 clear. The chips are the first kind (below), and the
+emulator answers 0001, 257E, 2502, 2500 and word 03 = 0040 (the
+Am29BDS643G data sheet lists 227E/2202/2200, which this board does not
+accept).
+
+[DEV] The service loader, run on a phone from the Twister box, reports
+0001 257E 2502 0040 for each of the three chips (FLASHING.md 8). [HYP] The
+fourth is word 03: 0F would be 2500, and bit 0 is clear.
 
 [DEV] ngbench wrote the AMD autoselect sequence to each chip through the
 kernel's mappings and read words 00, 01, 0E, 0F, 03 and 02, then reset with
@@ -142,7 +146,7 @@ answers are not IDs:
 | 2 (0x50B00000, cached ROM) | 0001 in every word | 0001 |
 | 1 (0x59800000, the C: mapping) | 0000 0000 0040 0A0E 0000 0000 | 00F0 |
 
-The emulator gives 0001 257E 2502 2500 0010 0000 for all three.
+The emulator gives 0001 257E 2502 2500 0040 0000 for all three.
 
 The chips' marking, N643GT7MI, is the package marking of the
 Am29BDS643GT7MVAI (data sheet 25692A2, ordering information: top boot, 70
@@ -158,15 +162,13 @@ type (0x50005AD8: 4 for 257E/2502/2500, 5 for 267E/2602/2600, 0 or 2 for
 227E/2202/2200, 6 for 22D1), and ENOS keeps the chips' type in a byte at
 0x8000CEB4. A phone reads 4 there (`device/ngbench/tests/flashtype.txt`);
 the emulator reads 4 with 257E/2502/2500 and 5 when it answers
-267E/2602/2600, so the byte follows the chips. Word 03 is known only to have
-bit 0 clear. [HYP] The
-cached reads are line fills, which the chips answer in burst mode, and a
+267E/2602/2600, so the byte follows the chips. [HYP] The cached reads are line fills, which the chips answer in burst mode, and a
 burst in autoselect repeats word 00 (the manufacturer, 0001 = AMD) at
 every address; the reset then did not reach the chip before the next
 fill. The C: mapping returning the value last written suggests the bus
 kept it, not that a chip answered. A clean reading needs an uncached,
 non-burst mapping of each chip; this was not tried, because the phone
-runs from these chips. The emulator's IDs stay [HYP].
+runs from these chips.
 
 ## Nokia firmware files
 
@@ -582,7 +584,7 @@ interrupt and DSP state of the moment.
 
 `device/ngbench/tests/intc.txt` read every word of the three IRQ banks
 (0x0C120100 + 0x40 n) and the three FIQ banks (0x0C1201C0 + 0x40 n) but
-+14, which acknowledges [DEV]:
++14, which was thought to acknowledge:
 
 | Word | IRQ banks 0, 1, 2 | FIQ banks 0, 1, 2 |
 | --- | --- | --- |
@@ -597,6 +599,18 @@ priority. The emulator now reads all of these as the phone does and keeps
 +1C as written. Its enable masks match the phone's, except for IRQ source 51
 (bank 1 bit 19), which the emulator has enabled at that moment and the
 phone not.
+
+**Acknowledging.** Reading +14 only reports. [ROM] When ENOS may not
+sleep, its idle loop (flash 0xAF5C8) polls +14 of all six banks with IRQ
+and FIQ masked, leaves on the first value that is not 0 and expects the
+interrupt to be taken afterwards. The emulator used to take a timer or DMA
+source away on that read: the kernel's tick and event timer were lost and
+Symbian stopped at the white Nokia screen as soon as FBUS traffic kept ENOS
+awake [run]. [ROM] The kernel's handlers of timers 0 and 1 (0x503225C0,
+0x50322AC0) and of DMA channel 0 (through 0x50324BC8) start by writing 0 to
+the timer's or channel's +08; [HYP] that takes the source away. It leaves a
+timer's readable served flag as it is [DEV]. `timers2.txt` (t2_ack) tests
+it.
 
 ### DMA controller and LCD interface (ngbench)
 
@@ -716,9 +730,10 @@ phone writes 0x20 there every 2.9 s (a trace of every serial bus write in
 a 20 G cycle boot; the only register written on such a steady beat), from
 the kernel side through cbus.dll's write at 0x503822BC, and never writes
 anything else to it. The emulator takes 0x20 as 32 units of 1.13 s
-(36.2 s, the measured unit below) that each 8-bit write starts again and,
-when it runs out, switches the phone off; a 16-bit frame switches it off
-at once (see ACCURACY.md). A phone with a full C: keeps writing it in the emulator.
+(36.2 s, the measured unit below) and, when it runs out, switches the
+phone off; a 16-bit frame switches it off at once. From a reset an 8-bit
+write can only shorten the time; after the UEM 0x16 sequence below each one
+starts it again [HYP] (see ACCURACY.md). A phone with a full C: keeps writing it in the emulator.
 
 [DEV] `device/ngbench/tests/watchdog.txt` wrote 1 to UEM register 0x12
 once from kernel mode (the transfer finished after 35 polls, as in the
@@ -734,7 +749,7 @@ the first write, value 10 about 11.4 s after a single write, so the unit
 is close to 1 s. Writing 0x20 every 3 to 23 s, or 0x1F and 0x20 in turn,
 did not keep a phone on past 36 s after power-on, while stock firmware,
 which also writes only 0x20 there, stays on. So a write of 0x20 alone does
-not restart the 32 s time as the emulator assumes; what else stock
+not restart the 32 s time; what else stock
 firmware does to stay on is open.
 
 [EMU] What stock firmware writes there besides: every serial bus write of
@@ -759,7 +774,32 @@ writes may count only after one of: the 0xAAAA, 0, 0xFFFF sequence on UEM
 [DEV] At the kernel's entry (about 2.6 s after power-on) the FBUS UART at
 0x0C150500 runs at about 0.68 of the rate its divisor is meant for (ENOS's
 115200 entry gives about 78 kbaud, its 230400 entry about 156,800): it is
-still clocked from 13 MHz there, not 19.2 MHz (FLASHING.md 12.5).
+still clocked from 13 MHz there, not 19.44 MHz (FLASHING.md 12.5).
+
+### FBUS service port
+
+[ROM] ENOS's Hw_fbus.c (flash 0x1BA200-0x1BB900) uses channel 1 of the
+serial block at 0x0C150500; channel 2 is the audio DSP's.
+
+| Register | Use |
+| --- | --- |
+| +00 | write: two bytes to send, bits 8-15 first |
+| +02 | read: the last byte received, in bits 8-15 |
+| +04 | status: bits 4, 5 receive errors; bit 8 (and 7) transmitter free |
+| +08 | divisor: rate = clock / (bits 0-12 + bits 13-15 / 8) |
+| 0x0C15004A, 0x0C15004C | 0x10 written on waking and before sleeping: [HYP] disarm and arm the wake-up interrupt |
+| 0x0C1500BA (group 1) | bit 0 byte received, bit 1 half word sent, bit 2 the line woke the sleeping port |
+
+The divisor's clock is an eighth of 13, 19.44, 16.8 or 19.2 MHz for system
+types 0x40, 0x20, 0x10 and 8: decoded from the tables at flash 0x2E64F0 and
+0x2E651C, which fit it within 1 % at every rate. [OPEN] What moves the UART
+from 13 MHz at the kernel's entry to the table's clock.
+
+[run] The emulator (`run --fbus`) answers as a phone does [DEV] for: the
+power-up frame `55 55 1E FF 00 D0 00 03 01 01 E0 00 FF 2D`, acknowledgements,
+the mode read (`65 05 05` in local mode, `65 01 01` after a normal start),
+the change to normal mode (`64 00 00`, then a restart), the unasked mode
+report in local mode (`27 00 C0 05 04`) and a version answer.
 
 ### UEM ADC channels and how service software reads them
 
@@ -1031,7 +1071,16 @@ So +120004 asks for clocks, +120008 gives them up, and +120020 says which
 run: bit 27 the DPLL's, bit 26 the one before it, bit 28 [HYP] the 26 MHz
 oscillator. A running phone reads 0x3E103FF4 there, with all three set [DEV].
 The loop runs once without sleeping, which fetches its code into the I-cache.
-The emulator's phone does not get here, and its status bits never clear.
+
+[ROM] Before that, ENOS asks how long it may sleep (flash 0xADD90 and
+0xADE98): 0x0C150040 / 8 - 0x0C150038 / 8, times 25/32, in frame counter
+ticks, or 0 while group 2 bit 8 (the frame counter's compare) is pending;
+with a difference of 7 or less it does not sleep. Nothing in the firmware
+writes the two registers. [HYP] They are the position and the next event of
+a counter that the DSP or the radio runs. [OPEN] What a phone reads there
+(ngpeek's registers.txt covers both). The emulator reads 0, so its phone
+gets as far as this check, idles without deep sleep, and the clock status
+bits never have to clear.
 
 The set-up also says how the TLBs pick a victim: it writes victim 61 to the
 I-TLB lockdown register and 56 to the D-TLB's (leaving the base), then takes

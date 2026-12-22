@@ -169,7 +169,8 @@ static void test_uem_imei(void)
 
 /* The UEM's watchdog: 32 units of 1.13 s from reset (36.2 s), then the
  * units last written to UEM register 0x12 in an 8-bit frame (ENOS writes
- * 0x20 every 2.9 s); when it runs out the UEM switches the phone off, a
+ * 0x20 every 2.9 s), which can only shorten the time until the sequence on
+ * UEM register 0x16; when it runs out the UEM switches the phone off, a
  * write of 0 does so at once, and so does any 16-bit frame. */
 static void uem_write8(u32 reg, u32 v)
 {
@@ -202,6 +203,22 @@ static void test_uem_watchdog(void)
     CHECK_EQ("watchdog: off at 37 s without a write", a_asic.power_off, 1);
 
     ng_asic_reset(&a_asic);
+    advance_s(31);
+    uem_write8(0x32u, 0x20u);
+    advance_s(6);
+    CHECK_EQ("watchdog: a write alone does not start it again", a_asic.power_off, 1);
+
+    ng_asic_reset(&a_asic);
+    uem_write8(0x32u, 2u);
+    advance_s(2);
+    uem_write8(0x32u, 2u);
+    advance_s(1);
+    CHECK_EQ("watchdog: 2 units run from the first write", a_asic.power_off, 1);
+
+    ng_asic_reset(&a_asic);
+    uem_write16(0x36u, 0xAAAAu);
+    uem_write16(0x36u, 0x0000u);
+    uem_write16(0x36u, 0xFFFFu);
     advance_s(31);
     uem_write8(0x32u, 0x20u);
     advance_s(36);
@@ -250,6 +267,105 @@ static void test_uem_adc(void)
     CHECK_EQ("adc: BSI of a service jig", adc_read(13u), 14u);
 }
 
+/* The FBUS service port: a half word goes out high byte first and its end
+ * raises bit 1 of group 1; a byte from outside raises bit 0. */
+#define FBUS_PORT 0x0C150500u
+#define GROUP1    0x0C1500BAu
+static u8 fbus_got[8];
+static unsigned fbus_got_n;
+
+static void fbus_sink(void *ctx, u8 c)
+{
+    (void)ctx;
+    if (fbus_got_n < sizeof fbus_got) {
+        fbus_got[fbus_got_n++] = c;
+    }
+}
+
+static void advance_us(u32 us)
+{
+    a_cpu.cycles += (u64)a_asic.cpu_hz / 1000000u * us;
+    ng_asic_advance(&a_asic, a_cpu.cycles);
+}
+
+static void test_fbus(void)
+{
+    static const u8 in[2] = { 0x1Eu, 0xA5u };
+    ng_bus_init(&a_bus);
+    ng_asic_init(&a_asic, &a_bus, &a_cpu);
+    ng_asic_reset(&a_asic);
+    a_asic.fbus_out = fbus_sink;
+    fbus_got_n = 0;
+    a_asic.clkmode = 0x20u;                              /* the 2.43 MHz table */
+    ng_bus_write(&a_bus, FBUS_PORT + 0x08, 21, 2, NULL); /* 115.7 kbaud: 86.4 us a byte */
+    ng_bus_write(&a_bus, FBUS_PORT + 0x00, 0x551Eu, 2, NULL);
+    CHECK_EQ("fbus: two bytes sent", fbus_got_n, 2);
+    CHECK_EQ("fbus: the high byte first", fbus_got[0], 0x55);
+    CHECK_EQ("fbus: then the low byte", fbus_got[1], 0x1E);
+    CHECK_EQ("fbus: busy while sending", ng_bus_read(&a_bus, FBUS_PORT + 0x04, 2, NULL) & 0x100u, 0);
+    advance_us(165);
+    CHECK_EQ("fbus: still sending", ng_bus_read(&a_bus, GROUP1, 2, NULL) & 7u, 0);
+    advance_us(15);
+    CHECK_EQ("fbus: half word sent", ng_bus_read(&a_bus, GROUP1, 2, NULL) & 7u, 2);
+    CHECK_EQ("fbus: free again", ng_bus_read(&a_bus, FBUS_PORT + 0x04, 2, NULL) & 0x100u, 0x100u);
+    ng_bus_write(&a_bus, GROUP1, 2, 2, NULL);
+
+    CHECK_EQ("fbus: bytes taken", ng_asic_fbus_put(&a_asic, in, 2), 2);
+    advance_us(90);
+    CHECK_EQ("fbus: byte received", ng_bus_read(&a_bus, GROUP1, 2, NULL) & 7u, 1);
+    CHECK_EQ("fbus: the byte", ng_bus_read(&a_bus, FBUS_PORT + 0x02, 2, NULL) >> 8, 0x1E);
+    ng_bus_write(&a_bus, GROUP1, 1, 2, NULL);
+    advance_us(90);
+    CHECK_EQ("fbus: the next byte", ng_bus_read(&a_bus, FBUS_PORT + 0x02, 2, NULL) >> 8, 0xA5);
+    ng_bus_write(&a_bus, GROUP1, 1, 2, NULL);
+
+    ng_bus_write(&a_bus, 0x0C15004Cu, 0x10, 2, NULL);
+    ng_asic_fbus_put(&a_asic, in, 1);
+    CHECK_EQ("fbus: the line wakes a sleeping port", ng_bus_read(&a_bus, GROUP1, 2, NULL) & 7u, 4);
+    a_asic.fbus_out = NULL;
+}
+
+/* The reset register says after a reset what caused it, 0 after power-on. */
+static void test_reset_cause(void)
+{
+    ng_bus_init(&a_bus);
+    ng_asic_init(&a_asic, &a_bus, &a_cpu);
+    ng_asic_reset(&a_asic);
+    CHECK_EQ("reset cause: power-on", ng_bus_read(&a_bus, 0x0C150000u, 2, NULL), 0);
+    ng_bus_write(&a_bus, 0x0C150000u, 8, 2, NULL);
+    CHECK_EQ("reset cause: the write resets the phone", a_cpu.stop, ARM_STOP_RESET);
+    ng_asic_reset(&a_asic);
+    CHECK_EQ("reset cause: kept", ng_bus_read(&a_bus, 0x0C150000u, 2, NULL), 8);
+    a_cpu.stop = ARM_STOP_NONE;
+}
+
+/* Reading +14 of the interrupt controller only looks: ENOS's idle loop does
+ * so with interrupts masked. The write to a timer's or a DMA channel's +08
+ * takes its source away. */
+static void test_intc_ack(void)
+{
+    const u32 intc = 0x0C120100u, t1 = TIMER0 + 0x20, dma0 = 0x0C120300u;
+    ng_bus_init(&a_bus);
+    ng_asic_init(&a_asic, &a_bus, &a_cpu);
+    ng_asic_reset(&a_asic);
+    a_cpu.cycles = 0;
+    ng_bus_write(&a_bus, intc + 0x08, 0x42, 4, NULL);
+    ng_bus_write(&a_bus, t1 + 0x10, 10, 4, NULL);
+    ng_bus_write(&a_bus, t1 + 0x04, 1, 4, NULL);
+    a_cpu.cycles = 1000;
+    ng_asic_advance(&a_asic, a_cpu.cycles);
+    CHECK_EQ("intc: the timer's number", ng_bus_read(&a_bus, intc + 0x14, 4, NULL), 2);
+    CHECK_EQ("intc: reading it leaves it", ng_bus_read(&a_bus, intc + 0x14, 4, NULL), 2);
+    ng_bus_write(&a_bus, t1 + 0x08, 0, 4, NULL);
+    CHECK_EQ("intc: the timer's +08 takes it", ng_bus_read(&a_bus, intc + 0x14, 4, NULL), 0);
+    CHECK_EQ("intc: served stays", ng_bus_read(&a_bus, t1 + 0x08, 4, NULL), 1);
+    ng_asic_set_source(&a_asic, 6, 1);
+    CHECK_EQ("intc: DMA channel 0's number", ng_bus_read(&a_bus, intc + 0x14, 4, NULL), 7);
+    CHECK_EQ("intc: reading it leaves it too", ng_bus_read(&a_bus, intc + 0x14, 4, NULL), 7);
+    ng_bus_write(&a_bus, dma0 + 0x08, 0, 4, NULL);
+    CHECK_EQ("intc: the channel's +08 takes it", ng_bus_read(&a_bus, intc + 0x14, 4, NULL), 0);
+}
+
 /* A write that starts something ending before the CPU's run does ends the
  * run, so that the end and its interrupt come on time. */
 static void test_run_cut(void)
@@ -284,4 +400,7 @@ void test_asic(void)
     test_usb_pin();
     test_uem_imei();
     test_uem_watchdog();
+    test_fbus();
+    test_reset_cause();
+    test_intc_ack();
 }

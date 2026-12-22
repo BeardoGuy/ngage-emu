@@ -374,10 +374,10 @@ ArmStop ng_machine_run(NgMachine *m, u64 cycles)
             break;
         }
         if (stop == ARM_STOP_RESET) {
-            /* [HYP] The phone starts again as from power-on: the reset
-             * register reads 0 again, so the bootstrap takes it for one.
-             * What the reset keeps: the flash, SDRAM, the memory card,
-             * the UEM's clock and battery, the held keys. */
+            /* [HYP] The phone starts again as from power-on, except that
+             * the reset register (0x0C150000) tells what caused it.
+             * What the reset keeps: the flash, SDRAM, the on-chip RAM, the
+             * memory card, the UEM's clock and battery, the held keys. */
             ng_log(NG_LOG_INFO, "the phone restarts");
             ng_machine_reset(m);
             stop = ARM_STOP_BUDGET;

@@ -297,6 +297,14 @@ target remote :2345
 
 Use `--gdb-wait [PORT]` to stop at boot until GDB connects. The debugger controls the whole phone, with virtual addresses through the current MMU. Thread-aware debugging is not supported.
 
+Serve the phone's FBUS service port to a service tool or a script:
+
+```sh
+ngage-emu run --fbus [PORT]
+```
+
+The bytes on the line are carried as they are over TCP on 127.0.0.1. The default port is 2346.
+
 ## Controls
 
 Press F11 to toggle fullscreen. The window uses the largest whole-number integer scale that fits. Fullscreen fits the game screen and may clip the surrounding bezel when necessary.

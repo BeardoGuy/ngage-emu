@@ -1,3 +1,4 @@
+#include "fbusnet.h"
 #include "gdbnet.h"
 #include "host.h"
 #include "input.h"
@@ -470,7 +471,12 @@ static int run_headless(NgMachine *m, const NgHostOptions *opt)
     Sound snd;
     Uint64 t;
     GdbNet *gdb = NULL;
+    NgFbusNet *fbus = NULL;
     if (opt->gdb_port && !(gdb = gdbnet_open(&m->cpu, opt->gdb_port, opt->gdb_wait))) {
+        return 1;
+    }
+    if (opt->fbus_port && !(fbus = ng_fbusnet_open(&m->asic, opt->fbus_port))) {
+        gdbnet_close(gdb);
         return 1;
     }
     sound_open(&snd, opt, 0);
@@ -505,6 +511,9 @@ static int run_headless(NgMachine *m, const NgHostOptions *opt)
         if (opt->net) {
             ng_netgw_poll(opt->net, m->cpu.cycles, m->cpu_hz);
         }
+        if (fbus) {
+            ng_fbusnet_poll(fbus);
+        }
         if (prof.on) {
             prof_time(&prof.emu, &t);
         }
@@ -517,6 +526,7 @@ static int run_headless(NgMachine *m, const NgHostOptions *opt)
         } else if (s != ARM_STOP_BUDGET) {
             sound_close(&snd, m);
             prof_report(m);
+            ng_fbusnet_close(fbus);
             gdbnet_close(gdb);
             return report_stop(m, s);
         }
@@ -524,6 +534,7 @@ static int run_headless(NgMachine *m, const NgHostOptions *opt)
     }
     sound_close(&snd, m);
     prof_report(m);
+    ng_fbusnet_close(fbus);
     gdbnet_close(gdb);
     ng_log(NG_LOG_INFO, "ran %llu cycles", (unsigned long long)m->cpu.cycles);
     arm_dump(&m->cpu);
@@ -537,6 +548,7 @@ typedef struct Shared
     const NgHostOptions *opt;
     Sound *snd;
     struct GdbNet *gdb; /* or NULL */
+    NgFbusNet *fbus;    /* or NULL */
     SDL_AtomicInt quit;
     SDL_AtomicU32 keys;
     SDL_Mutex *lock; /* the rest */
@@ -584,6 +596,9 @@ static int SDLCALL emu_thread(void *data)
             prof_busy(0);
             if (sh->opt->net) {
                 ng_netgw_poll(sh->opt->net, m->cpu.cycles, m->cpu_hz);
+            }
+            if (sh->fbus) {
+                ng_fbusnet_poll(sh->fbus);
             }
             emu_ns += (double)(m->cpu.cycles - before) * 1e9 / hz;
             if (prof.on) {
@@ -724,6 +739,9 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         SDL_Quit();
         return 1;
     }
+    if (opt->fbus_port) {
+        sh->fbus = ng_fbusnet_open(&m->asic, opt->fbus_port); /* the reason is logged; the phone runs without */
+    }
     SDL_SetAtomicU32(&sh->keys, m->keys);
     prof_start(m, opt->profile);
     start_ns = prof.start;
@@ -823,6 +841,7 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         SDL_WaitThread(emu, NULL);
     }
     code = render_error ? 1 : sh->code;
+    ng_fbusnet_close(sh->fbus);
     gdbnet_close(sh->gdb);
     sound_close(&snd, m);
     prof.emu_ns = sh->emu_ns;

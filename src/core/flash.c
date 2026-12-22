@@ -31,8 +31,11 @@
  * phone. The bootstrap turns the answer into a type, 4 for 257E/2502/2500
  * and 5 for 267E/2602/2600, which ENOS keeps at 0x8000CEB4: a phone reads
  * 4 there [DEV, device/ngbench/tests/flashtype.txt], and the emulator 4
- * with these answers, 5 with the other set. Word 03 = 0010 [HYP]: only
- * its bit 0 is known to be clear. */
+ * with these answers, 5 with the other set. [DEV] The service loader on a
+ * phone reports 0001 257E 2502 0040 for each of the three chips
+ * (docs/FLASHING.md 8). [HYP] The fourth is word 03: words 00, 01 and 0E
+ * come before it, 0F would be 2500, and bit 0 is clear as the bootstrap
+ * demands. */
 #include "flash.h"
 #include "log.h"
 #include <stdlib.h>
@@ -75,7 +78,7 @@
 #define FLASH_BANK 0x00200000u
 
 /* [ROM] Word 03: bit 0 must be clear for this part (see above). */
-#define BDS643_WORD3 0x0010u
+#define BDS643_WORD3 0x0040u
 
 /* The size of the sector holding `off`. */
 static u32 sector_size(u32 off)
