@@ -736,6 +736,10 @@ u32 arm_read(ArmCpu *c, u32 va, int size, int user)
     int attr;
     ArmFastPage *e;
     const NgRegion *r;
+    /* User mode's own accesses are checked as user accesses too, not only
+     * LDRT's: without this, user code could read ENOS's window at
+     * 0x51400000 (AP 01, supervisor only), which a phone refuses. */
+    user |= (c->cpsr & 0x1Fu) == ARM_MODE_USR;
     /* [DEV] a load right after a store loses a cycle (LDR, LDM; hit or
      * miss, any address); one with an instruction between does not. */
     if (c->pc - c->st_pc == ((c->cpsr & PSR_T) ? 2u : 4u) && c->cycles - c->st_end <= 8u) {
@@ -786,6 +790,7 @@ void arm_write(ArmCpu *c, u32 va, u32 value, int size, int user)
     int attr;
     ArmFastPage *e;
     const NgRegion *r;
+    user |= (c->cpsr & 0x1Fu) == ARM_MODE_USR;
     c->bus->effects++;
     c->st_pc = c->pc;
     if ((c->cp15.control & CR_A) && (va & (u32)(size - 1))) {

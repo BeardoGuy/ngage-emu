@@ -273,8 +273,8 @@ void arm_exc_undefined(ArmCpu *cpu);
 void arm_exc_swi(ArmCpu *cpu);
 void arm_exc_data_abort(ArmCpu *cpu);
 
-/* Data accesses through the MMU. user != 0 forces user-mode permission
- * checks (LDRT/STRT). On an abort these set cpu->abort, fill FSR/FAR and
+/* Data accesses through the MMU. They are checked as user accesses in
+ * user mode, and user != 0 forces that in other modes (LDRT/STRT). On an abort these set cpu->abort, fill FSR/FAR and
  * return 0; the instruction must then leave its registers unchanged
  * (ARM920T base-restored abort model) and call arm_exc_data_abort. */
 u32 arm_read(ArmCpu *cpu, u32 va, int size, int user);

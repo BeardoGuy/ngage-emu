@@ -243,9 +243,16 @@ follows it (register details in `src/core/asic.c`):
    decodes 23 address bits), and keeps flash 0-5 MB at 0x51400000.
    The emulator maps chip 0 a second time at 0x00800000 for that
    (machine.c); before, a user-mode read of ROM 0x50300000-0x50316FFF
-   (device/ngromdump) stopped it with an unmapped physical access. All
-   three windows (0x50000000, 0x51230000, 0x51400000) are readable from
-   user mode in the emulator; ngromdump copies them.
+   (device/ngromdump) stopped it with an unmapped physical access.
+   The end of the moved part is the end of the layout table's entry that
+   starts at 0x300000 (0x317000 in V4.03; other versions differ, and
+   their bootstrap holds the matching value at 0x3438).
+   [DEV] User code on a phone can read 0x50000000 and 0x51230000 but not
+   ENOS's window at 0x51400000. [EMU] Its sections are in domain 1
+   (client) with AP 01, supervisor only. The emulator once checked
+   permissions as a user's only for LDRT and STRT, so user code could read
+   and write supervisor-only memory; it now checks every access made in
+   user mode, and ENOS's window faults there as on a phone.
 
 ## Measured on a device
 
