@@ -120,4 +120,7 @@ flash 0-0x3FFFFF, which user mode may not read (docs/FLASHING.md, section
 13), in 16 files; `romdump.py assemble ... --peek <copied \ngpeek folder>`
 adds them to a ngromdump dump. [EMU] Tested on V4.03: the driver loaded
 from the card, the 4 MB took 40 s, and nothing of it reached C: (no
-"NGPEEK" in the flash changes). Not yet run on a phone.
+"NGPEEK" in the flash changes). [DEV] Phone C (V4.03, `dump 51410000
+300000`): result 0 in 20 s, every byte equal to the decoded MCU file.
+With ngromdump.exe on the card too, ngromdump runs ngpeek itself, after
+its own windows (device/ngromdump/README.md).

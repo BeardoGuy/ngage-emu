@@ -41,10 +41,14 @@ cover.
 
 About 25 MB go to the card; it needs that much free plus 1 MB.
 
-It also starts `E:\ngpeek\ngpeek.exe` when that is on the card, for
-ngpeek's supervisor-mode dump from the card (device/ngpeek/README.md,
-"From the memory card"): it writes `E:\ngpeek\started.txt` first and
-starts nothing while that is there.
+With `E:\ngpeek\ngpeek.exe` on the card (device/ngpeek), ngromdump.exe
+leaves ENOS's window out and, after the other two, runs ngpeek and waits
+for it: ngpeek copies the window in supervisor mode to
+`E:\ngpeek\dumpNN.bin`, its driver loaded from the card. ngromdump
+writes `E:\ngpeek\ranges.txt` (`card`, `dump 51400000 500000`) when there
+is none, and does not start ngpeek with one that lacks `card`. The log
+says how ngpeek ended. Without ngromdump.exe on the card, the recognizer
+starts ngpeek alone (device/ngpeek/README.md, "From the memory card").
 
 ## Build and use
 
@@ -70,6 +74,11 @@ sector 0, the PM at 0x7F0000): keep them private.
 ## Tested in the emulator
 
 A V4.03 phone, card folder with `--mmc-writable`, recognizer as above:
+
+- With ngpeek.exe on the card: the two user-mode windows, then ngpeek
+  (result 0, 20 files, 5 MB), all in one boot. romdump had every page of
+  the V4.03 MCU and language pack areas, all views agree, and the ROM
+  check MD5s in sector 0 match the image.
 
 - The default windows: as on a phone, ENOS's window faults (since the
   emulator checks user-mode permissions) and stops after 64 pages; the

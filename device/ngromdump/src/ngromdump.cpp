@@ -16,6 +16,15 @@
 // E:\ngromdump\done.txt. ngromdump.mdl starts it only while neither
 // done.txt nor started.txt (written first) exists, so a dump that a restart
 // cut short is not started again by itself: delete started.txt to retry.
+//
+// ENOS's window at 0x51400000 is supervisor only on a phone. When
+// E:\ngpeek\ngpeek.exe (device/ngpeek) is on the card, ngromdump leaves
+// that window out and, after its own windows, runs ngpeek and waits for
+// it: ngpeek loads its driver from the card (a line "card" in
+// E:\ngpeek\ranges.txt, which ngromdump writes when there is none, and
+// without which it does not start ngpeek) and copies the window in
+// supervisor mode to E:\ngpeek\dumpNN.bin. Without ngpeek.exe the window
+// is tried from user mode, as before.
 #include <e32base.h>
 #include <e32std.h>
 #include <e32svr.h>
@@ -27,6 +36,14 @@ _LIT(KRanges, "E:\\ngromdump\\ranges.txt");
 _LIT(KDone, "E:\\ngromdump\\done.txt");
 _LIT(KStarted, "E:\\ngromdump\\started.txt");
 _LIT(KVersions, "Z:\\System\\Versions\\");
+_LIT(KPeekDir, "E:\\ngpeek\\");
+_LIT(KPeekExe, "E:\\ngpeek\\ngpeek.exe");
+_LIT(KPeekRanges, "E:\\ngpeek\\ranges.txt");
+_LIT(KPeekStarted, "E:\\ngpeek\\started.txt");
+_LIT(KPeekLog, "E:\\ngpeek\\ngpeek.txt");
+// flash 0-5 MB through ENOS's window, in supervisor mode, nothing on C:
+_LIT8(KPeekDefault, "card\r\ndump 51400000 500000\r\n");
+const TUint32 KPeekBytes = 0x500000;
 
 const TInt KPage = 0x1000;
 const TInt KChunk = 0x10000;
@@ -101,6 +118,8 @@ class TDump
     void DumpWindow(TUint32 aStart, TUint32 aSize, TUint8 *aBuf);
     TInt CopyChunk(const TUint8 *aSrc, TUint8 *aDst, TInt aPages, TUint32 aBad[], TInt &aBadCount);
     void CopyVersions();
+    TBool PeekReady();
+    void RunPeek();
 
     RFs iFs;
     RFile iLog;
@@ -290,6 +309,69 @@ void TDump::CopyVersions()
     delete list;
 }
 
+// ngpeek.exe on the card, with a ranges.txt that keeps its driver on the
+// card: written here when there is none.
+TBool TDump::PeekReady()
+{
+    TEntry e;
+    if (iFs.Entry(KPeekExe, e) != KErrNone) {
+        return EFalse;
+    }
+    RFile f;
+    if (f.Open(iFs, KPeekRanges, EFileRead | EFileShareAny) != KErrNone) {
+        if (f.Replace(iFs, KPeekRanges, EFileWrite) != KErrNone) {
+            return EFalse;
+        }
+        f.Write(KPeekDefault);
+        f.Close();
+        return ETrue;
+    }
+    TBuf8<512> text;
+    f.Read(text);
+    f.Close();
+    if (text.Find(_L8("card")) < 0) {
+        Log(_L("E:\\ngpeek\\ranges.txt has no line \"card\": ngpeek not started (it would write its driver to C:)"));
+        return EFalse;
+    }
+    return ETrue;
+}
+
+void TDump::RunPeek()
+{
+    RFile f;
+    if (f.Replace(iFs, KPeekStarted, EFileWrite) == KErrNone) {
+        f.Write(_L8("started by ngromdump\r\n"));
+        f.Close();
+    }
+    Log(_L("starting %S for ENOS's window in supervisor mode"), &KPeekExe);
+    if (iLogOpen) {
+        iLog.Flush();
+    }
+    RProcess p;
+    TInt r = p.Create(KPeekExe, KNullDesC);
+    if (r != KErrNone) {
+        Log(_L("ngpeek: start failed %d"), r);
+        return;
+    }
+    TRequestStatus st;
+    p.Logon(st);
+    p.Resume();
+    User::WaitForRequest(st);
+    TExitCategoryName cat = p.ExitCategory();
+    Log(_L("ngpeek ended: %d, %S %d"), st.Int(), &cat, p.ExitReason());
+    p.Close();
+    TBuf8<256> tail;
+    if (f.Open(iFs, KPeekLog, EFileRead | EFileShareAny) == KErrNone) {
+        TInt size = 0;
+        f.Size(size);
+        TInt pos = size > tail.MaxLength() ? size - tail.MaxLength() : 0;
+        f.Read(pos, tail);
+        f.Close();
+    }
+    Log(tail.Find(_L8("result 0")) >= 0 ? _L("ngpeek: result 0, see E:\\ngpeek\\ngpeek.txt")
+                                        : _L("ngpeek: no \"result 0\" in E:\\ngpeek\\ngpeek.txt"));
+}
+
 void TDump::Run()
 {
     if (iFs.Connect() != KErrNone) {
@@ -305,14 +387,18 @@ void TDump::Run()
     User::SetJustInTime(EFalse); // a helper that faults just ends
     TUint32 win[KMaxWindows][2];
     TInt n = ReadRanges(win);
+    TBool peek = PeekReady();
     if (n == 0) {
         n = sizeof KDefault / sizeof KDefault[0];
+        if (peek) {
+            n--; // ENOS's window: ngpeek reads it
+        }
         for (TInt i = 0; i < n; i++) {
             win[i][0] = KDefault[i][0];
             win[i][1] = KDefault[i][1];
         }
     }
-    TUint32 total = 0;
+    TUint32 total = peek ? KPeekBytes : 0;
     for (TInt i = 0; i < n; i++) {
         total += win[i][1];
     }
@@ -331,6 +417,9 @@ void TDump::Run()
                 DumpWindow(win[i][0], win[i][1], buf);
             }
             User::Free(buf);
+            if (peek) {
+                RunPeek();
+            }
             RFile done;
             if (done.Replace(iFs, KDone, EFileWrite) == KErrNone) {
                 done.Write(_L8("done\r\n"));

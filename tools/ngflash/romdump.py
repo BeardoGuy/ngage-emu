@@ -19,6 +19,7 @@ PM if they were readable: keep it private.
 """
 import argparse
 import binascii
+import hashlib
 import os
 import re
 import sys
@@ -239,7 +240,12 @@ def area_list(path, kind):
 
 
 def cmd_assemble(args):
-    img, have, problems, disagree = assemble(args.folder, args.peek)
+    peek = args.peek
+    sibling = os.path.join(os.path.dirname(os.path.abspath(args.folder)), "ngpeek")
+    if peek is None and os.path.exists(os.path.join(sibling, "ngpeek.txt")):
+        peek = sibling
+        print("using ngpeek's dump in %s" % peek)
+    img, have, problems, disagree = assemble(args.folder, peek)
     open(args.out, "wb").write(img)
     for p in problems[:10]:
         print("PROBLEM:", p)
@@ -265,6 +271,20 @@ def cmd_assemble(args):
               % (int.from_bytes(img[x + 0x0C:x + 0x10], "little"), int.from_bytes(img[x + 0x10:x + 0x14], "little"), 0x00140000))
     n, tot = covered(have, *PM)
     print("PM 0x%08X-0x%08X (not part of the files): %d of %d pages" % (PM[0], PM[1], n, tot))
+    # The bootstrap's ROM check: the phone's own MD5s in sector 0 against
+    # the assembled image. Both match only if every byte they cover was
+    # read right (the coded DSP area in its plain form).
+    if 0 in have:
+        def get(addr, n):
+            o = image_offset(addr)
+            return bytes(img[o:o + n])
+        for at in fwtool.MD5_TABLE:
+            start, end = (int.from_bytes(img[at + k:at + k + 4], "little") for k in (0, 4))
+            if start == 0xFFFFFFFF:
+                continue
+            md5 = hashlib.md5(fwtool.rom_bytes(get, start, end)).digest()
+            print("ROM check MD5 at 0x%X (ROM 0x%08X-0x%08X): %s" % (
+                at, start, end, "matches" if md5 == bytes(img[at + 8:at + 24]) else "DIFFERS (pages missing or read wrong)"))
     if disagree:
         print("%d pages differ between two views of the same flash, e.g. flash 0x%08X at %08x and %08x"
               % (len(disagree), *disagree[0]))
@@ -286,7 +306,7 @@ def main():
     a.add_argument("out", help="flash image to write (24 MB)")
     a.add_argument("--mcu", help="MCU file whose areas to check (default: V4.03's)")
     a.add_argument("--ppm", help="language pack whose areas to check (default: V4.03's)")
-    a.add_argument("--peek", help="a folder of device/ngpeek's supervisor-mode dumps (ngpeek.txt, dumpNN.bin), e.g. of ENOS's window, added as one more view")
+    a.add_argument("--peek", help="a folder of device/ngpeek's supervisor-mode dumps (ngpeek.txt, dumpNN.bin), e.g. of ENOS's window, added as one more view (default: an ngpeek folder next to FOLDER, as on the card)")
     a.add_argument("--compare", help="a flash image to compare with, e.g. the emulator's FLASH.BIN")
     args = p.parse_args()
     try:

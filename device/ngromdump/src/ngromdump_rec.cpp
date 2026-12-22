@@ -7,11 +7,12 @@
 // in the phone, and a dump that a restart cut short does not start again
 // by itself (delete started.txt to retry).
 //
-// It starts E:\ngpeek\ngpeek.exe too, the same way, when that is on the
-// card: for ngpeek's supervisor-mode dump (device/ngpeek, with a line
-// "card" in its ranges.txt) on a phone where nothing may be installed.
-// It writes E:\ngpeek\started.txt first and starts nothing while that
-// is there.
+// Without ngromdump.exe on the card it starts E:\ngpeek\ngpeek.exe
+// instead, the same way, for ngpeek's supervisor-mode dump alone
+// (device/ngpeek, with a line "card" in its ranges.txt). It writes
+// E:\ngpeek\started.txt first and starts nothing while that is there.
+// With ngromdump.exe there, ngromdump runs ngpeek itself, after its own
+// windows.
 #include <apmrec.h>
 #include <apmstd.h>
 #include <e32base.h>
@@ -50,7 +51,8 @@ EXPORT_C CApaDataRecognizerType *CreateRecognizer()
                 p.Close();
             }
         }
-        if (fs.Entry(KPeekStarted, e) != KErrNone && fs.Entry(KPeekExe, e) == KErrNone) {
+        if (fs.Entry(KExe, e) != KErrNone && fs.Entry(KPeekStarted, e) != KErrNone &&
+            fs.Entry(KPeekExe, e) == KErrNone) {
             RFile f;
             if (f.Replace(fs, KPeekStarted, EFileWrite) == KErrNone) {
                 f.Write(_L8("started\r\n"));

@@ -747,11 +747,15 @@ tools/ngflash/README.md, "romdump".
 - Reading 0x17000-0x316FFF without writing flash needs kernel-side code:
   device/ngpeek's dump (a driver's factory function, supervisor mode).
   With a line `card` in its ranges.txt it writes its driver and DLL to
-  the card's `E:\System\Libs\` instead of C: (which is flash), and
-  ngromdump's recognizer starts it from the card. [EMU] V4.03: the driver
-  loaded from the card, ENOS's window on flash 0-0x3FFFFF came out in
-  40 s, and romdump `--peek` then had every page of both files' areas,
-  all views agreeing. [OPEN] On a phone. The PM (0x7F0000) and 0x770000-0x7EFFFF
+  the card's `E:\System\Libs\` instead of C: (which is flash). When
+  `E:\ngpeek\ngpeek.exe` is on the card, ngromdump runs it after its own
+  windows (writing that ranges.txt, `dump 51400000 500000`, when there
+  is none) instead of trying ENOS's window from user mode, so one boot
+  reads everything. [DEV] Phone C (V4.03), 2026-12-22: the driver loaded
+  from the card and flash 0x10000-0x30FFFF came out in 20 s, every byte
+  equal to the decoded MCU file. [EMU] V4.03, the whole card: every page
+  of both files' areas, all views agreeing, and the bootstrap's ROM
+  check MD5s match the assembled image (romdump checks them). The PM (0x7F0000) and 0x770000-0x7EFFFF
   come along through the 0x50000000 window. Drive C: (0x02400000 on) is
   not mapped; ngdump or a file copy reads that.
 - The emulator needed chip 0's mirror at 0x00800000 for it (machine.c):

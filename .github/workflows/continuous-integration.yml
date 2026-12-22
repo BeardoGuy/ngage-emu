@@ -144,16 +144,19 @@ jobs:
           (cd "$card" && zip -r -9 -X ../ngrescue.zip system ngrescue)
           unzip -l dist/ngrescue.zip
           # ngromdump.zip too: the recognizer in \system\recogs\, the program
-          # and its README in \ngromdump\, where it writes the dump.
+          # and its README in \ngromdump\, where it writes the dump, and
+          # ngpeek.exe in \ngpeek\, which ngromdump runs for ENOS's window.
           card=dist/stage-romdump
-          mkdir -p "$card/system/recogs" "$card/ngromdump"
+          mkdir -p "$card/system/recogs" "$card/ngromdump" "$card/ngpeek"
+          cp device/ngpeek/out/build/ngage-release/ngpeek.exe "$card/ngpeek/"
+          test -s "$card/ngpeek/ngpeek.exe" || { echo "::error::missing ngpeek.exe"; exit 1; }
           cp device/ngromdump/out/build/ngage-release/ngromdump.mdl "$card/system/recogs/"
           cp device/ngromdump/out/build/ngage-release/ngromdump.exe "$card/ngromdump/"
           test -s "$card/system/recogs/ngromdump.mdl" || { echo "::error::missing ngromdump.mdl"; exit 1; }
           test -s "$card/ngromdump/ngromdump.exe" || { echo "::error::missing ngromdump.exe"; exit 1; }
           cp device/ngromdump/README.md "$card/ngromdump/"
           info ngromdump > "$card/ngromdump/BUILD-INFO.txt"
-          (cd "$card" && zip -r -9 -X ../ngromdump.zip system ngromdump)
+          (cd "$card" && zip -r -9 -X ../ngromdump.zip system ngromdump ngpeek)
           unzip -l dist/ngromdump.zip
           # The others, which are run with ngage-link, one zip each: the
           # program's folder from device/ as in the repository, with the built

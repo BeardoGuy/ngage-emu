@@ -92,24 +92,29 @@ for phone C's image).
 A way to read a phone's firmware that writes nothing to its flash and
 needs no box, for a phone whose firmware has no other copy.
 `device/ngromdump` is a Symbian program that the phone starts from the
-memory card at boot (nothing is installed); it copies the ROM windows the
-phone maps for reading to the card, in user mode. That is all of the
-firmware files' areas but flash 0x17000-0x316FFF in V4.03 (most of the
-coded DSP area), which only supervisor mode can read; romdump lists what
-is missing. How it works and what it covers: docs/FLASHING.md, section 13.
+memory card at boot (nothing is installed) and that copies the firmware
+to the card. How it works and what it covers: docs/FLASHING.md,
+section 13.
 
-Card (FAT, at least 26 MB free; the CI release has it as `ngromdump.zip`,
-or build it, device/ngromdump/README.md):
+Card (FAT, at least 32 MB free; the CI release has it as `ngromdump.zip`,
+or build both, device/ngromdump/README.md):
 
     \system\recogs\ngromdump.mdl
     \ngromdump\ngromdump.exe
+    \ngpeek\ngpeek.exe
+
+ngromdump copies the main ROM and the language pack in user mode, then
+runs ngpeek, which copies ENOS's window (flash 0-5 MB, the part user mode
+may not read) in supervisor mode, its driver loaded from the card. One
+boot reads every page of the firmware files' areas.
 
 1. Switch the phone off, put the card in, switch it on and leave it on
    (at the idle screen, or at "Insert SIM card": it needs no SIM) for
    10 minutes.
 2. Switch the phone off before taking the card out.
-3. On the card, `\ngromdump\done.txt` means it finished and `log.txt`
-   ends with "all done". Copy the whole `\ngromdump` folder to the PC.
+3. On the card, `\ngromdump\done.txt` means it finished; `log.txt` ends
+   with "ngpeek: result 0" and "all done". Copy the `\ngromdump` and
+   `\ngpeek` folders to the PC, side by side.
 4. Then:
 
        py romdump.py assemble <copied folder> flash.bin --mcu nem440.3c1 --ppm nem440.326
@@ -118,23 +123,25 @@ or build it, device/ngromdump/README.md):
    page at its flash address and reports how many pages of each MCU and
    language pack area were read (--mcu/--ppm: the files whose areas to
    check, V4.03's by default), whether the two views of chip 0 agree, and
-   the sizes in the ROM headers. A log whose last run has no "all done"
-   gets a warning.
+   the sizes in the ROM headers. It takes ngpeek's dump from the `ngpeek`
+   folder next to the given one (or `--peek FOLDER`). It then checks the
+   bootstrap's own ROM check MD5s (sector 0, 0x8F00) against the image:
+   both match only if every byte they cover was read right. A log whose
+   last run has no "all done" gets a warning.
 
 The card starts the dump once: `ngromdump.exe` writes `started.txt`
 before anything else and `done.txt` at the end, and the recognizer starts
 nothing while either is on the card, so a dump that a restart cut short
 does not start again by itself. To run it again, keep a copy of
 `log.txt`, delete `started.txt`, `done.txt` and the `.bin` files on the
-card (keep `ngromdump.exe`), and boot again. Taking the card out (or
+card (keep `ngromdump.exe`) and everything in `\ngpeek` but `ngpeek.exe`,
+and boot again. Taking the card out (or
 deleting `\system\recogs\ngromdump.mdl`) disables it completely: nothing
 is copied to C: and no setting changes.
 
-The range a user-mode dump lacks (flash 0x17000-0x316FFF in V4.03) can be
-read in supervisor mode from the card too, with device/ngpeek (its
-README, "From the memory card"), and added:
-
-    py romdump.py assemble <copied ngromdump folder> flash.bin --peek <copied ngpeek folder>
+Without `\ngpeek\ngpeek.exe` on the card, ngromdump tries ENOS's window
+from user mode, which stops after 64 pages, and the dump lacks flash
+0x17000-0x316FFF (V4.03).
 
 Run it twice and compare, to rule out a bad read:
 
