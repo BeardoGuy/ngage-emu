@@ -66,6 +66,42 @@ any PIN command without checking the digits. For `**05*` and
 Typing `**`: a second quick press of `*` turns it into `+`. Wait about a
 second between the two presses.
 
+## Less known codes
+
+None of these is in the web lists read for the N-Gage (see Web sources). No
+secret `*#...#` code was found beyond the table above.
+
+| Code | What it does | Checked |
+|---|---|---|
+| `#pw+code+n#` | Takes off a SIM lock (the lock that ties the phone to an operator) | [ROM] [EMU] |
+| `*pw+code+n#` | Puts a SIM lock on | [ROM] [EMU] |
+| `n#`, one to three digits | Fetches the number stored at place n on the SIM | [ROM] |
+| `0`, `1`, `2`, `3`, `4`, `1x`, `2x`, then Send | Controls the calls in progress | [ROM] |
+
+WARNING: do not try the `pw` codes on a real phone. A list for other Nokia
+phones calls `#pw+1234567890+1#` a harmless way to show the lock status [WEB],
+but this firmware passes it on as an attempt to unlock [ROM]. Phones usually
+allow only a few wrong attempts; the limit on a NEM-4 was not looked up.
+
+- `p`, `w` and `+` are typed with quick presses of `*`: two for `+`, three for
+  `p`, four for `w`. `code` and `n` are digits; `n` presumably picks which
+  lock. The code acts on the last `#`, without Send. In the emulator both
+  forms, with the made-up code 1234567890 and 1, answer "Not allowed" [EMU].
+- `1#`, `5#` and `250#` only stayed on the screen in the emulator. What the
+  simulated SIM has stored there was not checked, so the fetch was not seen
+  working.
+- The call digits have these meanings in 3GPP TS 22.030 (from general
+  knowledge, not read from the ROM): 0 ends held calls or refuses a waiting
+  one, 1 ends the active call and takes the other, 2 holds the active call and
+  takes the other, 3 joins the calls, 4 connects the two callers and leaves;
+  `1x` ends call x, `2x` holds all but call x. The parser accepts them, but
+  what `Phone.app` does with them was not traced. They could not be tried,
+  since calls in the emulator did not get past "Calling".
+
+One leftover does nothing: `Phone.app` has a handler that hands a number to
+`SetDebugAreaL` in `PhoneEngine.dll`. No code that starts it was found, and
+that function is empty in this firmware [ROM].
+
 ## Network service codes
 
 These need Send. The phone turns them into requests to the network, so the
@@ -129,8 +165,12 @@ nowhere in the V4.03 firmware as text.
 | `*3370#`, `#3370#` | Enhanced Full Rate speech on and off | No such code [ROM] |
 
 Lists also give a key combination for formatting C: at power-on: hold Call,
-`*` and `3` while switching on [WEB]. It is not a typed code and was not
-looked for in the firmware or tried.
+`*` and `3` while switching on [WEB]. In the emulator, holding them from
+power-on formatted nothing: the flash changed as little as in a start with no
+key held (13 blocks of 4 KB, against 180 after `*#7370#`) [EMU]. No check for
+these keys was found in the start-up programs, but they were not read in full,
+so a real phone may still differ. Holding Edit, Edit and C, or `3`, `*` and
+Menu formatted nothing either.
 
 One list made for the N-Gage describes `*330*`, `*333*` and `*353*` as
 switching barring on. In this firmware those three can only be switched off
@@ -146,6 +186,11 @@ switching barring on. In this firmware those three can only be switched off
 - `Phone.app` 0x157F8 acts on the number: 0 `*#0000#`, 1 to 4 the SIM codes,
   5 `*#7780#`, 6 `*#7370#`, 8 `*#2820#`. Number 7 has no code and its handler
   does nothing.
+- `PhoneParser.dll` 0x1260 reads `*pw+` and 0x1300 `#pw+`; they end in
+  `LockSimL` and `UnlockSimL` of `SecUi.dll`, called from `phonecntfinder.dll`
+  0xDF8. `n#` is read at 0x19B4 and handled in `Phone.app` 0x1D858. The call
+  digits are read at 0x1D74. The empty debug function is reached from
+  `Phone.app` 0x158DC.
 - `phonecntfinder.dll` 0xEF8 starts the reset through `Rfs.dll`: 0 is
   `script0.txt`, 1 is `script1.txt`.
 
@@ -158,3 +203,5 @@ switching barring on. In this firmware those three can only be switched off
 - https://filesaveas.com/7650.html
 - https://symbianism.blogspot.com/2008/08/nokia-codes.html
 - https://sgcom.squarespace.com/blog/2008/08/06/star-hash-codes
+- https://www.scribd.com/doc/37038547/Nokia-Codes (seen only as a search
+  result; the `#pw+` codes, not for the N-Gage)
