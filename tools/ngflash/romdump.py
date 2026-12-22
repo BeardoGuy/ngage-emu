@@ -12,6 +12,7 @@ whether views of the same flash agree.
 
     py romdump.py assemble E:\\ngromdump flash.bin [--mcu nem440.3c1 --ppm nem440.326]
     py romdump.py files flash.bin OUTDIR --mcu nem434.7c5 --ppm nem434.740
+    py romdump.py assemble E:\\ngromdump flash.bin --mcu nem434.7c5 --ppm nem434.740 --files OUTDIR
 
 files turns a complete image into an MCU file and a language pack, in the
 layout of released files of the same layout (their C8 areas, header
@@ -331,6 +332,14 @@ def cmd_assemble(args):
         diff = [a for a in sorted(have) if have[a][0][1] != ref[image_offset(a):image_offset(a) + PAGE]]
         print("compared with %s: %d of %d pages differ%s" % (args.compare, len(diff), len(have),
               (", first at flash 0x%08X" % diff[0]) if diff else ""))
+    if args.files:
+        if problems:
+            print("no files made: the dump has problems (above)")
+            return 1
+        if not (args.mcu and args.ppm):
+            raise RomDumpError("--files needs --mcu and --ppm: released files of the same layout as the pattern")
+        print()
+        return cmd_files(argparse.Namespace(image=args.out, out=args.files, mcu=args.mcu, ppm=args.ppm))
     return 1 if problems else 0
 
 
@@ -358,10 +367,16 @@ def grow_areas(man, covered, img, others):
             print("%s: area 0x%08X-0x%08X made longer, to 0x%08X (%d blocks of 4 KB more)"
                   % (man["source"], a, e, last, len(new)))
             ar[1] = last
+    grown = {a: e for a, e in areas if [a, e] not in [list(x) for x in man["areas"]]}
     man["areas"] = [tuple(x) for x in areas]
-    c8 = b"".join(a.to_bytes(4, "big") + e.to_bytes(4, "big") for a, e in man["areas"])
-    old = dict((t, v) for t, v in man["fields"])
-    if c8.hex() != old[0xC8]:
+    if grown:
+        # only the grown areas get a new C8 end; the others keep theirs
+        # (some end one byte before their last block)
+        old = bytes.fromhex(dict((t, v) for t, v in man["fields"])[0xC8])
+        c8 = b""
+        for i in range(0, len(old), 8):
+            a = int.from_bytes(old[i:i + 4], "big")
+            c8 += old[i:i + 4] + (grown[a].to_bytes(4, "big") if a in grown else old[i + 4:i + 8])
         man["fields"] = [[t, c8.hex() if t == 0xC8 else v] for t, v in man["fields"]]
 
 
@@ -413,7 +428,7 @@ def cmd_files(args):
             grow_areas(man, covered, img, [list(x) for x in other])
             json.dump(man, open(os.path.join(d, "manifest.json"), "w"), indent=1)
             for a, e in man["areas"]:
-                if a <= 0x7FFFFF and e >= 0x760000 and a < STRIDE:
+                if a <= PM[1] and e >= PM[0]:
                     raise RomDumpError("%s has an area in the PM (0x%08X-0x%08X)" % (path, a, e))
                 name = os.path.join(d, fwtool.area_name(a))
                 old = bytearray(open(name, "rb").read()) if os.path.exists(name) else bytearray()
@@ -455,7 +470,7 @@ def cmd_files(args):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("keep these private if the image came from a phone whose firmware has no other copy;")
-    print("D3 is the released files' and may not fit this firmware (docs/FLASHING.md, section 13)")
+    print("D3 is the released files': one of the same layout did on a phone (docs/FLASHING.md, section 13)")
     return 1 if bad else 0
 
 
@@ -469,6 +484,7 @@ def main():
     a.add_argument("--ppm", help="language pack whose areas to check (default: V4.03's)")
     a.add_argument("--peek", help="a folder of device/ngpeek's supervisor-mode dumps (ngpeek.txt, dumpNN.bin), e.g. of ENOS's window, added as one more view (default: an ngpeek folder next to FOLDER, as on the card)")
     a.add_argument("--compare", help="a flash image to compare with, e.g. the emulator's FLASH.BIN")
+    a.add_argument("--files", metavar="OUTDIR", help="then make the flashable pair as the files command does, with --mcu and --ppm as the pattern")
     f = sub.add_parser("files", help="make an MCU file and a language pack from a complete image (offline)")
     f.add_argument("image", help="a complete flash image from assemble")
     f.add_argument("out", help="folder for the two files")

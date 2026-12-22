@@ -139,8 +139,20 @@ boot reads every page of the firmware files' areas.
    the ROM checks cover more), coded as the flash holds it, with the
    pattern's header fields, D3 and Bluetooth block, and no block for the
    security record. It checks that they unpack to the image again. The
-   pattern's D3 may not fit (docs/FLASHING.md, section 13): try them in
-   the emulator (`ngage-emu install out`) before any phone.
+   pattern's D3 has worked (docs/FLASHING.md, section 13); try the files
+   in the emulator (`ngage-emu install out`) before any phone.
+
+   Steps 4 and 5 in one, from the copied card folders to the files:
+
+       py romdump.py assemble ngromdump flash.bin --mcu nem434.7c5 --ppm nem434.740 --files out
+
+   It makes the files only when the dump is complete and both ROM check
+   MD5s match. Tested: the emulator's V4.03 card dump with nem440's files
+   as the pattern gives a language pack byte-identical to nem440.326 and
+   an MCU file that differs only in sector 0 (the phone keeps the
+   language pack's; flashed after the MCU file, it wins). A V3.46 dev
+   unit's dump with V3.47's files as the pattern gave a pair that runs on
+   a retail NEM-4.
 
 The card starts the dump once: `ngromdump.exe` writes `started.txt`
 before anything else and `done.txt` at the end, and the recognizer starts
