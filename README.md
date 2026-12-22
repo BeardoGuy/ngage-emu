@@ -98,6 +98,10 @@ See [Running and using ngage-emu](docs/USAGE.md) for command-line options, contr
 - [Known issues](docs/KNOWN-ISSUES.md)
 - [Pulse analysis](docs/PULSE.md)
 
+## Credits
+
+- **RazvanG** did the initial research into how the ECP, the copy protection of some N-Gage games, works. The FeatureLab research note, "N-Gage FeatureLab: ECP MMC ID Token Recovery", showed how a game's memory card token is recovered from the game's own files, and RazvanG's review of the integration here explained how a game reads and checks that token. The emulator's support for ECP-protected games is built on this work.
+
 ## License
 
 Copyright 2026 Michael Fitzmayer. Released under the MIT license. See [LICENSE.md](LICENSE.md).
