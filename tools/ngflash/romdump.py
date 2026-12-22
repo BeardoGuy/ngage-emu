@@ -35,11 +35,16 @@ STRIDE = 0x02000000
 # docs/HARDWARE.md "Bootstrap sequence"; checked page by page against the
 # installed image in the emulator]. Chip 0 does not decode A23, so flash
 # 0x800000 is flash 0 again.
+# The end of the part that the bootstrap moves to flash +0x500000: V4.03's
+# value. Other versions differ; bootstrap_split() reads it from the dumped
+# bootstrap's layout table.
+SPLIT_403 = 0x317000
+
 VIEWS = [
     # (virtual start, virtual end, flash start)
     (0x50000000, 0x5000A000, 0x00000000),
-    (0x5000A000, 0x50317000, 0x0050A000),  # moved by the bootstrap (step 9)
-    (0x50317000, 0x50700000, 0x00317000),
+    (0x5000A000, 0x50000000 + SPLIT_403, 0x0050A000),  # moved by the bootstrap (step 9)
+    (0x50000000 + SPLIT_403, 0x50700000, SPLIT_403),
     (0x50700000, 0x50B00000, 0x02000000),
     (0x50B00000, 0x511C0000, 0x04000000),
     (0x51230000, 0x51300000, 0x04730000),  # language pack
@@ -68,6 +73,30 @@ def flash_of(va):
                 a -= CHIP  # chip 0's mirror
             return a
     return None
+
+
+def bootstrap_split(folder):
+    """The moved part's end, from the layout table at flash 0x830 (a count,
+    a word, then 16-byte entries: flash start, size, attributes, 0): the
+    end of the entry that starts at 0x300000. The bootstrap's code holds
+    the same value (at 0x3438 in V4.03)."""
+    path = os.path.join(folder, "50000000.bin")
+    if not os.path.exists(path):
+        return None
+    d = open(path, "rb").read(0xA000)
+    if len(d) < 0x1000:
+        return None
+    n = int.from_bytes(d[0x830:0x834], "little")
+    for i in range(min(n, 64)):
+        start, size = (int.from_bytes(d[0x838 + i * 16 + k:0x83C + i * 16 + k], "little") for k in (0, 4))
+        if start == 0x300000 and 0 < size < 0x100000:
+            return start + size
+    return None
+
+
+def set_split(split):
+    VIEWS[1] = (0x5000A000, 0x50000000 + split, 0x0050A000)
+    VIEWS[2] = (0x50000000 + split, 0x50700000, split)
 
 
 def image_offset(a):
@@ -100,8 +129,29 @@ def unreadable(va, bad):
     return any(s <= va <= e for s, e in bad)
 
 
+def gaps(have, lo, hi):
+    """The flash ranges in lo-hi with no page read."""
+    out, start = [], None
+    for a in range(lo // PAGE * PAGE, hi + 1, PAGE):
+        if a not in have:
+            start = a if start is None else start
+        elif start is not None:
+            out.append((start, a - 1))
+            start = None
+    if start is not None:
+        out.append((start, hi))
+    return out
+
+
 def assemble(folder):
     crcs, bad = read_log(folder)
+    split = bootstrap_split(folder)
+    if split is None:
+        print("WARNING: no layout table in the dump: V4.03's 0x%06X assumed for the end of the moved part" % SPLIT_403)
+    else:
+        if split != SPLIT_403:
+            print("the bootstrap moves ROM 0x5000A000-0x%08X (V4.03: 0x%08X)" % (0x50000000 + split - 1, 0x50000000 + SPLIT_403 - 1))
+        set_split(split)
     img = bytearray(b"\xff" * (3 * CHIP))
     have = {}  # flash page -> list of (va, bytes)
     problems = []
@@ -169,6 +219,8 @@ def cmd_assemble(args):
         for lo, hi in areas:
             n, tot = covered(have, lo, hi)
             print("  0x%08X-0x%08X: %d of %d pages%s" % (lo, hi, n, tot, "" if n == tot else "  <- missing"))
+            for a, b in gaps(have, lo, hi):
+                print("    not read: 0x%08X-0x%08X" % (a, b))
     if image_offset(0x90) // PAGE * PAGE in have or 0 in have:
         size = int.from_bytes(img[0x90:0x94], "little")
         print("main ROM header: base 0x%08X, size 0x%08X (the windows cover 0x%08X)"

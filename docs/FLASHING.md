@@ -718,27 +718,37 @@ tools/ngflash/README.md, "romdump".
   starts `E:\ngromdump\ngromdump.exe` in a process of its own and
   returns, unless `E:\ngromdump\started.txt` or `done.txt` is there.
 - What it reads, in user mode: the EKA1 ROM is mapped readable for user
-  code. Three windows ([ROM] HARDWARE.md, "Bootstrap sequence";
-  [EMU] every page readable from user mode):
+  code. Three windows ([ROM] HARDWARE.md, "Bootstrap sequence"; [DEV]
+  the first two are readable from user mode on a phone, ENOS's window is
+  not):
 
   | Window | Bytes | Flash behind it |
   |---|---|---|
-  | 0x50000000 | 0x011C0000 | 0-0x9FFF; 0x50A000-0x816FFF (moved by the bootstrap; 0x800000 is chip 0 again); 0x317000-0x6FFFFF; 0x02000000-0x023FFFFF; 0x04000000-0x046BFFFF |
+  | 0x50000000 | 0x011C0000 | 0-0x9FFF; 0x50A000-0x816FFF (moved by the bootstrap; 0x800000 is chip 0 again, so 0-0x16FFF); 0x317000-0x6FFFFF; 0x02000000-0x023FFFFF; 0x04000000-0x046BFFFF (V4.03; romdump takes the end of the moved part, 0x317000 here, from the dumped bootstrap) |
   | 0x51230000 | 0x00140000 | 0x04730000-0x047FFFFF, then 0x00700000-0x0076FFFF (language pack) |
-  | 0x51400000 | 0x00500000 | 0-0x4FFFFF (ENOS's window; the only view of the coded DSP area 0xA000-0x2B2FFF, plain on a phone) |
+  | 0x51400000 | 0x00500000 | 0-0x4FFFFF (ENOS's window; supervisor only: it stops after 64 pages) |
 
 - Faults: a helper thread copies page by page and reports its progress;
   a page that faults kills only that thread (KERN-EXEC 3), is filled with
   FF and logged, and the dump goes on, at most 64 such pages a window.
-  [EMU] About 770 faulting pages in a row (an 8 MB ENOS window, flash 5-8
-  MB not mapped there) once ended in a restart (reason 26). The log has
+  [EMU] About 770 faulting pages in a row (an 8 MB ENOS window read from
+  user mode before the emulator checked permissions, flash 5-8 MB not
+  mapped there) once ended in a restart (reason 26). The log has
   a CRC-32 of every 64 KB.
-- Coverage [EMU, V4.03]: romdump.py found every page of the MCU file's
-  areas (0-0xFFFF, 0x10000-0x6FFFFF, 0x02000000-0x023FFFFF,
+- Coverage [DEV, EMU V4.03]: every page of the MCU file's areas
+  (0-0xFFFF, 0x10000-0x6FFFFF, 0x02000000-0x023FFFFF,
   0x04000000-0x046B4FFF) and the language pack's (0-0xFFFF,
-  0x04730000-0x047FFFFF, 0x00700000-0x0076BFFE), the two views of chip 0
-  agreed, and the pages matched the installed image except the PM, which
-  the running phone had changed. The PM (0x7F0000) and 0x770000-0x7EFFFF
+  0x04730000-0x047FFFFF, 0x00700000-0x0076BFFE) except flash
+  0x17000-0x316FFF: the rest of the coded DSP area (0xA000-0x2B2FFF) and
+  what follows it up to the moved part. Only ENOS's window shows that, in
+  supervisor mode. The two views of chip 0 agreed, and in the emulator the
+  pages matched the installed image except the PM, which the running
+  phone had changed.
+- [OPEN] Reading 0x17000-0x316FFF without writing flash needs kernel-side
+  code: device/ngpeek's dump (a driver's factory function, supervisor
+  mode) reads it, but ngpeek writes its driver to C:, which is flash.
+  Whether `User::LoadLogicalDevice` takes the driver and its DLL from the
+  memory card is not tried yet. The PM (0x7F0000) and 0x770000-0x7EFFFF
   come along through the 0x50000000 window. Drive C: (0x02400000 on) is
   not mapped; ngdump or a file copy reads that.
 - The emulator needed chip 0's mirror at 0x00800000 for it (machine.c):
@@ -754,7 +764,8 @@ phone:
   nothing), so D3 is not checked when it arrives. [OPEN] Whether it is
   checked against the data while programming; only a write can show it.
 - The coded DSP area: the files hold flash 0xA000-0x2B2FFF coded, a phone
-  holds it plain (section 10). fwtool codes it again only with V4.03's
+  holds it plain (section 10), and a dump from user mode lacks most of it
+  (above). fwtool codes it again only with V4.03's
   key, so the dumped header at flash 0x174 must be one fwtool knows.
 - Per-phone data: sector 0's security record (0x12C-0x163) and the PM
   belong to the phone that was read. They stay out of anything flashed to

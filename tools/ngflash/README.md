@@ -93,8 +93,10 @@ A way to read a phone's firmware that writes nothing to its flash and
 needs no box, for a phone whose firmware has no other copy.
 `device/ngromdump` is a Symbian program that the phone starts from the
 memory card at boot (nothing is installed); it copies the ROM windows the
-phone maps for reading to the card, in user mode. How it works and what it
-covers: docs/FLASHING.md, section 13.
+phone maps for reading to the card, in user mode. That is all of the
+firmware files' areas but flash 0x17000-0x316FFF in V4.03 (most of the
+coded DSP area), which only supervisor mode can read; romdump lists what
+is missing. How it works and what it covers: docs/FLASHING.md, section 13.
 
 Card (FAT, at least 26 MB free; the CI release has it as `ngromdump.zip`,
 or build it, device/ngromdump/README.md):

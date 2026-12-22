@@ -24,8 +24,9 @@ cover.
    - 0x51230000, 0x00140000 bytes: the language pack (flash
      0x04730000-0x047FFFFF, then 0x00700000 on);
    - 0x51400000, 0x00500000 bytes: ENOS's window on flash 0-0x4FFFFF,
-     the only view of 0xA000-0x316FFF (the coded DSP area, plain on a
-     phone).
+     the only view of 0x17000-0x316FFF (most of the coded DSP area, plain
+     on a phone). It is supervisor only: on a phone its first 64 pages
+     fault and the window stops, so a dump lacks that range.
    A page user mode may not read would fault, so a helper thread does the
    copying and reports how far it got. If it dies (KERN-EXEC 3; only that
    thread ends), the page is filled with FF and listed in the log, and a
@@ -65,13 +66,14 @@ sector 0, the PM at 0x7F0000): keep them private.
 
 A V4.03 phone, card folder with `--mmc-writable`, recognizer as above:
 
-- The default windows: every page readable from user mode, 25 MB in 384
-  helper threads, about 5 minutes. romdump found every page of the V4.03
-  MCU and language pack areas, the two views of chip 0 agree, and the
-  pages match the installed image except the PM, which the emulated phone
-  had changed.
-- ENOS's window to 8 MB: flash 5-8 MB (0x51900000 on) is not mapped
-  there. Its 768 unreadable pages were logged and filled with FF, but
+- The default windows: as on a phone, ENOS's window faults (since the
+  emulator checks user-mode permissions) and stops after 64 pages; the
+  rest is read, about 5 minutes. romdump found every page of the V4.03
+  MCU and language pack areas but flash 0x17000-0x316FFF, the two views
+  of chip 0 agree, and the pages match the installed image except the
+  PM, which the emulated phone had changed.
+- ENOS's window to 8 MB, while the emulator still let user code read it:
+  flash 5-8 MB (0x51900000 on) is not mapped there. Its 768 unreadable pages were logged and filled with FF, but
   near the end the phone restarted (reason 26), the dump started again on
   the next boot and replaced its log. Hence the 64-page limit, the
   appended log and `started.txt`.
