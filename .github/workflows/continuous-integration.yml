@@ -64,7 +64,8 @@ jobs:
 
   # One application for Apple silicon and Intel Macs. libaaruformat builds for
   # one processor at a time, so each gets a build of its own; lipo joins the
-  # two programs. Rosetta runs the Intel one's tests.
+  # two programs. Apple silicon runs the Intel one too, through Rosetta; an
+  # Intel runner cannot run the one for Apple silicon, so its tests are left out.
   macos:
     runs-on: macos-26-intel
     steps:
@@ -73,10 +74,13 @@ jobs:
         run: |
           set -euo pipefail
           for arch in arm64 x86_64; do
-            cmake -S . -B "build-$arch" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_APPLE_SILICON_PROCESSOR="$arch" -DCMAKE_OSX_ARCHITECTURES="$arch"
+            cmake -S . -B "build-$arch" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$arch"
             cmake --build "build-$arch"
-            ctest --test-dir "build-$arch" --output-on-failure
+            if [ "$(uname -m)-$arch" = x86_64-arm64 ]; then
+              echo '::notice::The arm64 tests were not run: this runner is an Intel Mac'
+            else
+              ctest --test-dir "build-$arch" --output-on-failure
+            fi
           done
       - name: Package application
         run: python3 tools/package-macos.py --build build-arm64 build-x86_64 --output dist
@@ -89,7 +93,9 @@ jobs:
           codesign --verify --strict --verbose=2 "$app"
           lipo "$app/Contents/MacOS/ngage-emu" -verify_arch arm64 x86_64
           for arch in arm64 x86_64; do
-            arch "-$arch" "$app/Contents/MacOS/ngage-emu" --help
+            if [ "$(uname -m)-$arch" != x86_64-arm64 ]; then
+              arch "-$arch" "$app/Contents/MacOS/ngage-emu" --help
+            fi
           done
       - uses: actions/upload-artifact@v4
         with:

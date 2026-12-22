@@ -8,6 +8,15 @@ endif()
 
 project(ngage-emu VERSION 0.1.0 LANGUAGES C)
 
+# libaaruformat goes by the system's processor, not by the one built for,
+# and even sets CMAKE_OSX_ARCHITECTURES from it for everything after it.
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+  if(CMAKE_OSX_ARCHITECTURES MATCHES ";")
+    message(FATAL_ERROR "Build for one processor at a time and join the builds (docs/BUILD.md, macOS build)")
+  endif()
+  set(CMAKE_SYSTEM_PROCESSOR "${CMAKE_OSX_ARCHITECTURES}")
+endif()
+
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
