@@ -25,12 +25,10 @@
  *       ARFCN, 8-9 not read, 10-32 the 23-byte block as sent on the air
  *       (pseudo-length, protocol discriminator, message type, body).
  *       0x515DCC0C passes broadcast blocks to RR's decoder.
- *   F0/0x1F from ENOS, before an access: byte 0 the random access
- *       value's fixed bits (its establishment cause), byte 2 how many low
- *       bits the DSP is to draw at random.
+ *   F0/0x1F from ENOS, before an access: not understood, not needed.
  *   F0/0x0C from ENOS: send an access burst; byte 1 is 0 for the first, 1
- *       for a retry, byte 3 the random number of slots to wait (it is not
- *       the access value). ENOS then waits for F0/0x84 (0x514C965C): byte
+ *       for a retry, byte 2 the access value, byte 3 the random number of
+ *       slots to wait. ENOS then waits for F0/0x84 (0x514C965C): byte
  *       0 the access value sent, 1-3 the burst's frame number. Layer 1
  *       passes them to RR as the request reference (0x515DC5B4), and RR
  *       keeps it only if the value's fixed bits are the cause it asked for.
@@ -51,7 +49,33 @@
  *       The field test display shows byte 5 bits 0-2 ([HYP] the quality,
  *       RXQUAL). Bytes 0, 1, 4 and 6-7 are not understood; the cell sends 0.
  *
- * The cell broadcasts SI1-SI4 of a test network (MCC 001, MNC 01, LAC 1,
+ * The packet data channel (GPRS) uses these too [run, except as noted]:
+ *   An access value 0x7X asks for it (one-phase access). The immediate
+ *       assignment is as on the air; ENOS then sends F0/0x02 with payload
+ *       byte 8 0x91, and with 0x60 again when it leaves the channel.
+ *   Downlink blocks are F0/0x80: byte 0 0x90 plus the coding scheme (1-4),
+ *       1 the BSIC, 2 bit 0 a failed decode and bits 1-3 the timeslot
+ *       counted from the first one assigned, 3-5 the frame number after
+ *       the block, 10 on the block with its MAC header. Control blocks go
+ *       to PhoNet object 0x03 as the rest of layer 1 does, data blocks to
+ *       object 0x25, RLC's (0x514AF758).
+ *   F0/0x82 to object 0x25: a downlink flow starts; byte 5 bits 0-2 the
+ *       timeslot, counted as above. RLC drops data blocks before it
+ *       (0x5155F0CC and on). [HYP] that the DSP sends it with the first
+ *       block.
+ *   F0/0x81 to object 0x25: the next uplink block is the phone's; byte 0
+ *       0x91, 5 [HYP] the timeslot. ENOS answers with resource 0xFD, id
+ *       0x01: byte 1 0x90 plus the coding scheme, 2 on the RLC data block.
+ *   F0/0x24 from ENOS: a downlink block polled it, and it wants the
+ *       channel's quality for its acknowledgement. The DSP answers with
+ *       F0/0x82 to object 0x03 (0x515E7288): byte 0 bit 7 clear, bits 4-6
+ *       RXQUAL, 1 bits 0-5 SIGN_VAR, 2 the level in dBm, 3 which timeslots
+ *       have an interference level (bit 7 slot 0), 4-11 those levels.
+ *   F0/0x1B from ENOS with sub-type 0x91: the answer to a poll; bytes 2-3
+ *       the low half of the frame number it is to be sent at.
+ * gprs.h has the network's side of what they carry.
+ *
+ * The cell broadcasts SI1-SI4 and SI13 of a test network (MCC 001, MNC 01, LAC 1,
  * cell 1) on ARFCN 0 with no neighbours, and empty paging blocks. With
  * them ENOS camps, finishes cell selection and starts a location update.
  * The cell answers its access with an SDCCH/8 (subchannel 0 on timeslot
@@ -66,10 +90,13 @@
 
 #include <string.h>
 
-#define FRAME_NUM 3u /* a TDMA frame is 3/650 s (120/26 ms) */
-#define FRAME_DEN 650u
-#define BLOCK     23u
-#define FILL      0x2Bu
+#define FRAME_NUM   3u /* a TDMA frame is 3/650 s (120/26 ms) */
+#define FRAME_DEN   650u
+#define BLOCK       23u
+#define FILL        0x2Bu
+#define OBJ_PH      0x03u
+#define OBJ_RLC     0x25u
+#define ACCESS_WAIT 217u /* frames (1 s) an assigned uplink flow may take to start */
 
 /* System information, 44.018 9.1.31-9.1.36, as broadcast. */
 static const u8 si1[BLOCK] = {
@@ -93,14 +120,19 @@ static const u8 si3[BLOCK] = {
     0x00,                         /* cell options */
     0x00, 0x00,                   /* cell selection: no hysteresis, minimum levels 0 */
     0x00, 0x00, 0x00,             /* RACH control */
-    FILL, FILL, FILL, FILL        /* rest octets */
+    0x2C, FILL, FILL, FILL        /* rest octets: GPRS, RA colour 0, SI13 at TC 4 */
 };
 static const u8 si4[BLOCK] = {
     0x31, 0x06, 0x1C,                                          /* pseudo-length 12, RR, SI4 */
     0x00, 0xF1, 0x10, 0x00, 0x01,                              /* LAI */
     0x00, 0x00,                                                /* cell selection */
     0x00, 0x00, 0x00,                                          /* RACH control */
-    FILL, FILL, FILL, FILL, FILL, FILL, FILL, FILL, FILL, FILL /* rest octets */
+    0x01, FILL, FILL, FILL, FILL, FILL, FILL, FILL, FILL, FILL /* rest octets: GPRS as in SI3 */
+};
+static const u8 si13[BLOCK] = {
+    0x01, 0x06, 0x00, /* pseudo-length 0, RR, SI13 */
+    0x80, 0x00, 0x58, 0x58, 0xEF, 0x80, 0x00, 0x03,
+    FILL, FILL, FILL, FILL, FILL, FILL, FILL, FILL, FILL, FILL, FILL, FILL
 };
 /* Paging request type 1 with no identity (9.1.22): an idle paging block. */
 static const u8 page_none[BLOCK] = {
@@ -224,7 +256,7 @@ void ng_cell_sch(u8 out[4], u8 bsic, u32 fn)
  * TC 4 and 5 are SI3 here). */
 static const u8 *bcch_block(u32 fn)
 {
-    static const u8 *const by_tc[8] = { si1, si2, si3, si4, si3, si3, si3, si4 };
+    static const u8 *const by_tc[8] = { si1, si2, si3, si4, si13, si3, si3, si4 };
     return by_tc[(fn / 51u) % 8u];
 }
 
@@ -242,13 +274,24 @@ static void send_block(NgCell *c, u8 sub, u32 fn, const u8 *blk, NgCellSend *sen
     pl[8] = pl[9] = 0;
     memcpy(pl + 10, blk, BLOCK);
     c->sent++;
-    send(ctx, 0x80u, pl, sizeof pl);
+    send(ctx, OBJ_PH, 0x80u, pl, sizeof pl);
+}
+
+/* Whether frame fn ends a radio block of the packet data channel: three
+ * blocks of four frames in every 13 (45.002 clause 7, table 6). */
+static int pdch_end(u32 fn)
+{
+    u32 t = fn % 13u;
+    return t != 12u && t % 4u == 3u;
 }
 
 /* Whether frame fn ends something the DSP reports. */
 static int frame_work(const NgCell *c, u32 fn)
 {
     u32 t51 = fn % 51u;
+    if (c->pdch && pdch_end(fn)) {
+        return 1;
+    }
     if (c->access_want) {
         return 1;
     }
@@ -260,6 +303,51 @@ static int frame_work(const NgCell *c, u32 fn)
         return t51 == 3u || t51 == 12u;
     }
     return c->camped && (t51 == 5u || t51 == 20u || (t51 >= 9u && t51 <= 49u && (t51 % 10u == 9u || t51 % 10u == 5u)));
+}
+
+/* A radio block of the packet data channel ends with frame fn: what the DSP
+ * received in it, and the call for the next uplink block. */
+static void packet_block(NgCell *c, u32 fn, NgCellSend *send, void *ctx)
+{
+    u8 pl[10 + NG_GPRS_BLOCK], cs;
+    u32 at = (fn + NG_CELL_HYPER - 3u) % NG_CELL_HYPER, next = (fn + 1u) % NG_CELL_HYPER;
+    u32 len, end;
+    int grant;
+    if (c->answer_on && (u16)at == c->answer_fn) { /* sent in this block */
+        c->answer_on = 0;
+        ng_gprs_uplink(&c->gprs, c->answer, BLOCK);
+    }
+    len = ng_gprs_downlink(&c->gprs, at, pl + 10, &cs);
+    pl[0] = (u8)(0x90u + cs);
+    pl[1] = NG_CELL_BSIC;
+    pl[2] = 0;  /* bits 1-3: timeslot, counted from the first assigned */
+    end = next; /* ENOS answers a poll 9 frames after it: 13 after the block's first */
+    pl[3] = (u8)(end >> 16);
+    pl[4] = (u8)(end >> 8);
+    pl[5] = (u8)end;
+    pl[6] = pl[7] = pl[8] = pl[9] = 0;
+    c->sent++;
+    if (pl[10] & 0xC0u) {
+        if (pl[11] >> 2 == 0x02u) { /* packet downlink assignment: a new flow */
+            c->dl_begun = 0;
+        }
+    } else if (!c->dl_begun) {
+        static const u8 begin[6] = { 0x91, 0, 0, 0, 0, 0 };
+        c->dl_begun = 1;
+        c->sent++;
+        send(ctx, OBJ_RLC, 0x82u, begin, sizeof begin);
+    }
+    /* Control blocks go to layer 1, data blocks to RLC. */
+    send(ctx, pl[10] & 0xC0u ? OBJ_PH : OBJ_RLC, 0x80u, pl, 10u + len);
+    if (next % 13u == 12u) {
+        next = (next + 1u) % NG_CELL_HYPER; /* the idle or timing advance frame */
+    }
+    grant = ng_gprs_grant(&c->gprs, next);
+    if (grant) {
+        static const u8 call[6] = { 0x91, 0, 0, 0, 0, NG_GPRS_TN };
+        c->sent++;
+        send(ctx, OBJ_RLC, 0x81u, call, sizeof call);
+    }
 }
 
 /* Frame fn has ended: report what the DSP received in it. */
@@ -276,7 +364,7 @@ static void frame_end(NgCell *c, u32 fn, NgCellSend *send, void *ctx)
         c->access_fn = fn;
         c->assign_want = 1;
         c->sent++;
-        send(ctx, 0x84u, pl, sizeof pl);
+        send(ctx, OBJ_PH, 0x84u, pl, sizeof pl);
     }
     if (c->sync_want && t51 % 10u == 1u && t51 < 50u) {
         u8 pl[14];
@@ -293,7 +381,10 @@ static void frame_end(NgCell *c, u32 fn, NgCellSend *send, void *ctx)
         ng_cell_sch(pl + 10, NG_CELL_BSIC, fn);
         c->sync_want = 0;
         c->sent++;
-        send(ctx, 0x80u, pl, sizeof pl);
+        send(ctx, OBJ_PH, 0x80u, pl, sizeof pl);
+    }
+    if (c->pdch && pdch_end(fn)) {
+        packet_block(c, fn, send, ctx);
     }
     if (c->dedicated) {
         if (t51 == 3u) {
@@ -307,7 +398,7 @@ static void frame_end(NgCell *c, u32 fn, NgCellSend *send, void *ctx)
         } else if (t51 == 12u) {
             static const u8 rts[1] = { 0x80 };
             c->sent++;
-            send(ctx, 0x86u, rts, sizeof rts);
+            send(ctx, OBJ_PH, 0x86u, rts, sizeof rts);
         }
     } else if (c->camped) {
         if (t51 == 5u) {
@@ -318,16 +409,26 @@ static void frame_end(NgCell *c, u32 fn, NgCellSend *send, void *ctx)
             u8 pl[8] = { 0 };
             pl[2] = pl[3] = (u8)(s8)NG_CELL_LEVEL;
             c->sent++;
-            send(ctx, 0xA0u, pl, sizeof pl);
+            send(ctx, OBJ_PH, 0xA0u, pl, sizeof pl);
         } else if (t51 >= 9u && t51 <= 49u && (t51 % 10u == 9u || t51 % 10u == 5u)) {
             if (c->assign_want) {
                 u8 ia[BLOCK];
                 u32 rf = c->access_fn;
                 memcpy(ia, imm_assign, BLOCK);
+                if ((c->ra & 0xF0u) == 0x70u) { /* one-phase packet access */
+                    ng_gprs_assign_uplink(&c->gprs, ia, NG_CELL_ARFCN, NG_CELL_BSIC);
+                }
                 ia[7] = c->ra;
                 ia[8] = (u8)(((rf / 1326u) % 32u) << 3 | ((rf % 51u) >> 3));
                 ia[9] = (u8)(((rf % 51u) & 7u) << 5 | (rf % 26u));
                 c->assign_want = 0;
+                send_block(c, 0x60, fn - 3u, ia, send, ctx);
+            } else if (ng_gprs_waiting(&c->gprs) && !c->pdch && !c->access_want &&
+                       (!c->gprs.ul || (fn + NG_CELL_HYPER - c->access_fn) % NG_CELL_HYPER > ACCESS_WAIT)) {
+                /* Data for a phone that is idle. */
+                u8 ia[BLOCK];
+                memcpy(ia, imm_assign, BLOCK);
+                ng_gprs_assign_downlink(&c->gprs, ia, NG_CELL_ARFCN, NG_CELL_BSIC);
                 send_block(c, 0x60, fn - 3u, ia, send, ctx);
             } else {
                 send_block(c, 0x60, fn - 3u, page_none, send, ctx);
@@ -338,7 +439,11 @@ static void frame_end(NgCell *c, u32 fn, NgCellSend *send, void *ctx)
 
 void ng_cell_start(NgCell *c, u64 now, u32 cpu_hz)
 {
+    NgGprsIpSend *ip = c->gprs.ip;
+    void *ip_ctx = c->gprs.ip_ctx;
     memset(c, 0, sizeof *c);
+    c->gprs.ip = ip;
+    c->gprs.ip_ctx = ip_ctx;
     c->on = 1;
     c->hz = cpu_hz;
     c->base_at = now;
@@ -346,7 +451,7 @@ void ng_cell_start(NgCell *c, u64 now, u32 cpu_hz)
 
 static int idle(const NgCell *c)
 {
-    return !c->camped && !c->dedicated && !c->sync_want && !c->access_want;
+    return !c->pdch && !c->camped && !c->dedicated && !c->sync_want && !c->access_want;
 }
 
 void ng_cell_run(NgCell *c, u64 now, u32 cpu_hz, NgCellSend *send, void *ctx)
@@ -392,7 +497,7 @@ void ng_cell_command(NgCell *c, u64 now, u32 cpu_hz, u8 id, const u8 *pl, u32 n,
             static const u8 up[1] = { 0x80 };
             c->started = 1;
             c->sent++;
-            send(ctx, 0x86u, up, sizeof up);
+            send(ctx, OBJ_PH, 0x86u, up, sizeof up);
         }
         if (n >= 4) {
             c->sync_arfcn = (u16)(pl[2] << 8 | pl[3]);
@@ -409,29 +514,57 @@ void ng_cell_command(NgCell *c, u64 now, u32 cpu_hz, u8 id, const u8 *pl, u32 n,
                 c->lu = 0;
             }
             c->dedicated = pl[8] == 0x80u;
+            if (c->pdch && pl[8] != 0x91u) {
+                ng_gprs_idle(&c->gprs);
+                c->answer_on = c->dl_begun = 0;
+            }
+            c->pdch = pl[8] == 0x91u;
             c->sent++;
-            send(ctx, 0x89u, &ack, 1);
+            send(ctx, OBJ_PH, 0x89u, &ack, 1);
         }
         break;
     case 0x1B: /* an uplink block: byte 1 the channel, 4-26 the frame */
         if (n >= 4u + BLOCK && c->dedicated && pl[1] == 0x80u) {
             l2_uplink(c, pl + 4);
+        } else if (n >= 4u + BLOCK && c->pdch && pl[1] == 0x91u) {
+            /* The answer to a poll, for the block at the frame in bytes 2-3. */
+            c->answer_on = 1;
+            c->answer_fn = (u16)(pl[2] << 8 | pl[3]);
+            memcpy(c->answer, pl + 4, BLOCK);
         }
         break;
-    case 0x1F: /* random access parameters */
+    case 0x24:
+    {                     /* a poll asks for the channel's quality: answered before the downlink ack */
+        u8 q[12] = { 0 }; /* byte 0 bits 4-6 RXQUAL, 1 bits 0-5 SIGN_VAR, 3 no interference levels */
+        q[2] = (u8)(s8)NG_CELL_LEVEL;
+        c->sent++;
+        send(ctx, OBJ_PH, 0x82u, q, sizeof q);
+        break;
+    }
+    case 0x0C: /* access burst */
         if (n >= 3) {
-            c->ra_base = pl[0];
-            c->ra_bits = pl[2] > 8u ? 8u : pl[2];
+            c->ra = pl[2];
+            c->access_want = 1;
         }
-        break;
-    case 0x0C: /* access burst: the DSP draws the random bits */
-        c->seed = c->seed * 1103515245u + 12345u;
-        c->ra = (u8)(c->ra_base |
-                     ((c->seed >> 16) & ((1u << c->ra_bits) - 1u)));
-        c->access_want = 1;
         break;
     default:
         break;
+    }
+}
+
+void ng_cell_data(NgCell *c, u64 now, u32 cpu_hz, u8 id, const u8 *pl, u32 n, NgCellSend *send,
+                  void *ctx)
+{
+    static const u8 size[5] = { 0, 23, 33, 39, 53 }; /* octets of a CS-1 to CS-4 block */
+    if (!c->on) {
+        return;
+    }
+    ng_cell_run(c, now, cpu_hz, send, ctx);
+    if (id == 0x01 && n >= 2 && c->pdch) {
+        u32 cs = pl[1] - 0x90u;
+        if (cs >= 1 && cs <= 4 && n >= 2u + size[cs]) {
+            ng_gprs_uplink(&c->gprs, pl + 2, size[cs]);
+        }
     }
 }
 

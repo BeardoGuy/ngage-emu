@@ -1237,6 +1237,7 @@ void ng_asic_set_source(NgAsic *a, int id, int level)
 #define DSP_MSG_TONE       0x29u
 #define PN_RES_DEVSOUND    0xE8u
 #define PN_RES_CELL        0xF0u /* layer 1, cell.h */
+#define PN_RES_CELL_DATA   0xFDu /* its uplink packet data blocks */
 #define DS_OPEN            0x20u
 #define DS_START           0x23u
 #define DS_DATA_REQ        0x26u
@@ -1289,16 +1290,17 @@ static u32 dsp_room(const NgAsic *a)
 
 /* NgCellSend: an F0 message from the DSP, dropped when ENOS has left no
  * room for it, as a DSP would have to. */
-static void cell_send(void *ctx, u8 id, const u8 *pl, u32 n)
+static void cell_send(void *ctx, u8 obj, u8 id, const u8 *pl, u32 n)
 {
     NgAsic *a = (NgAsic *)ctx;
-    u8 m[10 + 64] = { 0x12, 0x00, PN_DEV_DSP, PN_RES_CELL, 0, 0, 0x03, 0x01, 0x00, 0 };
+    u8 m[10 + 64] = { 0x12, 0x00, PN_DEV_DSP, PN_RES_CELL, 0, 0, 0, 0x01, 0x00, 0 };
     u32 len = 4u + n;
     if (n > sizeof m - 10u) {
         return;
     }
     m[4] = (u8)(len >> 8);
     m[5] = (u8)len;
+    m[6] = obj;
     m[9] = id;
     memcpy(m + 10, pl, n);
     len = (len + 1u) & ~1u;
@@ -1421,7 +1423,7 @@ static void dsp_take(NgAsic *a)
         return;
     }
     while (r != w) {
-        u8 b[64];
+        u8 b[256];
         u32 n = 0, words, len, i;
         u32 avail = (w + MDI_RING_WORDS - r) % MDI_RING_WORDS;
         for (i = 0; i < 3 && i < avail; i++) {
@@ -1448,7 +1450,7 @@ static void dsp_take(NgAsic *a)
                 hex[3 * i + 2] = ' ';
             }
             hex[n ? 3 * n - 1 : 0] = 0;
-            ng_log(NG_LOG_DEBUG, "dsp: from MCU (%u bytes): %s", (unsigned)(len + 6), hex);
+            ng_log(NG_LOG_DEBUG, "dsp: from MCU (%u bytes, frame %u): %s", (unsigned)(len + 6), (unsigned)ng_cell_fn(&a->cell), hex);
         }
         a->dsp_m2d_msgs++;
         r = (r + words) % MDI_RING_WORDS;
@@ -1469,6 +1471,10 @@ static void dsp_take(NgAsic *a)
         if (n >= 10 && b[3] == PN_RES_CELL && len >= 4) {
             u32 pn = len - 4u < n - 10u ? len - 4u : n - 10u;
             ng_cell_command(&a->cell, a->cpu->cycles, a->cpu_hz, b[9], b + 10, pn, cell_send, a);
+        }
+        if (n >= 10 && b[3] == PN_RES_CELL_DATA && len >= 4) {
+            u32 pn = len - 4u < n - 10u ? len - 4u : n - 10u;
+            ng_cell_data(&a->cell, a->cpu->cycles, a->cpu_hz, b[9], b + 10, pn, cell_send, a);
         }
         if (n >= 10 && b[3] == PN_RES_LINK_CHECK && len == 4) {
             u8 reply[10];

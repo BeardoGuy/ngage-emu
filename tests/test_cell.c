@@ -8,6 +8,7 @@ typedef struct Rx
 {
     u32 n;
     u8 id[64];
+    u8 obj[64];
     u8 pl[64][40];
     u32 len[64];
 } Rx;
@@ -15,11 +16,12 @@ typedef struct Rx
 static Rx g_rx;
 static NgCell g_cell;
 
-static void rx(void *ctx, u8 id, const u8 *pl, u32 n)
+static void rx(void *ctx, u8 obj, u8 id, const u8 *pl, u32 n)
 {
     Rx *r = (Rx *)ctx;
     if (r->n < 64 && n <= 40) {
         r->id[r->n] = id;
+        r->obj[r->n] = obj;
         memcpy(r->pl[r->n], pl, n);
         r->len[r->n] = n;
     }
@@ -75,7 +77,7 @@ void test_cell(void)
     Rx *r = &g_rx;
     u8 cmd[16];
     u8 s[4];
-    u32 i, si[4] = { 0, 0, 0, 0 }, pages = 0, levels = 0, fn;
+    u32 i, si[4] = { 0, 0, 0, 0 }, si13 = 0, pages = 0, levels = 0, fn;
     u64 t = 1000;
 
     ng_cell_sch(s, NG_CELL_BSIC, 1234558u); /* an SCH frame: mod 51 = 1 */
@@ -140,7 +142,9 @@ void test_cell(void)
                 continue;
             }
             fn = (u32)p[3] << 16 | (u32)p[4] << 8 | p[5];
-            if (p[0] == 0x50 && fn % 51u == 2u && p[11] == 0x06) {
+            if (p[0] == 0x50 && fn % 51u == 2u && p[11] == 0x06 && p[12] == 0x00) {
+                si13++;
+            } else if (p[0] == 0x50 && fn % 51u == 2u && p[11] == 0x06) {
                 si[(p[12] - 0x19u) & 3u]++;
             } else if (p[0] == 0x60 && p[11] == 0x06 && p[12] == 0x21) {
                 pages++;
@@ -152,17 +156,15 @@ void test_cell(void)
     CHECK_EQ("a level report each multiframe", levels, 8);
     CHECK_EQ("SI1 once in eight multiframes", si[0], 1);
     CHECK_EQ("SI2 once", si[1], 1);
-    CHECK_EQ("SI3 at TC 2, 4, 5 and 6", si[2], 4);
+    CHECK_EQ("SI3 at TC 2, 5 and 6", si[2], 3);
     CHECK_EQ("SI4 at TC 3 and 7", si[3], 2);
+    CHECK_EQ("SI13 at TC 4", si13, 1);
     CHECK_EQ("nine paging blocks a multiframe", pages, 72);
 
     /* An access burst is confirmed at the next frame with its random
-     * access value, drawn under F0/0x1F's fixed bits, and its frame; the
-     * clock survives a change of CPU clock. */
-    cmd[0] = 0x00; /* cause bits: location updating */
-    cmd[1] = 0x04;
-    cmd[2] = 0x05; /* five random bits */
-    ng_cell_command(c, t, hz, 0x1F, cmd, 3, rx, r);
+     * access value and its frame; the clock survives a change of CPU
+     * clock. */
+    cmd[2] = 0x0B; /* location updating */
     r->n = 0;
     ng_cell_command(c, t, hz, 0x0C, cmd, 8, rx, r);
     ng_cell_run(c, t + frame / 2u + frame / 2u, hz / 2u, rx, r);
@@ -183,7 +185,7 @@ void test_cell(void)
         static const u8 disc[] = { 0x01, 0x53, 0x01 };
         static const u8 accept[] = { 0x03, 0x00, 0x1D, 0x05, 0x02, 0x00, 0xF1, 0x10, 0x00, 0x01, 0x2B };
         static const u8 release[] = { 0x03, 0x02, 0x0D, 0x06, 0x0D, 0x00, 0x2B };
-        CHECK_EQ("random bits under the cause", ra & 0xE0u, 0);
+        CHECK_EQ("the access value sent", ra, 0x0B);
         CHECK_EQ("burst frame reported", afn < ng_cell_fn(c) && afn + 8u > ng_cell_fn(c), 1);
 
         /* The immediate assignment answers it at a paging block. */
@@ -227,5 +229,25 @@ void test_cell(void)
         CHECK_EQ("level in dBm", (s8)m[3], NG_CELL_LEVEL);
         lfn = ng_cell_fn(c);
         CHECK_EQ("next a multiframe later", wait_msg(&t, f, h, 0xA0, 0, m) && ng_cell_fn(c) - lfn == 51u, 1);
+
+        /* A one-phase packet access: a packet channel, whose blocks bring
+         * dummy control blocks and calls for the phone's. */
+        cmd[2] = 0x7A;
+        ng_cell_command(c, t, h, 0x0C, cmd, 8, rx, r);
+        CHECK_EQ("packet access answered", wait_msg(&t, f, h, 0x80, 0x60, m) && m[12] == 0x3F && m[17] == 0x7A, 1);
+        CHECK_EQ("with a packet channel", m[13], 0x10);
+        memset(cmd, 0, sizeof cmd);
+        cmd[8] = 0x91;
+        ng_cell_command(c, t, h, 0x02, cmd, 13, rx, r);
+        CHECK_EQ("its downlink", wait_msg(&t, f, h, 0x80, 0x91, m), 1);
+        fn = (u32)m[3] << 16 | (u32)m[4] << 8 | m[5];
+        CHECK_EQ("in 13 frames' blocks", fn % 13u == 4u || fn % 13u == 8u || fn % 13u == 12u, 1);
+        CHECK_EQ("control block to layer 1", m[10] >> 6 == 1 && r->obj[0] == 0x03, 1);
+        CHECK_EQ("calls for the uplink", wait_msg(&t, f, h, 0x81, 0, m) && m[0] == 0x91, 1);
+        r->n = 0;
+        ng_cell_command(c, t, h, 0x24, cmd, 1, rx, r);
+        for (i = 0; i < r->n && r->id[i] != 0x82; i++) {
+        }
+        CHECK_EQ("quality reported", i < r->n && r->obj[i] == 0x03 && (s8)r->pl[i][2] == NG_CELL_LEVEL, 1);
     }
 }

@@ -11,6 +11,7 @@
 #ifndef NG_CELL_H
 #define NG_CELL_H
 
+#include "gprs.h"
 #include "ng_types.h"
 
 #define NG_CELL_ARFCN 0u       /* the carrier: the one ENOS tries first with no stored list */
@@ -19,8 +20,8 @@
 #define NG_CELL_HYPER 2715648u /* frame numbers wrap here */
 #define NG_CELL_DLQ   4u       /* downlink frames that can wait */
 
-/* Sends a DSP-to-MCU F0 message: id and payload. */
-typedef void NgCellSend(void *ctx, u8 id, const u8 *pl, u32 n);
+/* Sends a DSP-to-MCU F0 message: the PhoNet object it is for, id, payload. */
+typedef void NgCellSend(void *ctx, u8 obj, u8 id, const u8 *pl, u32 n);
 
 typedef struct NgCell
 {
@@ -35,9 +36,6 @@ typedef struct NgCell
     u8 camped;      /* F0/0x02 seen: read the broadcast and paging channels */
     u8 access_want; /* F0/0x0C: burst to confirm */
     u8 ra;          /* the access burst's value */
-    u8 ra_base;     /* F0/0x1F: its fixed bits */
-    u8 ra_bits;     /* and how many low bits are random */
-    u32 seed;       /* for those */
     u32 access_fn;  /* frame the last burst went out in */
     u8 dedicated;   /* on the assigned SDCCH */
     u8 assign_want; /* answer it at the next paging block */
@@ -45,7 +43,13 @@ typedef struct NgCell
     u8 lu;          /* location update: 1 accepted, 2 channel released */
     u8 dl_head, dl_n;
     u8 dl[NG_CELL_DLQ][23]; /* LAPDm frames waiting for the SDCCH */
-    u32 sent;               /* messages made */
+    u8 pdch;                /* on a packet data channel */
+    u8 answer_on;           /* the phone's answer to a poll waits for its block */
+    u16 answer_fn;          /* which starts at this frame (low 16 bits) */
+    u8 answer[23];
+    u8 dl_begun; /* the downlink flow's start was reported */
+    NgGprs gprs; /* the network on it */
+    u32 sent;    /* messages made */
 } NgCell;
 
 /* Starts the frame clock at cycle now (the DSP's release). */
@@ -54,6 +58,10 @@ void ng_cell_start(NgCell *c, u64 now, u32 cpu_hz);
 /* An F0 message from ENOS: id and payload, at cycle now. */
 void ng_cell_command(NgCell *c, u64 now, u32 cpu_hz, u8 id, const u8 *pl, u32 n,
                      NgCellSend *send, void *ctx);
+
+/* A message on the packet data resource (0xFD) from ENOS. */
+void ng_cell_data(NgCell *c, u64 now, u32 cpu_hz, u8 id, const u8 *pl, u32 n, NgCellSend *send,
+                  void *ctx);
 
 /* Runs the frame clock to cycle now. */
 void ng_cell_run(NgCell *c, u64 now, u32 cpu_hz, NgCellSend *send, void *ctx);
