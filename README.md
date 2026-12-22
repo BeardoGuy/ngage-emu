@@ -120,6 +120,24 @@ A phone stuck at a white screen because its drive C: will not mount can be reviv
 
 - **RazvanG** did the initial research into how the ECP, the copy protection of some N-Gage games, works. The FeatureLab research note, "N-Gage FeatureLab: ECP MMC ID Token Recovery", showed how a game's memory card token is recovered from the game's own files, and RazvanG's review of the integration here explained how a game reads and checks that token. The emulator's support for ECP-protected games is built on this work.
 
+## Acknowledgements and Community Contributions
+
+This project builds upon an area of ongoing research and development within the Nokia N-Gage community. I want to acknowledge and express my appreciation to everyone who has contributed preliminary research, shared findings, documentation, tools, ideas, and technical insights that have helped advance our collective understanding of the platform.
+
+The work presented here was approached as an independent investigation into an existing problem, using Claude as an AI-assisted development and research tool, together with access to actual Nokia N-Gage hardware and service equipment. These resources made it possible to conduct experiments, investigate device behavior, explore previously undocumented aspects, and develop approaches of my own.
+
+I want to especially acknowledge RazvanG and BeardoGuy for their prior research, contributions, and shared knowledge, along with everyone else whose work has helped build the foundation for further exploration and development. Their efforts are appreciated and deserve recognition.
+
+I also want to sincerely apologize if the development or presentation of this project has given anyone the impression that their previous work, discoveries, or contributions were being overlooked, appropriated, or presented as entirely new discoveries of my own. That was never my intention, and I regret any frustration or disappointment this may have caused.
+
+Reverse engineering and preservation are rarely efforts that happen in isolation. They are built on shared knowledge, previous discoveries, experimentation, and the willingness of people to document and share what they learn. I genuinely appreciate everyone who has invested their time and effort into this field, whether their contributions are preliminary, ongoing, or already well established.
+
+My intention has never been to diminish anyone else's work or turn this into a competition over who discovered something first. I simply wanted to explore the platform, experiment with the hardware, and contribute something useful to an existing body of research.
+
+I hope this project can be viewed in that spirit: as another contribution to an ongoing community effort, rather than a replacement for, or dismissal of, the work that came before it.
+
+Thank you to everyone who has helped move Nokia N-Gage research and preservation forward.
+
 ## License
 
 Copyright 2026 Michael Fitzmayer. Released under the MIT license. See [LICENSE.md](LICENSE.md).
