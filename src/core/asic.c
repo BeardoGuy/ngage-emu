@@ -1930,6 +1930,12 @@ static void sim_schedule(NgAsic *a, u64 from)
 {
     if (!a->sim_next_at && (a->sim_tx_n || a->sim_out_pos < a->sim_out_n)) {
         a->sim_next_at = from + sim_char_cycles(a);
+        /* The CPU's slice was measured before this event existed: end it,
+           or the byte moves late, together with the card's answer, and the
+           driver loses count of what it has received. */
+        if (!a->cpu->stop) {
+            a->cpu->stop = ARM_STOP_BUDGET;
+        }
     }
 }
 
