@@ -675,4 +675,32 @@ What it cannot see: the screen, Symbian's user interface (no FBUS answer
 depends on it), and regulator outputs that nothing reads back.
 
 Phone C (white screen; clean C: written, 12.6) passes every check: the
-fault, if one is left, is after ENOS, in Symbian's start-up.
+fault, if one is left, is after ENOS, in Symbian's start-up. (It was
+not: phone C works again, 12.12.)
+
+### 12.12 Phone C revived: cause and fix [TESTED]
+
+Phone C works again: on 2026-12-22, started from its own battery, it got
+past the white screen and asked for the PIN.
+
+- Cause: C: would not mount. After the dumper runs and our `ngflash
+  format` (an erase of 0x02400000-0x027EFFFF that left C:'s last Lffs
+  block, 12.6), C: was 63 erased blocks and one old one. EStart formats an
+  unmountable C: only for the AUX start-up reason 105, and phone C's PM
+  has no 0xD4/3 at all, so ENOS used 100: a RAM drive on C:, Starter
+  stopped, white screen. Its firmware (stock, flashed by us, section 9),
+  the PM and the hardware were fine (12.11: every diag check passed).
+  Phone C had a white screen before any of our work too; whether a C:
+  that would not mount caused that one is not known, as C: was erased
+  before it was dumped.
+- Fix: a clean C: that the emulator formatted on its first boot (V4.03,
+  nem440.326), written over all of 0x02400000-0x027FFFFF with ngflash
+  (log ngflash-flash-20261222-121726.log: 32 erases, 230 blocks of 8 KB,
+  P_Data). Raw image md5 15d5d828abc0b50220c9aa4f059fa7b3, about 1.5 MB
+  used. It mounted, and the phone started Symbian's user interface.
+- So the emulator's Lffs format of C: is accepted by a real phone, and the
+  PMM first-boot model holds (src/core/machine.c, ACCURACY.md "C:
+  drive"): without the 105 request an erased C: is never formatted, and a
+  formatted C: needs no request at all.
+- Recovery recipe, with `ngdump.py cdrive`: tools/ngflash/README.md, "A
+  phone with a white screen". `ngflash format` warns about it.
