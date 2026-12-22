@@ -393,24 +393,42 @@ static const u32 grp_enable[NG_IRQ_GROUPS] = {
 
 /* UEM ADC [ROM]: software writes the channel to bits 11-15 of register
  * 0x39 (or 0x139: the bootstrap and the Symbian kernel use that one) and
- * reads the 10-bit result from 0x3A. Channels seen: 13 the battery's BSI
- * resistor (bootstrap 0x3138, kernel 0x503831E0), 25 read eight times in
- * a row by ENOS's battery check, 3, 5, 12 and 23 by the kernel at start-up.
- * [HYP] values of a phone on a charged Nokia battery, no charger: */
-#define UEM_ADC_CTRL 0x39u
-#define ADC_CH_BSI   13u
-#define ADC_CH_VBAT  25u
+ * reads the 10-bit result from 0x3A. The field holds UEM channel x 2 + 1
+ * (ENOS's driver, flash 0x514C0FC0, writes (channel << 1) | 1); even
+ * values (20, from 0x515C22EE) select something else and read 0 here.
+ * ENOS reads by logical channel and maps it to a UEM channel at
+ * 0x515B7F40 (docs/HARDWARE.md, "UEM ADC channels"). Values: [ROM] the
+ * BSI band of a Nokia battery; [HYP] 3.9 V for VBAT (ENOS's battery
+ * check reads 6.0 mV a step); [DEV] the rest as a NEM-4 read them
+ * through ENOS's energy management server (ngflash diag, phone on the
+ * Twister, no charger), raw. Names after the slash are [HYP]. */
+#define UEM_ADC_CTRL  0x39u
+#define ADC_UEM_COUNT 14u
+
+static const u16 adc_uem_value[ADC_UEM_COUNT] = {
+    0,                  /* 0: not read by ENOS */
+    288,                /* 1: logical 5 / battery temperature, 301 K */
+    1007,               /* 2: logical 9 */
+    1010,               /* 3: logical 10, read by the radio code / a temperature */
+    682,                /* 4: logical 8 */
+    5,                  /* 5: logical 6, read by the accessory code */
+    NG_UEM_ADC_BATTERY, /* 6: logical 4, BSI */
+    505,                /* 7: logical 11 */
+    328,                /* 8: logical 12 */
+    1,                  /* 9: logical 2 / charger voltage, none */
+    14,                 /* 10: logical 3, read by the charger code / current */
+    0,                  /* 11: read by the kernel at start-up; not known */
+    0x28A,              /* 12: logical 0 and 1, VBAT, 3.9 V */
+    1002,               /* 13: logical 7 / VBACK? */
+};
 
 static u32 uem_adc(const NgAsic *a)
 {
-    switch ((unsigned)(a->adc_sel >> 11)) {
-    case ADC_CH_BSI:
-        return NG_UEM_ADC_BATTERY;
-    case ADC_CH_VBAT:
-        return 0x28A; /* 3.9 V: ENOS reads 6.0 mV a step [ROM] */
-    default:
+    unsigned field = (unsigned)(a->adc_sel >> 11);
+    if (!(field & 1u) || (field >> 1) >= ADC_UEM_COUNT) {
         return 0;
     }
+    return adc_uem_value[field >> 1];
 }
 
 /* UEM loop-backs for ENOS's power-on self-tests [ROM: St_func.c, flash
