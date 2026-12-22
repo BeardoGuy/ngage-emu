@@ -7,6 +7,8 @@ guesses from that capture.
 Transports:
 - PyFtdiBox: WinUSB (installed for the box with Zadig) through pyftdi and
   libusb. Needs nothing from UFS. Any Python 3 (64-bit is fine).
+- PicoSerial: ngbox, the open stand-in on a Raspberry Pi Pico (pico/,
+  docs/PICO-BOX.md), as a USB serial port. Needs pyserial.
 - Ftdi: an FTDI D2XX DLL. With 64-bit Python use ftd2xx.dll from the FTDI
   driver that UFS installed (no driver change). With 32-bit Python the box's
   own UFS2XX.dll also works (it exports the same D2XX functions).
@@ -188,6 +190,87 @@ class PyFtdiBox:
         return out
 
 
+NGBOX_VID = 0x2E8A
+NGBOX_PID = 0x000A
+
+
+class PicoSerial:
+    """Same interface as Ftdi, for ngbox on a Raspberry Pi Pico. The
+    serial line's settings reach the Pico as USB requests: DTR ends its
+    FBUS pass-through and the baud rate sets the FBUS rate there; flow
+    control and latency mean nothing to it."""
+
+    native = True  # ngbox, not a Twister: UfsBox.identify skips UFS's script
+
+    def __init__(self, port=None):
+        import serial  # pyserial
+
+        self.serial = serial
+        self.port = port
+        self.s = None
+
+    def open(self, index=0):
+        from serial.tools import list_ports
+
+        port = self.port
+        if not port:
+            found = [p.device for p in list_ports.comports()
+                     if p.vid == NGBOX_VID and p.pid == NGBOX_PID and (p.product or "").startswith("ngbox")]
+            if len(found) <= index:
+                raise BoxError("no ngbox (Raspberry Pi Pico, VID 2E8A, PID 000A, product \"ngbox\") found")
+            port = found[index]
+        try:
+            self.s = self.serial.Serial(port, 115200, timeout=0)
+        except self.serial.SerialException as e:
+            raise BoxError("cannot open %s: %s" % (port, e))
+
+    def close(self):
+        if self.s:
+            self.s.close()
+            self.s = None
+
+    def reset(self):
+        self.s.reset_input_buffer()
+        self.s.reset_output_buffer()
+
+    def baud(self, rate):
+        self.s.baudrate = rate
+
+    def data_8n1(self):
+        pass
+
+    def flow(self, mode):
+        pass
+
+    def latency(self, ms):
+        pass
+
+    def timeouts(self, rd_ms, wr_ms):
+        self.s.write_timeout = wr_ms / 1000.0
+
+    def dtr(self, on):
+        self.s.dtr = on
+
+    def rts(self, on):
+        self.s.rts = on
+
+    def write(self, data):
+        n = self.s.write(bytes(data))
+        if n != len(data):
+            raise BoxError("short write %d of %d" % (n, len(data)))
+
+    def read(self, count, timeout_s):
+        out = b""
+        end = time.time() + timeout_s
+        while len(out) < count and time.time() < end:
+            chunk = self.s.read(count - len(out))
+            if chunk:
+                out += chunk
+            else:
+                time.sleep(0.001)
+        return out
+
+
 class UfsBox:
     """Box commands seen in the capture. Every answer ends with 0x72 unless noted."""
 
@@ -261,6 +344,16 @@ class UfsBox:
         """Connect exactly as UFS does: line reset at 9600 baud, box
         identification, switch to 115200. Answers were the same on every
         connect, so nothing here is a fresh challenge."""
+        if getattr(self.f, "native", False):
+            # ngbox answers 0x56 with its own version; there is no UFS
+            # identification to replay
+            self.f.dtr(False)
+            self.drain(0.05)
+            v = self.cmd(b"\x56", 32, timeout_s=3.0)
+            if not v.startswith(b"ngbox"):
+                raise BoxError("not an ngbox: %s" % v.hex())
+            self.log("box: %s" % v.decode("ascii", "replace").strip())
+            return
         self.f.data_8n1()
         self.f.flow(FT_FLOW_NONE)
         self.f.baud(9600)

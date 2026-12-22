@@ -37,7 +37,7 @@ import time
 
 import ui
 from faid import faid_from_msid, format_faid, self_test
-from ufsbox import BoxError, Ftdi, PyFtdiBox, UfsBox
+from ufsbox import BoxError, Ftdi, PicoSerial, PyFtdiBox, UfsBox
 
 ALGORITHM = "s2_amd_b.fia"  # what UFS 2.0.3 loads for these phones [LOG]
 
@@ -445,7 +445,10 @@ def open_box(args, log):
     errors = []
     for kind in tries:
         try:
-            f = Ftdi(args.dll or "ftd2xx.dll") if kind == "d2xx" else PyFtdiBox()
+            if kind == "pico":
+                f = PicoSerial(getattr(args, "port", None))
+            else:
+                f = Ftdi(args.dll or "ftd2xx.dll") if kind == "d2xx" else PyFtdiBox()
         except (OSError, ImportError, AttributeError) as e:
             errors.append("%s: not available (%s)" % (kind, e))
             continue
@@ -1225,7 +1228,8 @@ def main():
         pr.add_argument("--dir", help="folder to look in first for all Nokia files (loaders, MCU, PPM)")
         pr.add_argument("--files", help="folder with w2_2nd.fia, w3_2nd.fia and s2_amd_b.fia (found automatically if left out)")
         pr.add_argument("--mcu", help="MCU file (default nem440.3c1, found automatically)")
-        pr.add_argument("--backend", choices=("auto", "d2xx", "winusb"), default="auto", help="USB transport (default auto: d2xx, then WinUSB)")
+        pr.add_argument("--backend", choices=("auto", "d2xx", "winusb", "pico"), default="auto", help="USB transport (default auto: d2xx, then WinUSB; pico: ngbox on a Raspberry Pi Pico, unverified, docs/PICO-BOX.md)")
+        pr.add_argument("--port", help="serial port of the ngbox for --backend pico (default: found by its USB IDs)")
         pr.add_argument("--dll", help="D2XX DLL for --backend d2xx (default ftd2xx.dll)")
         pr.add_argument("--log", help="log file name")
         pr.add_argument("-v", "--verbose", action="store_true", help="show every box byte and status on screen, as in the log")

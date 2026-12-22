@@ -87,6 +87,15 @@ The image holds files the firmware copies from drive Z: (Nokia's), so keep
 it to yourself. It holds no IMEI, Bluetooth address or SIM data (checked
 for phone C's image).
 
+## ngbox: an open stand-in for the box (in progress)
+
+`pico/` is firmware for a Raspberry Pi Pico that answers the box commands
+ngflash uses, over a USB serial port (`--backend pico`), with the NEM-4
+cable on an RJ45 breakout and an LDO for the phone's supply. The PC side
+is tested; the phone side waits for one logic-analyser recording of the
+Twister's wires. Wiring, parts, power and the capture plan:
+docs/PICO-BOX.md.
+
 ## romdump: a phone's firmware from its memory card
 
 A way to read a phone's firmware that writes nothing to its flash and
