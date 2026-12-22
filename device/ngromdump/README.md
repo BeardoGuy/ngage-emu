@@ -48,10 +48,11 @@ cmake --build out/build/ngage-release
 ```
 
 On a FAT-formatted card: `out/build/ngage-release/ngromdump.mdl` to
-`\system\recogs\`, `ngromdump.exe` to `\ngromdump\`. Switch the phone on
-with the card in and leave it at the idle screen until `done.txt` appears
-on the card (a few minutes), then copy the card's `ngromdump` folder to the
-PC:
+`\system\recogs\`, `ngromdump.exe` to `\ngromdump\` (the CI release's
+`ngromdump.zip` is laid out that way). Switch the phone on with the card
+in, leave it on for 10 minutes, switch it off before taking the card out,
+and check that `done.txt` is on the card. Then copy the card's
+`ngromdump` folder to the PC (more in tools/ngflash/README.md, "romdump"):
 
 ```
 py tools/ngflash/romdump.py assemble <card>\ngromdump flash.bin --mcu nem440.3c1 --ppm nem440.326

@@ -704,3 +704,60 @@ past the white screen and asked for the PIN.
   formatted C: needs no request at all.
 - Recovery recipe, with `ngdump.py cdrive`: tools/ngflash/README.md, "A
   phone with a white screen". `ngflash format` warns about it.
+
+## 13. Reading the firmware from the memory card, no flash writes (2026-12-22)
+
+ngdump (section 12) writes three flash sectors and puts them back from
+Nokia's files, so it suits only a phone whose firmware is in a released
+file. For a phone whose firmware has no other copy, `device/ngromdump`
+reads it without writing flash and without the box; usage in
+tools/ngflash/README.md, "romdump".
+
+- How it starts: S60's apparc loads every `?:\system\recogs\*.mdl` at
+  boot, the memory card's too. `ngromdump.mdl` recognises nothing; it
+  starts `E:\ngromdump\ngromdump.exe` in a process of its own and
+  returns, unless `E:\ngromdump\started.txt` or `done.txt` is there.
+- What it reads, in user mode: the EKA1 ROM is mapped readable for user
+  code. Three windows ([ROM] HARDWARE.md, "Bootstrap sequence";
+  [EMU] every page readable from user mode):
+
+  | Window | Bytes | Flash behind it |
+  |---|---|---|
+  | 0x50000000 | 0x011C0000 | 0-0x9FFF; 0x50A000-0x816FFF (moved by the bootstrap; 0x800000 is chip 0 again); 0x317000-0x6FFFFF; 0x02000000-0x023FFFFF; 0x04000000-0x046BFFFF |
+  | 0x51230000 | 0x00140000 | 0x04730000-0x047FFFFF, then 0x00700000-0x0076FFFF (language pack) |
+  | 0x51400000 | 0x00500000 | 0-0x4FFFFF (ENOS's window; the only view of the coded DSP area 0xA000-0x2B2FFF, plain on a phone) |
+
+- Faults: a helper thread copies page by page and reports its progress;
+  a page that faults kills only that thread (KERN-EXEC 3), is filled with
+  FF and logged, and the dump goes on, at most 64 such pages a window.
+  [EMU] About 770 faulting pages in a row (an 8 MB ENOS window, flash 5-8
+  MB not mapped there) once ended in a restart (reason 26). The log has
+  a CRC-32 of every 64 KB.
+- Coverage [EMU, V4.03]: romdump.py found every page of the MCU file's
+  areas (0-0xFFFF, 0x10000-0x6FFFFF, 0x02000000-0x023FFFFF,
+  0x04000000-0x046B4FFF) and the language pack's (0-0xFFFF,
+  0x04730000-0x047FFFFF, 0x00700000-0x0076BFFE), the two views of chip 0
+  agreed, and the pages matched the installed image except the PM, which
+  the running phone had changed. The PM (0x7F0000) and 0x770000-0x7EFFFF
+  come along through the 0x50000000 window. Drive C: (0x02400000 on) is
+  not mapped; ngdump or a file copy reads that.
+- The emulator needed chip 0's mirror at 0x00800000 for it (machine.c):
+  without it a read of ROM 0x50300000-0x50316FFF stopped the emulator.
+
+What a dump does not give, for turning it into flash files for another
+phone:
+
+- The files' header fields, among them D3 (64 bytes, sent as message 17
+  before an erase): they are not in flash, so a rebuilt file reuses a
+  released file's. [TESTED] A phone's loader acknowledged a D3 with one
+  byte changed exactly like the right one (`ngflash msid`, writes
+  nothing), so D3 is not checked when it arrives. [OPEN] Whether it is
+  checked against the data while programming; only a write can show it.
+- The coded DSP area: the files hold flash 0xA000-0x2B2FFF coded, a phone
+  holds it plain (section 10). fwtool codes it again only with V4.03's
+  key, so the dumped header at flash 0x174 must be one fwtool knows.
+- Per-phone data: sector 0's security record (0x12C-0x163) and the PM
+  belong to the phone that was read. They stay out of anything flashed to
+  another phone, and out of the repository.
+- The Bluetooth module's firmware (the MCU file's block 0x25) is not in
+  the phone's flash windows; a rebuilt file reuses a released one.

@@ -89,19 +89,52 @@ for phone C's image).
 
 ## romdump: a phone's firmware from its memory card
 
-A way to read a phone's firmware that writes nothing to its flash, for a
-phone whose firmware has no other copy: `device/ngromdump` is a Symbian
-program started from the card at boot (no install), which copies the ROM
-windows the phone maps for reading to the card, in user mode. Then:
+A way to read a phone's firmware that writes nothing to its flash and
+needs no box, for a phone whose firmware has no other copy.
+`device/ngromdump` is a Symbian program that the phone starts from the
+memory card at boot (nothing is installed); it copies the ROM windows the
+phone maps for reading to the card, in user mode. How it works and what it
+covers: docs/FLASHING.md, section 13.
 
-    py romdump.py assemble <card>\ngromdump flash.bin --mcu nem440.3c1 --ppm nem440.326
+Card (FAT, at least 26 MB free; the CI release has it as `ngromdump.zip`,
+or build it, device/ngromdump/README.md):
 
-checks each 64 KB against the CRC the phone logged, places the pages at
-their flash addresses, and reports how many pages of each MCU and language
-pack area were read, whether the two views of chip 0 agree, and the ROM
-headers' sizes. In the emulator (V4.03) it covers every page of both files'
-areas. The image holds the phone's own data (sector 0's security record,
-the PM): keep it private. See device/ngromdump/README.md.
+    \system\recogs\ngromdump.mdl
+    \ngromdump\ngromdump.exe
+
+1. Switch the phone off, put the card in, switch it on and leave it on
+   (at the idle screen, or at "Insert SIM card": it needs no SIM) for
+   10 minutes.
+2. Switch the phone off before taking the card out.
+3. On the card, `\ngromdump\done.txt` means it finished and `log.txt`
+   ends with "all done". Copy the whole `\ngromdump` folder to the PC.
+4. Then:
+
+       py romdump.py assemble <copied folder> flash.bin --mcu nem440.3c1 --ppm nem440.326
+
+   It checks each 64 KB against the CRC-32 the phone logged, places every
+   page at its flash address and reports how many pages of each MCU and
+   language pack area were read (--mcu/--ppm: the files whose areas to
+   check, V4.03's by default), whether the two views of chip 0 agree, and
+   the sizes in the ROM headers. A log whose last run has no "all done"
+   gets a warning.
+
+The card starts the dump once: `ngromdump.exe` writes `started.txt`
+before anything else and `done.txt` at the end, and the recognizer starts
+nothing while either is on the card, so a dump that a restart cut short
+does not start again by itself. To run it again, keep a copy of
+`log.txt`, delete `started.txt`, `done.txt` and the `.bin` files on the
+card (keep `ngromdump.exe`), and boot again. Taking the card out (or
+deleting `\system\recogs\ngromdump.mdl`) disables it completely: nothing
+is copied to C: and no setting changes.
+
+Run it twice and compare, to rule out a bad read:
+
+    py romdump.py assemble run1 flash1.bin
+    py romdump.py assemble run2 flash2.bin --compare flash1.bin
+
+The dump and the image hold the phone's own data (sector 0's security
+record, the PM): keep them private.
 
 ## ngdump: read the PM and drive C:
 

@@ -120,7 +120,7 @@ jobs:
           echo "NGAGESDK=$RUNNER_TEMP/ngagesdk-linux-x64" >> "$GITHUB_ENV"
       - name: Build
         run: |
-          for p in ngbench ngfill ngpeek ngrescue; do
+          for p in ngbench ngfill ngpeek ngrescue ngromdump; do
             cmake --preset ngage-release -S "device/$p"
             cmake --build "device/$p/out/build/ngage-release"
           done
@@ -143,6 +143,18 @@ jobs:
           info ngrescue > "$card/ngrescue/BUILD-INFO.txt"
           (cd "$card" && zip -r -9 -X ../ngrescue.zip system ngrescue)
           unzip -l dist/ngrescue.zip
+          # ngromdump.zip too: the recognizer in \system\recogs\, the program
+          # and its README in \ngromdump\, where it writes the dump.
+          card=dist/stage-romdump
+          mkdir -p "$card/system/recogs" "$card/ngromdump"
+          cp device/ngromdump/out/build/ngage-release/ngromdump.mdl "$card/system/recogs/"
+          cp device/ngromdump/out/build/ngage-release/ngromdump.exe "$card/ngromdump/"
+          test -s "$card/system/recogs/ngromdump.mdl" || { echo "::error::missing ngromdump.mdl"; exit 1; }
+          test -s "$card/ngromdump/ngromdump.exe" || { echo "::error::missing ngromdump.exe"; exit 1; }
+          cp device/ngromdump/README.md "$card/ngromdump/"
+          info ngromdump > "$card/ngromdump/BUILD-INFO.txt"
+          (cd "$card" && zip -r -9 -X ../ngromdump.zip system ngromdump)
+          unzip -l dist/ngromdump.zip
           # The others, which are run with ngage-link, one zip each: the
           # program's folder from device/ as in the repository, with the built
           # files where its README expects them (out/build/ngage-release/).
@@ -168,6 +180,7 @@ jobs:
             dist/ngfill.zip
             dist/ngpeek.zip
             dist/ngrescue.zip
+            dist/ngromdump.zip
           if-no-files-found: error
 
   release:
@@ -216,7 +229,7 @@ jobs:
           test -s dist/ngage-emu-windows-x64-pgo.zip
           test -s dist/ngage-emu-windows-x64-pgo-source.zip
           test -s dist/ngage-emu-macos-universal.zip
-          for p in ngbench ngfill ngpeek ngrescue; do test -s "dist/device/$p.zip"; done
+          for p in ngbench ngfill ngpeek ngrescue ngromdump; do test -s "dist/device/$p.zip"; done
           api_status() {
             curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
               -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
@@ -241,7 +254,7 @@ jobs:
             '' 'Download `ngage-emu-windows-x64-pgo.zip` for Windows x64 or `ngage-emu-macos-universal.zip` for macOS 11 or newer (Apple silicon and Intel).' \
             'The macOS application is not notarized: if macOS refuses to open it, use Open Anyway in System Settings, Privacy & Security.' \
             'The source archive includes the patched AaruFormat source used for both.' \
-            '' '`ngbench.zip`, `ngfill.zip`, `ngpeek.zip` and `ngrescue.zip` hold the N-Gage programs from `device/`, built with ngage-toolchain '"$NGAGESDK_RELEASE"': `ngrescue.zip` is laid out as the memory card (extract it to the card'"'"'s root); the others are the program'"'"'s folder from the repository with the built files in `out/build/ngage-release/`, where its README expects them.' \
+            '' '`ngbench.zip`, `ngfill.zip`, `ngpeek.zip`, `ngrescue.zip` and `ngromdump.zip` hold the N-Gage programs from `device/`, built with ngage-toolchain '"$NGAGESDK_RELEASE"': `ngrescue.zip` and `ngromdump.zip` are laid out as the memory card (extract them to the card'"'"'s root); the others are the program'"'"'s folder from the repository with the built files in `out/build/ngage-release/`, where its README expects them.' \
             '' 'None of the archives contains firmware or games.' \
             > release-notes.md
           gh release create "$CI_RELEASE_TAG" dist/ngage-emu-windows-x64-pgo.zip \

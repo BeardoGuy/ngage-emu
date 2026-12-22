@@ -33,7 +33,7 @@ Download the [CI pre-release](https://github.com/ngagesdk/ngage-emu/releases/tag
 - Windows x64: extract `ngage-emu-windows-x64-pgo.zip` and run `ngage-emu.exe`. The Visual C++ Redistributable may be required.
 - macOS 11 or newer, Apple silicon and Intel: extract `ngage-emu-macos-universal.zip` and open `ngage-emu.app`. The application is not notarized by Apple, so macOS refuses the first start: go to System Settings, Privacy & Security, and choose Open Anyway.
 
-The same pre-release has the N-Gage programs from `device/` built for the phone, one zip each: `ngbench.zip`, `ngfill.zip`, `ngpeek.zip` and `ngrescue.zip`.
+The same pre-release has the N-Gage programs from `device/` built for the phone, one zip each: `ngbench.zip`, `ngfill.zip`, `ngpeek.zip`, `ngrescue.zip` and `ngromdump.zip`.
 
 ## Build
 
@@ -97,6 +97,7 @@ Python tools in [tools/ngflash](tools/ngflash/README.md) for a real NEM-4 on a T
 | `ngflash.py` | flash firmware, `format` drive C:, read `msid`/`faid`, restart in `normal` mode, `diag` how far the phone starts |
 | `ngdump.py` | read the phone's PM and drive C:; `cdrive` makes a clean C: from the emulator |
 | `fwtool.py` | unpack and repack firmware files, extract and rebuild drive Z: |
+| `romdump.py` | rebuild a phone's firmware from what [ngromdump](device/ngromdump/README.md) copied to its memory card, with no flash writes and no box |
 
 ngflash and ngdump show short steps and progress on screen; `-v` shows every detail, which their log files always keep. See [Flashing](docs/FLASHING.md).
 
