@@ -610,3 +610,39 @@ Seen on a NEM-4 on the Twister (phone C, 2026-12-22, three times):
 For the emulator: the first frames a phone sends at start-up, and its
 answer to the mode read, are what a service tool sees; the mode is the
 start-up reason's local/test/normal split (HARDWARE.md, the BSI ranges).
+
+### 12.10 Which PhoNet resources a NEM-4 answers over FBUS [TESTED]
+
+FBUS type = PhoNet resource; the payload is ISI: 00, transaction id,
+00, message id, data (UFS's frames have the same layout, 12.8 and 12.9).
+The answers to 12.9's MTC requests carry the usual ISI MTC ids: 0x02
+state query, 0x65 its response, 0x01 state request, 0x64 its response,
+0xC0 the state indication the phone broadcasts at start-up.
+
+Sweep (phone C, 2026-12-22, read-only): to every resource 0x00-0xFF,
+the common message COMM_ISI_VERSION_GET_REQ (payload 00 06 00 F0 12 00),
+every frame from the phone ACKed (type 0x7F, payload type and the frame's
+sequence & 7). Without ACKs the phone sends each answer three times and
+falls behind. A server answers F0 13 (its ISI version, 2 bytes) or F0 01
+(COMM_SERVICE_NOT_IDENTIFIED_RESP: it is there, but has no version
+message); a missing resource gives no answer.
+
+| Mode | Resources that answer |
+|---|---|
+| local (5) | 08, 09, 0B, 14, 15, 17, 19, 1B, 1C, 1F, 23, 35, 38, 3A, 3E, 43, 53, 54, 59 |
+| normal (1) | the same except 59, plus 01, 02, 03, 06, 07, 0A, 16, 31, 32, 3C, 60 |
+
+Resource 0x09 answers F0 12 FC instead (an echo, [OPEN]); D1 answers
+with type D2 as for the version request in 12.9. The ones that only
+normal mode starts are the cellular servers (0x01 call, 0x02 SMS, 0x06
+supplementary services, 0x0A network, 0x31 GPRS, 0x32 GSM stack:
+[HYP] by the usual ISI numbering). Every resource that answers belongs to
+ENOS, the cellular side: no answer depends on Symbian, so FBUS shows
+how far ENOS got (normal mode, with its radio servers), not whether
+Symbian's user interface started or a white screen is gone.
+
+Caution: in three of four sweeps the phone restarted (a power-up frame
+type 0xD0, then MTC state 0xC0) some seconds after the requests to
+resources 0xE0 and up. Left alone in normal mode it ran for 345 s
+without a restart, so those resources, not the phone, caused it; sweep
+only 0x00-0xDF.
