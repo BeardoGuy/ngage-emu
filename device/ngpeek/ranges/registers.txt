@@ -3,7 +3,9 @@
 # Left out because reading them changes something, or may: the interrupt
 # controller's +14, the card interface (0x58120600), the LCD port
 # (0x58121208), the serial bus (0x58150420), the UARTs (0x58150500,
-# 0x58150800). All numbers are hex.
+# 0x58150800). ngpeek reads whole words, so some words between the known
+# registers are read too; the last five lines hold a known register next to
+# an unknown one. All numbers are hex.
 dump 58120000 100 4
 dump 58120C00 20 4
 dump 58142000 10 2
@@ -11,12 +13,16 @@ dump 58148000 10 2
 dump 58149000 10 2
 dump 5814A000 10 2
 dump 5814B000 10 2
-dump 5814D000 12 2
+dump 5814D000 14 2
 dump 5814F000 20 2
-dump 58150000 6A 2
+dump 58150000 68 2
 dump 581500B8 4 2
-dump 58150100 22 2
-dump 58150200 3A 2
-dump 58150400 1A 2
-dump 5815043A 2 2
+dump 58150100 20 2
+dump 58150200 38 2
+dump 58150400 18 2
 dump 58150B00 10 2
+dump 58150068 4 2
+dump 58150120 4 2
+dump 58150238 4 2
+dump 58150418 4 2
+dump 58150438 4 2
