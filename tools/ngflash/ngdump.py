@@ -323,6 +323,39 @@ def find_files(args):
     return args.mcu, args.image[0]
 
 
+def area_file(mcu, at, data):
+    """An A2 file that writes data to flash at..at+len-1: the C8 field
+    names that range, so ngflash erases all of it, and 0x14 blocks of 8 KB
+    (as Nokia's files) carry the parts that are not all FF. The other
+    fields (D3 and the rest) are the MCU file's, as ngflash expects."""
+    if at % 0x10000 or len(data) % 0x10000 or not data:
+        raise DumpError("an area to write must be whole 64 KB sectors")
+    _, fields, _ = fwtool.parse(open(mcu, "rb").read())
+    items = []
+    for o in range(0, len(data), 0x2000):
+        part = data[o:o + 0x2000]
+        if part != b"\xff" * len(part):
+            items.append(("14", at + o, bytes(part)))
+    if not items:
+        items.append(("14", at, bytes(data[:0x2000])))  # an erase-only file still needs one block
+    c8 = at.to_bytes(4, "big") + (at + len(data) - 1).to_bytes(4, "big")
+    return fwtool.build(0xA2, [(t, c8 if t == 0xC8 else v) for t, v in fields], items)
+
+
+def cmd_areaimage(args):
+    import ngflash
+    args.files = None
+    args.image = None
+    ngflash.resolve_files(args)
+    at = int(args.at, 16)
+    data = open(args.data, "rb").read()
+    out = area_file(args.mcu, at, data)
+    open(args.out, "wb").write(out)
+    _, _, items = fwtool.parse(out)
+    print("wrote %s: erases flash 0x%08X-0x%08X and programs %d blocks of 8 KB (md5 %s)" % (args.out, at, at + len(data) - 1, len(items), hashlib.md5(out).hexdigest()))
+    print("flash it with: py ngflash.py flash --mcu %s" % args.out)
+
+
 def cmd_image(args):
     mcu, ppm = find_files(args)
     areas = area_list(args.area or DEFAULT_AREAS)
@@ -427,7 +460,13 @@ def main():
         "restore": sub.add_parser("restore", help="write the 3 sectors back as the MCU and PPM files have them"),
         "image": sub.add_parser("image", help="only build a dump (or --restore) image file (offline)"),
         "parse": sub.add_parser("parse", help="feed saved captures into --out (offline)"),
+        "areaimage": sub.add_parser("areaimage", help="make a file ngflash can flash that writes a raw area, e.g. a C: image (offline)"),
     }
+    cmds["areaimage"].add_argument("--at", required=True, help="flash address in hex, a 64 KB boundary (C: is 02400000)")
+    cmds["areaimage"].add_argument("--mcu", help="MCU file whose fields to use (default: nem440.3c1, found as ngflash finds it)")
+    cmds["areaimage"].add_argument("--dir", help="folder to look in first for the Nokia files")
+    cmds["areaimage"].add_argument("data", help="raw bytes to write, whole 64 KB sectors")
+    cmds["areaimage"].add_argument("out")
     for name in ("run", "restore", "image"):
         c = cmds[name]
         c.add_argument("--ppm", required=True, help="the language pack the phone has, e.g. nem440.303 (name or path)")
@@ -450,7 +489,7 @@ def main():
     cmds["parse"].add_argument("captures", nargs="+")
     args = p.parse_args()
     try:
-        {"run": cmd_run, "restore": cmd_restore, "image": cmd_image, "parse": cmd_parse}[args.cmd](args)
+        {"run": cmd_run, "restore": cmd_restore, "image": cmd_image, "parse": cmd_parse, "areaimage": cmd_areaimage}[args.cmd](args)
     except DumpError as e:
         print("ERROR:", e)
         sys.exit(1)

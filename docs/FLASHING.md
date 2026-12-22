@@ -511,13 +511,19 @@ each power-on (18 power-ons, about 65 s each) and dumped:
   its first boot, and holds records F4, item (u8), sub-index (u16 LE),
   55 FF FF FF, length (u16 LE), a second u16, then the data. Phone C's
   has 99 records of 19 items, among them item 0xD4 with sub-indexes 0
-  and 1 (8 bytes each) and no sub-index 3. If ENOS's lookup of 0xD4/3
-  (the AUX start-up reason, machine.c) means sub-index 3, it is missing
-  on phone C, so ENOS uses 100: EStart then puts a RAM drive on an
-  unmountable C: instead of formatting it, and Starter stops because C:
-  is not flash. [HYP] That would explain a white screen after
-  `ngflash format` on a real phone; the emulator only formats C: there
-  because it reads 105 as a stand-in.
+  and 1 (8 bytes each) and no sub-index 3. [ROM] ENOS's lookup of the
+  AUX start-up reason at 0x516689D4 (flash 0x2689D4) is a Thumb call with
+  r0 = 0xD4 (item), r1 = 3 (sub-index), r2 = 0 (offset), r3 = 2 (length)
+  and a buffer on the stack; the writer just above it (0x5166899C) uses
+  the same item, sub-index and length. So the reason is item 0xD4
+  sub-index 3, 2 bytes, and it is missing on phone C: the lookup answers
+  0x11 (not found) and ENOS uses 100. EStart then puts a RAM drive on an
+  unmountable C: instead of formatting it (it formats only for 105), and
+  Starter stops because C: is not flash. That explains why phone C still
+  starts to a white screen after `ngflash format`: on a real phone with
+  no 0xD4/3, an erased C: is never formatted. The emulator formats it
+  only because it reads 105 as a stand-in. [HYP] for the screen; the
+  record and the code path are read.
 A dump is a backup and a way to get at files; writing it back is possible
 with ngflash's block format, but the PM belongs to the one phone it came
 from and was not written back.
@@ -530,3 +536,34 @@ while the boot ROM, loader, MSID and all erases still worked. A USB port
 reset of the box (libusb reset of the WinUSB device, then opening it
 again) cleared it without touching the phone: the next flash worked. So
 it was a state of the box or its USB link, not the phone.
+
+### 12.8 UFS's "Format User Area" [FILE: UFS's code in the memory dump]
+
+UFS does not erase a flash range for this. It talks FBUS to the phone's
+running software and lets the phone format its own file system, so the
+"user area" is whatever the phone's file system driver covers (C:,
+0x02400000-0x027FFFFF, 12.6), not a range UFS knows. Routines 0x4B668C
+and 0x4B7184 (base 0x400000), with the FBUS frames UFS keeps at
+0x55BBC8 on (each: 1E 00 10, type, u16 length, payload, frames left 01,
+sequence):
+
+1. Type 0x15, payload 00 06 00 02 00 00: ask the phone's mode; wait up to
+   3 s. Byte 4 of the answer is the mode.
+2. If the mode is not 5, "Init Local Mode ... Changing Mode" (0x4B4544):
+   type 0x15, payload 00 06 00 01 05 00, which sets mode 5 (LOCAL, the
+   service mode), and waits for the phone to come back. Other templates
+   there set modes 1 and 4.
+3. Type 0x6D (file system), payload 00 09 00 78 00 41: format; wait up to
+   30 s. 0x4B7184 sends type 0x58, payload 00 0B 00 07 06 00 instead and
+   then waits up to 180 s. Neighbouring 0x6D templates: 00 09 01 F0 02 00
+   and 00 09 02 44 00 00.
+4. Up to three tries; the answer bytes decide "User Area Format Ok" or
+   "Failed".
+
+So a service format needs a phone whose software runs and answers FBUS.
+It never writes the PM itself; whether the phone's software sets the
+start-up reason (item 0xD4/3) on the way is [OPEN]. ngflash's `format`
+is a raw erase of C: instead, which a phone formats only with reason 105
+(12.6). Since the box passes FBUS straight through after its power-on
+sequence (12.4), these frames could be sent with the box too. [OPEN] for
+a phone that stops at a white screen: whether it still answers FBUS.

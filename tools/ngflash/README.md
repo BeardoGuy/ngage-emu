@@ -27,15 +27,14 @@ and UFS's unpacked code; the protocol is described in
   Then the P_Data step (message 18) that UFS sends after the last block;
   without it the phone stays dark. For dead phones only. Asks yes first.
 - `finish`: only the P_Data step, for a phone flashed without it.
-- `format` (new, not yet run on a phone): erases the C: drive, flash
-  0x02400000-0x027EFFFF, so the phone formats it at the next start. For a
-  white screen from a full C:. All files on C: are lost; the firmware and
-  the PM are left alone. Note (2026-12-22): C: really runs to 0x027FFFFF;
-  0x027F0000 is its last Lffs block, not ENOS's settings, so format leaves
-  one old block. And EStart formats an unmountable C: only when ENOS's
-  start-up reason (PM item 0xD4) says so, which a dead phone's PM did not
-  hold (docs/FLASHING.md 12.6): format may leave a phone at a white screen
-  instead of fixing it.
+- `format`: erases the C: drive, flash 0x02400000-0x027FFFFF (until
+  2026-12-22 it stopped at 0x027EFFFF and left C:'s last block). All files
+  on C: are lost; the firmware and the PM are left alone. The phone formats
+  an erased C: at the next start only when its PM holds start-up reason 105
+  (item 0xD4/3); a dead phone's PM did not, and it stopped at a white
+  screen (docs/FLASHING.md 12.6). Then write a formatted C: instead:
+  `ngdump.py areaimage` (below). UFS's own "Format User Area" asks the
+  running phone to format over FBUS (FLASHING.md 12.8).
 - `progtest`: the experiment used to find the block format.
 
 ## ngdump: read the PM and drive C:
@@ -61,6 +60,13 @@ already received. Areas: pm (ENOS's permanent memory, 0x007F0000, 64 KB),
 0x027FFFFF, 4 MB), or START-END in hex within 0x00700000-0x007FFFFF or
 0x02400000-0x029FFFFF. Default: pm. The PM belongs to the one
 phone it came from (IMEI, calibration): keep it private.
+
+`py ngdump.py areaimage --at 02400000 c.bin c.3c1` turns a raw 4 MB C:
+image (from a dump, or from the emulator after its first boot) into a
+file that `py ngflash.py flash --mcu c.3c1` writes: it erases
+0x02400000-0x027FFFFF and programs the parts that are not empty. Any
+whole 64 KB sectors can be written this way, so a dump can go back to the
+phone it came from.
 
 If ngflash reports "box answered 0872" for the first block, the box is
 stuck: unplug and replug it (or reset its USB port), then run again.

@@ -593,20 +593,23 @@ def cmd_erase(args):
         s.close()
 
 
-# The C: drive: [DEV] the kernel maps virtual 0x59800000 to flash 0x02400000
-# (HARDWARE.md); [ROM] its flash driver erases up to the 64 KB sector at
-# 0x7E0000 of that chip, and ENOS keeps its settings in the 16 KB boot
-# sectors above (0x027F0000-0x027FFFFF), which are left alone here. The PM
-# is on the other chip (0x007F0000). [ROM] EStart formats C: when it cannot
-# mount it (ACCURACY.md); an erased C: is what a freshly installed emulator
-# starts with, and it boots.
-USER_AREA = (0x02400000, 0x027EFFFF)
+# The C: drive: [ROM] Lffs (medint.pdd) on the upper half of the chip at
+# 0x02000000, flash 0x02400000-0x027FFFFF (src/core/machine.c); the block
+# at 0x027F0000 is C:'s last Lffs block, not ENOS's settings (a dump of a
+# phone showed its Lffs header, docs/FLASHING.md 12.6). The PM is on the
+# other chip (0x007F0000). [ROM] EStart formats a C: it cannot mount only
+# when ENOS's AUX start-up reason (PM item 0xD4/3) is 105; a phone whose
+# PM lacks it gets 100, a RAM drive on C: and a white screen. So an erase
+# alone does not make every phone format C:; UFS's "Format User Area"
+# instead asks the running phone to format it over FBUS (FLASHING.md 12.8).
+USER_AREA = (0x02400000, 0x027FFFFF)
 
 
 def cmd_format(args):
-    """Erase the C: drive (user area) so that the phone formats it at the
-    next start: the fix for the white screen of a full C:. Leaves the
-    firmware, the PM and ENOS's settings alone."""
+    """Erase the C: drive so that the phone formats it at the next start, if
+    its PM holds start-up reason 105 (see USER_AREA); otherwise the phone
+    stops at a white screen until a formatted C: is written (ngdump.py
+    areaimage). Leaves the firmware and the PM alone."""
     check_files(args, (os.path.join(args.files, ALGORITHM),))
     parse_ids(args)
     steps = erase_steps([USER_AREA])
