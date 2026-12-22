@@ -30,6 +30,7 @@ Compare each result with the MD5 value in the table above. These checksums ident
 The emulator writes the installed flash image to:
 
 - Windows: `%APPDATA%\ngage-emu\FLASH.BIN`
+- macOS: `~/Library/Application Support/ngage-emu/FLASH.BIN`
 - Other platforms: the application data directory
 
 A `SYM.ROM` dump is accepted, but it normally represents only the first flash chip and boot may stop early.
@@ -37,6 +38,8 @@ A `SYM.ROM` dump is accepted, but it normally represents only the first flash ch
 Started without arguments, `ngage-emu` runs the phone with an empty memory card, the same as `ngage-emu run`. With no firmware installed, it first opens a folder selector, installs the firmware from the chosen folder and then starts the phone. Any other graphical run does the same. A headless run prints installation instructions instead.
 
 ## Commands
+
+On macOS the program is inside the application: where this guide says `ngage-emu`, use `ngage-emu.app/Contents/MacOS/ngage-emu`.
 
 ```text
 ngage-emu                          # install firmware if needed, then run
@@ -113,7 +116,8 @@ still wins for a run.
 
 ```text
 ngage-emu modem            # list the serial ports and look for a modem
-ngage-emu modem COM5       # look only on this port from now on (/dev/ttyUSB0 on Linux)
+ngage-emu modem COM5       # look only on this port from now on (/dev/ttyUSB0 on Linux,
+                           # /dev/cu.usbserial-NNN on macOS)
 ngage-emu modem off        # never look
 ngage-emu modem auto       # look on USB serial ports again (the default)
 ```

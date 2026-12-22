@@ -38,6 +38,24 @@ cmake --build build
 
 With Visual Studio's generator, add `-T ClangCL` and build with `--config Release`.
 
+## macOS build
+
+The standard build makes the application `build/ngage-emu.app`, which runs on macOS 11 or newer. Xcode's command line tools provide the compiler. To use the command line, run the program inside it:
+
+```sh
+build/ngage-emu.app/Contents/MacOS/ngage-emu --help
+```
+
+A build is for one processor, that of the Mac it is made on. libaaruformat does not build for two at once, so do not set `CMAKE_OSX_ARCHITECTURES` to both. For one application with both, as CI makes it on an Apple silicon Mac, build each and join them:
+
+```sh
+cmake -S . -B build-arm64 -G Ninja -DCMAKE_APPLE_SILICON_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64
+cmake --build build-arm64
+cmake -S . -B build-x86_64 -G Ninja -DCMAKE_APPLE_SILICON_PROCESSOR=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64
+cmake --build build-x86_64
+python3 tools/package-macos.py --build build-arm64 build-x86_64 --output dist
+```
+
 ## CMake presets
 
 List the available presets with:

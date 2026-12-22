@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import zipfile
 
+from package_notices import NOTICES
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -21,22 +23,6 @@ def main():
     deps = (args.dependencies or build / "_deps").resolve(strict=True)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    notices = {
-        "SDL3.txt": "sdl3-src/LICENSE.txt",
-        "SDL3_net.txt": "sdl3_net-src/LICENSE.txt",
-        "AaruFormat.txt": "aaruformat-src/LICENSE",
-        "BLAKE3-Apache.txt": "aaruformat-src/3rdparty/BLAKE3/LICENSE_A2",
-        "BLAKE3-LLVM.txt": "aaruformat-src/3rdparty/BLAKE3/LICENSE_A2LLVM",
-        "BLAKE3-CC0.txt": "aaruformat-src/3rdparty/BLAKE3/LICENSE_CC0",
-        "FLAC-Xiph.txt": "aaruformat-src/3rdparty/flac/COPYING.Xiph",
-        "FLAC-LGPL.txt": "aaruformat-src/3rdparty/flac/COPYING.LGPL",
-        "FLAC-GPL.txt": "aaruformat-src/3rdparty/flac/COPYING.GPL",
-        "FLAC-FDL.txt": "aaruformat-src/3rdparty/flac/COPYING.FDL",
-        "LZMA.txt": "aaruformat-src/3rdparty/lzma-21.03beta/DOC/lzma.txt",
-        "uthash.txt": "aaruformat-src/3rdparty/uthash/LICENSE",
-        "xxHash.txt": "aaruformat-src/3rdparty/xxHash/LICENSE",
-        "zstd.txt": "aaruformat-src/3rdparty/zstd/LICENSE",
-    }
 
     with tempfile.TemporaryDirectory(prefix="ngage-emu-package-", dir=output) as temp:
         temp = Path(temp)
@@ -46,7 +32,7 @@ def main():
             archive.write(build / "ngage-emu.exe", "ngage-emu.exe")
             for name in ("README.md", "LICENSE.md"):
                 archive.write(root / name, name)
-            for name, path in notices.items():
+            for name, path in NOTICES.items():
                 archive.write(deps / path, "licenses/" + name)
 
         subprocess.run(["git", "-C", str(root), "archive", "--format=zip", "--output=" + str(source), "HEAD"], check=True)

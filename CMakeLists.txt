@@ -1,4 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
+
+# The oldest macOS the program runs on: the first on Apple silicon. Has to
+# be known before project().
+if(CMAKE_HOST_APPLE)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Oldest macOS version to run on")
+endif()
+
 project(ngage-emu VERSION 0.1.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
@@ -148,6 +155,18 @@ if(NGEMU_AARUFORMAT)
   target_compile_definitions(ngage-emu PRIVATE NGEMU_AARUFORMAT)
 endif()
 target_compile_options(ngage-emu PRIVATE ${NGEMU_WARN})
+if(APPLE)
+  # An application to start from the Finder. The command line's program is
+  # ngage-emu.app/Contents/MacOS/ngage-emu.
+  set_target_properties(ngage-emu PROPERTIES
+    MACOSX_BUNDLE TRUE
+    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in
+    MACOSX_BUNDLE_BUNDLE_NAME ngage-emu
+    MACOSX_BUNDLE_GUI_IDENTIFIER io.github.ngagesdk.ngage-emu
+    MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+    MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+    MACOSX_BUNDLE_COPYRIGHT "Copyright 2026 Michael Fitzmayer")
+endif()
 
 # Profile-guided optimisation (README, "A faster build"): configure with
 # NGEMU_PGO=generate, build, run the emulator the way it is meant to be

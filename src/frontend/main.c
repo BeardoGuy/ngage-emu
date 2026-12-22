@@ -64,6 +64,7 @@
 
 static void usage(void)
 {
+    /* In parts: a C99 compiler need not take a string over 4095 bytes. */
     fprintf(stderr,
             "ngage-emu %s - Nokia N-Gage emulator\n\n"
             "usage:\n"
@@ -113,7 +114,9 @@ static void usage(void)
             "                 [--break ADDR] [--peek ADDR]\n"
             "                                  run the Bluetooth module's firmware (block\n"
             "                                  0x25 of the MCU file) on its own and show\n"
-            "                                  where it stops and its register use\n\n"
+            "                                  where it stops and its register use\n\n",
+            "0.1.0");
+    fprintf(stderr,
             "run options:\n"
             "  --headless       no window, run as fast as possible\n"
             "  --cycles N       stop after N CPU cycles\n"
@@ -166,8 +169,7 @@ static void usage(void)
             "  --gdb-app [PORT]  wait for a debug-built --app and relocate its symbols\n"
             "  --profile        when the run ends, report where the time went (host and\n"
             "                   emulated code) and the phone clock, for finding what is\n"
-            "                   slow\n",
-            "0.1.0");
+            "                   slow\n");
 }
 
 static void log_sink(NgLogLevel level, const char *msg)

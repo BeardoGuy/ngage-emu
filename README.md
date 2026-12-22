@@ -28,9 +28,10 @@ Details: [Accuracy and limitations](docs/ACCURACY.md) and [Known issues](docs/KN
 
 ## Download
 
-Download the [CI pre-release](https://github.com/ngagesdk/ngage-emu/releases/tag/continuous-integration) for the latest Windows x64 build. Extract the archive and run `ngage-emu.exe`.
+Download the [CI pre-release](https://github.com/ngagesdk/ngage-emu/releases/tag/continuous-integration) for the latest build:
 
-The Windows Visual C++ Redistributable may be required.
+- Windows x64: extract `ngage-emu-windows-x64-pgo.zip` and run `ngage-emu.exe`. The Visual C++ Redistributable may be required.
+- macOS 11 or newer, Apple silicon and Intel: extract `ngage-emu-macos-universal.zip` and open `ngage-emu.app`. The application is not notarized by Apple, so macOS refuses the first start: go to System Settings, Privacy & Security, and choose Open Anyway.
 
 The same pre-release has the N-Gage programs from `device/` built for the phone, one zip each: `ngbench.zip`, `ngfill.zip`, `ngpeek.zip` and `ngrescue.zip`.
 
@@ -85,7 +86,7 @@ ngage-emu run <folder-or-zip>         # memory card made from a folder or zip
 ngage-emu run <card.aaruf>            # AaruFormat memory card image
 ```
 
-See [Running and using ngage-emu](docs/USAGE.md) for command-line options, controls, applications, memory cards, sound, GDB, and troubleshooting.
+See [Running and using ngage-emu](docs/USAGE.md) for command-line options (on macOS, the command is `ngage-emu.app/Contents/MacOS/ngage-emu`), controls, applications, memory cards, sound, GDB, and troubleshooting.
 
 ## Phone tools
 

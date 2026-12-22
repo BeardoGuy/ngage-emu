@@ -62,6 +62,41 @@ jobs:
             dist/ngage-emu-windows-x64-pgo-source.zip
           if-no-files-found: error
 
+  # One application for Apple silicon and Intel Macs. libaaruformat builds for
+  # one processor at a time, so each gets a build of its own; lipo joins the
+  # two programs. Rosetta runs the Intel one's tests.
+  macos:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure, build and test
+        run: |
+          set -euo pipefail
+          for arch in arm64 x86_64; do
+            cmake -S . -B "build-$arch" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_APPLE_SILICON_PROCESSOR="$arch" -DCMAKE_OSX_ARCHITECTURES="$arch"
+            cmake --build "build-$arch"
+            ctest --test-dir "build-$arch" --output-on-failure
+          done
+      - name: Package application
+        run: python3 tools/package-macos.py --build build-arm64 build-x86_64 --output dist
+      - name: Check packaged application
+        run: |
+          set -euo pipefail
+          ditto -x -k dist/ngage-emu-macos-universal.zip "$RUNNER_TEMP/package"
+          app="$RUNNER_TEMP/package/ngage-emu.app"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --strict --verbose=2 "$app"
+          lipo "$app/Contents/MacOS/ngage-emu" -verify_arch arm64 x86_64
+          for arch in arm64 x86_64; do
+            arch "-$arch" "$app/Contents/MacOS/ngage-emu" --help
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ngage-emu-macos-universal-release
+          path: dist/ngage-emu-macos-universal.zip
+          if-no-files-found: error
+
   # The N-Gage (Symbian) programs in device/, built with the Linux package of
   # the pinned ngage-toolchain release through each project's CMake preset.
   device:
@@ -131,7 +166,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [windows-pgo, device]
+    needs: [windows-pgo, macos, device]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -158,6 +193,11 @@ jobs:
       - uses: actions/download-artifact@v4
         if: steps.latest.outputs.publish == 'true'
         with:
+          name: ngage-emu-macos-universal-release
+          path: dist
+      - uses: actions/download-artifact@v4
+        if: steps.latest.outputs.publish == 'true'
+        with:
           name: ngage-emu-device
           path: dist/device
       - name: Publish rolling pre-release
@@ -169,6 +209,7 @@ jobs:
           set -euo pipefail
           test -s dist/ngage-emu-windows-x64-pgo.zip
           test -s dist/ngage-emu-windows-x64-pgo-source.zip
+          test -s dist/ngage-emu-macos-universal.zip
           for p in ngbench ngfill ngpeek ngrescue; do test -s "dist/device/$p.zip"; done
           api_status() {
             curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
@@ -188,14 +229,16 @@ jobs:
             *) echo "::error::Failed to check the CI release tag (HTTP $status)"; exit 1 ;;
           esac
           printf '%s\n' \
-            '**Continuous Integration (CI) pre-release** - the latest successful PGO build from `main`; not an official release.' \
+            '**Continuous Integration (CI) pre-release** - the latest successful build from `main`; not an official release.' \
             '' "Commit: $GITHUB_SHA" \
             "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            '' 'Download `ngage-emu-windows-x64-pgo.zip` for Windows x64.' \
-            'The source archive includes the corresponding patched AaruFormat source.' \
+            '' 'Download `ngage-emu-windows-x64-pgo.zip` for Windows x64 or `ngage-emu-macos-universal.zip` for macOS 11 or newer (Apple silicon and Intel).' \
+            'The macOS application is not notarized: if macOS refuses to open it, use Open Anyway in System Settings, Privacy & Security.' \
+            'The source archive includes the patched AaruFormat source used for both.' \
             '' '`ngbench.zip`, `ngfill.zip`, `ngpeek.zip` and `ngrescue.zip` hold the N-Gage programs from `device/`, built with ngage-toolchain '"$NGAGESDK_RELEASE"': `ngrescue.zip` is laid out as the memory card (extract it to the card'"'"'s root); the others are the program'"'"'s folder from the repository with the built files in `out/build/ngage-release/`, where its README expects them.' \
             '' 'None of the archives contains firmware or games.' \
             > release-notes.md
           gh release create "$CI_RELEASE_TAG" dist/ngage-emu-windows-x64-pgo.zip \
-            dist/ngage-emu-windows-x64-pgo-source.zip dist/device/*.zip --repo "$GITHUB_REPOSITORY" \
+            dist/ngage-emu-windows-x64-pgo-source.zip dist/ngage-emu-macos-universal.zip \
+            dist/device/*.zip --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title 'Continuous Integration' --notes-file release-notes.md --prerelease
