@@ -241,6 +241,11 @@ follows it (register details in `src/core/asic.c`):
    to flash +0x500000 in the page tables: [DEV] a phone maps 0x5000A000
    to 0x0050A000 and 0x50300000 to 0x00800000 (chip 0 again, the chip
    decodes 23 address bits), and keeps flash 0-5 MB at 0x51400000.
+   The emulator maps chip 0 a second time at 0x00800000 for that
+   (machine.c); before, a user-mode read of ROM 0x50300000-0x50316FFF
+   (device/ngromdump) stopped it with an unmapped physical access. All
+   three windows (0x50000000, 0x51230000, 0x51400000) are readable from
+   user mode in the emulator; ngromdump copies them.
 
 ## Measured on a device
 

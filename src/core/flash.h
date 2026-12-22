@@ -44,6 +44,9 @@ typedef struct NgFlash
  * rest reads as erased, 0xFFFF). */
 void ng_flash_map(NgFlash *f, NgBus *bus, const char *name, u32 base,
                   const u8 *array, u32 size, int cost_n, int cost_s);
+/* Maps the part a second time at base, as a mirror: the same array and
+ * command state (a chip that does not decode the address lines above it). */
+void ng_flash_map_mirror(NgFlash *f, const char *name, u32 base, int cost_n, int cost_s);
 void ng_flash_reset(NgFlash *f);
 /* Gives the part a clock so a sector erase takes its real time; without
  * one an erase finishes at once. */

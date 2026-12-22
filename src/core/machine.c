@@ -219,6 +219,13 @@ int ng_machine_init(NgMachine *m, const u8 *flash)
                      m->rom + (size_t)i * NG_FLASH_CHIP_SIZE, NG_FLASH_CHIP_SIZE,
                      FLASH_COST_N, FLASH_COST_S);
     }
+    /* [DEV] The 8 MB chips decode 23 address bits, so chip 0 shows again at
+     * 0x00800000: the bootstrap maps ROM 0x50300000 there (docs/HARDWARE.md,
+     * "Bootstrap sequence", step 9), which a phone's page tables showed
+     * [DEV]. User code that reads the ROM's directory pages from
+     * 0x50300000 (device/ngromdump) stopped the emulator without it. The
+     * mirrors further up each chip select's 32 MB are not mapped [HYP]. */
+    ng_flash_map_mirror(&m->flash[0], "flash0-mirror", NG_FLASH_CHIP_SIZE, FLASH_COST_N, FLASH_COST_S);
     {
         NgRegion *r = ng_bus_map(&m->bus, "sdram", SDRAM_PA, SDRAM_SIZE, m->sdram, 1, SDRAM_COST_N, SDRAM_COST_S);
         if (r) {
