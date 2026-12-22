@@ -738,6 +738,44 @@ writes may count only after one of: the 0xAAAA, 0, 0xFFFF sequence on UEM
 115200 entry gives about 78 kbaud, its 230400 entry about 156,800): it is
 still clocked from 13 MHz there, not 19.2 MHz (FLASHING.md 12.5).
 
+### UEM ADC channels and how service software reads them
+
+[SCHEMATIC: NEM-4 schematics issue 2, page A-6, UEM D190] The UEM has the
+phone's only general ADC, 10 bits, 11 channels. External inputs on
+SLOWAD(6:0): 0 BSI, 1 BTEMP, 2 KEYB1, 3 KEYB2, 4 LS (light sensor), 5
+VCXOTEMP, 6 PATEMP, with 100k pull-ups (R217-R220, R130) and 1 nF filter
+capacitors (C226-C228). Internal: VBAT, charger voltage, charger current,
+[HYP] VBACK (the backup cell on UEM P3).
+
+[ROM] Software puts a channel number in bits 11-15 of UEM register 0x39
+(or 0x139) and reads the result from 0x3A (src/core/asic.c). Numbers
+seen: 13 BSI (bootstrap 0x3138, kernel 0x503831E0), 25 VBAT (ENOS's
+battery check, 6.0 mV a step), and 3, 5, 12, 23, which the kernel reads
+at start-up and which are not yet tied to the inputs above. So the
+numbers software uses are not the SLOWAD numbers: [OPEN] the mapping, which
+ENOS's ADC driver holds (sources Hw_ad.c, Adc_lib.c, Adc_ibat.c,
+Adc_median_filter.c, Em_monitor.c, Em_srv.c; ENOS runs at virtual
+flash + 0x51400000, so e.g. Em_srv.c's name is at 0x516DF0EC).
+
+[FILE: UFS's code in its memory dump] UFS has no ADC, battery or
+self-test function at all: none of those strings and no such handler.
+Service software that shows ADC readings (Nokia's Phoenix) is a
+different program; its request is [OPEN]. It would be an ISI message
+to ENOS's energy management server (Em_srv.c) over FBUS. Guessing message
+ids is not safe: an unknown id may switch charging or the phone off.
+
+[DEV] Over FBUS, resource 0x17 answers gnokii's DCT4 battery-level
+request (00 06 00 0A 02 00) with message 0x0B and six bytes, 01 01 16
+04 07 07 on a NEM-4 powered by the Twister: [HYP] 7 of 7 bars. That
+fits 0x17 being the energy management server. The Twister's own status
+bytes (f3, d3, 9400ff, a372 and the rest, FLASHING.md) say nothing of
+the supply voltage or current that UFS shows.
+
+Regulator outputs (page A-5: VCOREA, VAUD, VAUX2, VADSP, VMEMA, VHPA) are
+not ADC inputs. A tool can only check them indirectly, by whether the
+parts they feed answer: DSP and cellular servers (ngflash diag's normal
+mode check), SDRAM (the firmware runs at all).
+
 ### Zocus current sensor (ngbench)
 
 `device/ngbench/tests/zocus.txt` read the current sensor's registers
