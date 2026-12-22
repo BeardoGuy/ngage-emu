@@ -991,6 +991,83 @@ or 1 (timers 1, 4) to +08, which changes nothing that can be read back
 tick after 0: with it at 0 the kernel's start-up waits on its event timer
 (timer 1) never end.
 
+## Registers found in the ROM, not read on a phone yet
+
+Found by searching the 24 MB ROM for addresses in the peripheral window
+(0x0C110000-0x0C15FFFF and the kernel's 0x5811xxxx-0x5815xxxx) and reading
+the code around those the emulator did not know. Names come from the source
+file names in ENOS's assertions. Everything here is [ROM] unless tagged; the
+emulator keeps these words as storage, so that using them no longer stops it.
+
+**GPRS cipher** (0x0C150B00, 16-bit words, `Hw_gprs.c`, flash 0x29CBFC):
+
+| Word | Use |
+| --- | --- |
+| +00 | control: 8 selects algorithm 1, 0x10 algorithm 2 (GEA2, by the assertion's text; [HYP] 1 is GEA1), then 1 starts, 2 ends. Read: bit 2 set while busy, and before a run it must be clear ("Concurrency problem?") |
+| +02, +04 | the 32-bit input, high half first |
+| +06 | direction, 0 or 1 (1 is network to phone) |
+| +08 to +0E | the 8 key bytes, two a word, first byte high |
+| +10 | the key stream, 16 bits a read, high byte first, once bit 2 of +00 is clear; the code XORs it onto the data (3 to 1600 bytes) |
+
+The driver writes 0x80 to +150036 before the set-up, 0x80 to +150034 before
+the start and 0x80 to +150036 again at the end, so [HYP] bit 7 of that latch is
+the block's clock or enable.
+
+**Deep sleep** (ARM code at flash 0xAEF3C). ENOS first writes 3 to 0x0C120078
+and 3 to 0x0C120074 ([HYP] a clear / set pair, like +18 / +14), loads the
+TLB entries that the sleep code needs, then:
+
+1. +120008 = 1, then 2; +120004 = 0x80; it gives up if +14 of any of the six
+   interrupt banks is not 0.
+2. +120008 = 4 and waits for bit 26 of +120020 to clear; +120008 = 0x408;
+   clears bits 29, 25 and 20 of the clock control register (0x22100000 to
+   +120018); +120004 = 0x408.
+3. If bit 28 of +120020 is clear, a delay of 27 loops. +120004 = 4, and waits
+   for bit 28.
+4. Sets 0x22100000 again (+120014), waits for bit 26; +120008 = 0x80, waits
+   for the MCU DPLL's lock; +120004 = 3 and waits for bit 27.
+
+So +120004 asks for clocks, +120008 gives them up, and +120020 says which
+run: bit 27 the DPLL's, bit 26 the one before it, bit 28 [HYP] the 26 MHz
+oscillator. A running phone reads 0x3E103FF4 there, with all three set [DEV].
+The loop runs once without sleeping, which fetches its code into the I-cache.
+The emulator's phone does not get here, and its status bits never clear.
+
+The set-up also says how the TLBs pick a victim: it writes victim 61 to the
+I-TLB lockdown register and 56 to the D-TLB's (leaving the base), then takes
+the misses for its pages one by one. That only keeps the pages together if
+every miss moves the victim on by one. cpu11.txt tests it.
+
+**Others:**
+
+| Register | Use |
+| --- | --- |
+| 0x0C14D000-0x0C14D010 | the trace port, `Hw_sti.c`: +02 command bits, +04 mode bits, +06 and +08 commands' 16-bit arguments, +0E and +10 read back |
+| 0x0C150066, 0x0C150068 | `Hw_sti.c` writes 0x80 or 0x100 here together with the same value to group 5's words 0x0C15001E and 0x0C15001C |
+| 0x0C15010E | `Hw_call_timer.c`: a divider, written as a tenth of a table value minus one, or the table value itself (below 16384); its start-up acknowledges bit 0 of interrupt group 2 (0x0C150100), [HYP] its interrupt |
+| 0x0C150120 | `Hw_radio.c`, the FM radio's driver: 0 at start-up, then 0x1000 and 0x100 to the latch at +150034 |
+| 0x0C15022C-0x0C150232 | a further port in ENOS's pin table (flash 0x2E6A90) |
+| 0x0C14F002 | four 2-bit fields in a pin table (flash 0x30CDE8) |
+| 0x0C150554-0x0C150588 | a second channel in each direction of the FBUS port: +554 and +57A send a byte (in bits 8-15), +556 and +57C receive one, +562 and +588 hold a receive queue's write (bits 4-7) and read (bits 0-3) pointers, +580 the bytes to send minus one |
+
+`device/ngpeek/ranges/registers.txt` reads every one of these blocks on a
+phone without touching the words whose reading changes something;
+`gaps.txt` reads the space between them, where a read may restart the phone.
+Neither has been run on a phone yet.
+
+### Tests waiting for a phone
+
+Written and run in the emulator, not on a phone yet:
+
+| Test file | Question |
+| --- | --- |
+| `cpu11.txt` | MRC of each register alone and back to back; cost of a TLB miss; how the TLB victim moves; unaligned accesses with alignment checking off |
+| `cpu12.txt` | flash and SDRAM without the D-cache or I-cache |
+| `timers2.txt` | the rates of timers 1 and 4; a mode-2 timer with reload 0 |
+| `periph.txt` | how long peripheral writes take |
+| `adc.txt` | all UEM ADC channels on a battery, and the conversion time |
+| `dma2.txt` | memory-to-memory DMA: units, steps, the meaning of +04, +10, +1C and +28, duration |
+
 ## Audio DSP flash image
 
 `E403A400H450.USB` (1,506,378 bytes), MD5

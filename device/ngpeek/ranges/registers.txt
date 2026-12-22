@@ -1,0 +1,22 @@
+# ngpeek: every register block the ROM uses (HARDWARE.md, "Registers found
+# in the ROM"), as raw dumps. Copy to E:\ngpeek\ranges.txt.
+# Left out because reading them changes something, or may: the interrupt
+# controller's +14, the card interface (0x58120600), the LCD port
+# (0x58121208), the serial bus (0x58150420), the UARTs (0x58150500,
+# 0x58150800). All numbers are hex.
+dump 58120000 100 4
+dump 58120C00 20 4
+dump 58142000 10 2
+dump 58148000 10 2
+dump 58149000 10 2
+dump 5814A000 10 2
+dump 5814B000 10 2
+dump 5814D000 12 2
+dump 5814F000 20 2
+dump 58150000 6A 2
+dump 581500B8 4 2
+dump 58150100 22 2
+dump 58150200 3A 2
+dump 58150400 1A 2
+dump 5815043A 2 2
+dump 58150B00 10 2

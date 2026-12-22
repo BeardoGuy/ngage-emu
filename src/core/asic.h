@@ -121,7 +121,8 @@ typedef struct NgAsic
     u64 sbus_busy;        /* cycle the transfer under way ends */
     u32 sbus_regs[0x200]; /* by register address */
     u16 reg_150004;
-    u64 now; /* CPU cycle the timers are advanced to */
+    u64 now;     /* CPU cycle the timers are advanced to */
+    u64 run_end; /* CPU cycle the current run ends at, see periph_store */
     /* 32 kHz frame counter at 0x150112-0x150116, see asic.c. */
     u16 frame_count, frame_reload, frames, frame_cmp;
     /* GENIO ports A and B at 0x150200, see asic.c. */

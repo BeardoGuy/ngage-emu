@@ -250,8 +250,34 @@ static void test_uem_adc(void)
     CHECK_EQ("adc: BSI of a service jig", adc_read(13u), 14u);
 }
 
+/* A write that starts something ending before the CPU's run does ends the
+ * run, so that the end and its interrupt come on time. */
+static void test_run_cut(void)
+{
+    const u32 t2 = TIMER0 + 2 * 0x20, dma5 = 0x0C120300u + 5 * 0x40;
+    ng_bus_init(&a_bus);
+    ng_asic_init(&a_asic, &a_bus, &a_cpu);
+    ng_asic_reset(&a_asic);
+    a_cpu.cycles = 0;
+    a_cpu.stop = ARM_STOP_NONE;
+    a_asic.run_end = 700; /* before the frame counter's next tick */
+    ng_bus_write(&a_bus, t2 + 0x10, 1000, 4, NULL);
+    ng_bus_write(&a_bus, t2 + 0x04, 1, 4, NULL);
+    CHECK_EQ("run: a timer ending later leaves it", a_cpu.stop, ARM_STOP_NONE);
+    ng_bus_write(&a_bus, t2 + 0x10, 100, 4, NULL);
+    CHECK_EQ("run: a timer ending sooner cuts it", a_cpu.stop, ARM_STOP_BUDGET);
+    ng_bus_write(&a_bus, t2 + 0x04, 0, 4, NULL);
+    a_cpu.stop = ARM_STOP_NONE;
+    ng_bus_write(&a_bus, dma5 + 0x2C, 15, 4, NULL);
+    CHECK_EQ("run: a DMA count leaves it", a_cpu.stop, ARM_STOP_NONE);
+    ng_bus_write(&a_bus, dma5 + 0x08, 2, 4, NULL);
+    CHECK_EQ("run: a DMA start cuts it", a_cpu.stop, ARM_STOP_BUDGET);
+    a_cpu.stop = ARM_STOP_NONE;
+}
+
 void test_asic(void)
 {
+    test_run_cut();
     test_uem_adc();
     test_dpll_clock_transition();
     test_timer_modes();

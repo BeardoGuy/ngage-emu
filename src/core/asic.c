@@ -993,6 +993,28 @@ static const PlainReg plain_regs[] = {
     { 0x14200C, 2, "[ROM] kernel or driver (pc 514C1C44, lr 514A6AD0): configuration (write, or read-modify-write)" },
     { 0x14B002, 2, "[ROM] kernel or driver (pc 514C1C4A, lr 514A6AD0): configuration (write, or read-modify-write)" },
     { 0x14B004, 2, "[ROM] kernel or driver (pc 514C1C4E, lr 514A6AD0): configuration (write, or read-modify-write)" },
+    { 0x120078, 4, "[ROM] ENOS's sleep set-up (flash 0xAF2F8) writes 3 before it loads the TLBs for the sleep code, then 3 to +120074 (0xAF3EC) [HYP] the clear word of +120074; storage" },
+    { 0x14D006, 2, "[ROM] ENOS Hw_sti.c (the trace port at +14D000): 0 at start-up (flash 0x128B4C), or a command's 16-bit argument (0x128D46)" },
+    { 0x14F002, 2, "[ROM] ENOS's pin table (flash 0x30CDE8): four 2-bit fields" },
+    { 0x150066, 2, "[ROM] ENOS Hw_sti.c writes 0x80 or 0x100, as to +15001E" },
+    { 0x150068, 2, "[ROM] ENOS Hw_sti.c writes 0x80 or 0x100, as to +15001C" },
+    { 0x15010E, 2, "[ROM] ENOS Hw_call_timer.c (flash 0x12F6D6): the system clock's divider, 0 to 16383 (its assertion)" },
+    { 0x150120, 2, "[ROM] ENOS Hw_radio.c (flash 0x251E66), the FM radio's driver, writes 0 at start-up" },
+    { 0x15022C, 2, "[ROM] ENOS's pin table (flash 0x2E6A90), with +22E, +230 and +232: a further port" },
+    { 0x15022E, 2, "[ROM] see +15022C" },
+    { 0x150230, 2, "[ROM] see +15022C" },
+    { 0x150232, 2, "[ROM] see +15022C" },
+    { 0x150580, 2, "[ROM] second FBUS channel (flash 0x1BE034): bytes to send minus one; its queue is never seen busy here [HYP]" },
+    { 0x150586, 2, "[ROM] second FBUS channel: a word by its caller (flash 0x1BE05A)" },
+    { 0x150588, 2, "[ROM] second FBUS channel (flash 0x1BE088): receive queue pointers, write in bits 4-7 and read in bits 0-3; 0: empty" },
+    { 0x150B00, 2, "[ROM] ENOS Hw_gprs.c (flash 0x29CBFC), the GPRS cipher: algorithm, start and stop; bit 2 busy, see HARDWARE.md. Storage: no network here ciphers" },
+    { 0x150B02, 2, "[ROM] GPRS cipher: input, high half" },
+    { 0x150B04, 2, "[ROM] GPRS cipher: input, low half" },
+    { 0x150B06, 2, "[ROM] GPRS cipher: direction" },
+    { 0x150B08, 2, "[ROM] GPRS cipher: key bytes 0 and 1" },
+    { 0x150B0A, 2, "[ROM] GPRS cipher: key bytes 2 and 3" },
+    { 0x150B0C, 2, "[ROM] GPRS cipher: key bytes 4 and 5" },
+    { 0x150B0E, 2, "[ROM] GPRS cipher: key bytes 6 and 7" },
 };
 #define PLAIN_COUNT ((int)(sizeof plain_regs / sizeof plain_regs[0]))
 /* C99 compile-time check: the table must fit NgAsic.plain. */
@@ -3502,6 +3524,20 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
     ng_bus_unhandled(a->bus, "asic", NG_PERIPH_PA + off, 1, size, v);
 }
 
+/* A write to the peripherals. The CPU runs up to the next event that was
+ * known when the run began (ng_machine_run); a write that starts something
+ * ending sooner, such as a timer, a DMA channel or a card command, ends the
+ * run, or the end and its interrupt would come late: a 16-word DMA copy
+ * took over 1 ms to finish in ngbench's dma2.txt instead of 2.4 us. */
+static void periph_store(void *ctx, u32 off, u32 v, int size)
+{
+    NgAsic *a = (NgAsic *)ctx;
+    periph_write(ctx, off, v, size);
+    if (!a->cpu->stop && ng_asic_next_event(a) < a->run_end) {
+        a->cpu->stop = ARM_STOP_BUDGET;
+    }
+}
+
 void ng_asic_reset(NgAsic *a)
 {
     NgBus *bus = a->bus;
@@ -3620,7 +3656,7 @@ void ng_asic_init(NgAsic *a, NgBus *bus, ArmCpu *cpu)
     map_ticks(ng_bus_map(bus, "mdi", NG_MDI_PA, NG_MDI_SIZE, a->mdi, 1, 0, 0),
               TICKS_SLOW_R, TICKS_SLOW_R - TICKS_WRITE_LESS, NULL);
     map_ticks(ng_bus_map_io(bus, "asic", NG_REGS_PA, NG_PERIPH_PA + NG_PERIPH_SIZE - NG_REGS_PA, periph_read,
-                            periph_write, a, 0, 0),
+                            periph_store, a, 0, 0),
               0, 0, regs_ticks);
     ng_asic_reset(a);
 }

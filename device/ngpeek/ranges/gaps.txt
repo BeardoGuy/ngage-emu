@@ -1,0 +1,29 @@
+# ngpeek: the gaps between the register blocks the ROM uses, safest first.
+# Nothing is known to answer there: a read may take a data abort, and the
+# phone then restarts (nothing is lost; the last line of ngpeek.txt and the
+# last dumpNN.bin show how far it got). Copy to E:\ngpeek\ranges.txt after
+# registers.txt has been read. All numbers are hex.
+dump 58120C20 20 4
+dump 5812120C 34 4
+dump 58120500 40 4
+dump 58120700 40 4
+dump 58120800 40 4
+dump 58120900 40 4
+dump 58121000 40 4
+dump 58121100 40 4
+dump 58121300 40 4
+dump 58121800 40 4
+dump 58142010 30 2
+dump 58140000 20 2
+dump 58141000 20 2
+dump 58143000 20 2
+dump 5814C000 20 2
+dump 5814E000 20 2
+dump 5814F020 40 2
+dump 5815006A 4E 2
+dump 58150122 40 2
+dump 58150300 40 2
+dump 58150600 40 2
+dump 58150700 40 2
+dump 58150900 40 2
+dump 58150C00 40 2

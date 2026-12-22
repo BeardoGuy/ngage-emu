@@ -359,6 +359,7 @@ ArmStop ng_machine_run(NgMachine *m, u64 cycles)
             u64 cap = now + (u64)m->asic.cpu_hz / 1000000u * ADSP_SLICE_US;
             until = until < cap ? until : cap;
         }
+        m->asic.run_end = until;
         stop = arm_run(&m->cpu, until > now ? until - now : 1);
         ng_asic_advance(&m->asic, m->cpu.cycles);
         if (m->adsp_real) {

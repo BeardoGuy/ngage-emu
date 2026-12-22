@@ -1,0 +1,43 @@
+# ngbench round 11: MRC one at a time, TLB misses and victims, unaligned
+# accesses with alignment checking off (see cpu.txt for the format). Nothing
+# is written but the scratch buffer and, for a few instructions, CP15
+# control bit 1 (A), which each test puts back.
+# ---- MRC of each CP15 register on its own (a NOP between) and back to back ----
+mrc1_id 16 500 :: :: mrc p15, 0, r1, c0, c0, 0; mov r0, r0; mov r0, r0
+mrc2_id 16 500 :: :: mrc p15, 0, r1, c0, c0, 0; mrc p15, 0, r2, c0, c0, 0; mov r0, r0; mov r0, r0
+mrc1_ctrl 16 500 :: :: mrc p15, 0, r1, c1, c0, 0; mov r0, r0; mov r0, r0
+mrc2_ctrl 16 500 :: :: mrc p15, 0, r1, c1, c0, 0; mrc p15, 0, r2, c1, c0, 0; mov r0, r0; mov r0, r0
+mrc1_ttb 16 500 :: :: mrc p15, 0, r1, c2, c0, 0; mov r0, r0; mov r0, r0
+mrc2_ttb 16 500 :: :: mrc p15, 0, r1, c2, c0, 0; mrc p15, 0, r2, c2, c0, 0; mov r0, r0; mov r0, r0
+mrc1_dacr 16 500 :: :: mrc p15, 0, r1, c3, c0, 0; mov r0, r0; mov r0, r0
+mrc2_dacr 16 500 :: :: mrc p15, 0, r1, c3, c0, 0; mrc p15, 0, r2, c3, c0, 0; mov r0, r0; mov r0, r0
+mrc1_dfsr 16 500 :: :: mrc p15, 0, r1, c5, c0, 0; mov r0, r0; mov r0, r0
+mrc2_dfsr 16 500 :: :: mrc p15, 0, r1, c5, c0, 0; mrc p15, 0, r2, c5, c0, 0; mov r0, r0; mov r0, r0
+mrc1_ifsr 16 500 :: :: mrc p15, 0, r1, c5, c0, 1; mov r0, r0; mov r0, r0
+mrc2_ifsr 16 500 :: :: mrc p15, 0, r1, c5, c0, 1; mrc p15, 0, r2, c5, c0, 1; mov r0, r0; mov r0, r0
+mrc1_far 16 500 :: :: mrc p15, 0, r1, c6, c0, 0; mov r0, r0; mov r0, r0
+mrc2_far 16 500 :: :: mrc p15, 0, r1, c6, c0, 0; mrc p15, 0, r2, c6, c0, 0; mov r0, r0; mov r0, r0
+mrc1_dlock 16 500 :: :: mrc p15, 0, r1, c10, c0, 0; mov r0, r0; mov r0, r0
+mrc2_dlock 16 500 :: :: mrc p15, 0, r1, c10, c0, 0; mrc p15, 0, r2, c10, c0, 0; mov r0, r0; mov r0, r0
+mrc1_ilock 16 500 :: :: mrc p15, 0, r1, c10, c0, 1; mov r0, r0; mov r0, r0
+mrc2_ilock 16 500 :: :: mrc p15, 0, r1, c10, c0, 1; mrc p15, 0, r2, c10, c0, 1; mov r0, r0; mov r0, r0
+mrc1_pid 16 500 :: :: mrc p15, 0, r1, c13, c0, 0; mov r0, r0; mov r0, r0
+mrc2_pid 16 500 :: :: mrc p15, 0, r1, c13, c0, 0; mrc p15, 0, r2, c13, c0, 0; mov r0, r0; mov r0, r0
+# ---- TLB misses: the entry is invalidated by address, then used (the data stays in the D-cache) ----
+dtlb_inv_only 8 500 r0=B+0 r5=B+1000 :: ldr r1, [r5] :: mcr p15, 0, r0, c8, c6, 1; ldr r1, [r5]
+dtlb_inv_miss 8 500 r0=B+0 r5=B+1000 :: ldr r1, [r0] :: mcr p15, 0, r0, c8, c6, 1; ldr r1, [r0]
+dtlb_inv_miss2 8 500 r0=B+0 r5=B+1000 :: ldr r1, [r0]; ldr r1, [r5] :: mcr p15, 0, r0, c8, c6, 1; mcr p15, 0, r5, c8, c6, 1; ldr r1, [r0]; ldr r1, [r5]
+dtlb_inv_rom 8 500 r0=50328428 :: ldr r1, [r0] :: mcr p15, 0, r0, c8, c6, 1; ldr r1, [r0]
+dtlb_inv_section 8 500 r0=58120A18 :: ldr r1, [r0] :: mcr p15, 0, r0, c8, c6, 1; ldr r1, [r0]
+dtlb_hit_section 8 500 r0=58120A18 :: ldr r1, [r0] :: mov r0, r0; ldr r1, [r0]
+itlb_inv_miss 4 500 r0=L+0 :: :: mcr p15, 0, r0, c8, c5, 1; .rept 4; mov r0, r0; .endr
+# ---- which TLB entry a miss replaces: the lockdown register before and after misses. One run each ----
+dtlb_victim 1 0 r0=B+0 :: :: mrc p15, 0, r1, c10, c0, 0; mcr p15, 0, r0, c8, c6, 1; ldr r5, [r0]; mrc p15, 0, r2, c10, c0, 0; mcr p15, 0, r0, c8, c6, 1; ldr r5, [r0]; mrc p15, 0, r3, c10, c0, 0; mcr p15, 0, r0, c8, c6, 1; ldr r5, [r0]; mrc p15, 0, r4, c10, c0, 0; mcr p15, 0, r0, c8, c6, 1; ldr r5, [r0]; mrc p15, 0, r6, c10, c0, 0; mcr p15, 0, r0, c8, c6, 1; ldr r5, [r0]; mrc p15, 0, r7, c10, c0, 0; mcr p15, 0, r0, c8, c6, 1; ldr r5, [r0]; mrc p15, 0, r8, c10, c0, 0; mcr p15, 0, r0, c8, c6, 1; ldr r5, [r0]; mrc p15, 0, r9, c10, c0, 0
+itlb_victim 1 0 r0=L+0 :: :: mrc p15, 0, r1, c10, c0, 1; mcr p15, 0, r0, c8, c5, 1; mov r5, r5; mov r5, r5; mov r5, r5; mov r5, r5; mrc p15, 0, r2, c10, c0, 1; mcr p15, 0, r0, c8, c5, 1; mov r5, r5; mov r5, r5; mov r5, r5; mov r5, r5; mrc p15, 0, r3, c10, c0, 1; mcr p15, 0, r0, c8, c5, 1; mov r5, r5; mov r5, r5; mov r5, r5; mov r5, r5; mrc p15, 0, r4, c10, c0, 1; mcr p15, 0, r0, c8, c5, 1; mov r5, r5; mov r5, r5; mov r5, r5; mov r5, r5; mrc p15, 0, r6, c10, c0, 1; mcr p15, 0, r0, c8, c5, 1; mov r5, r5; mov r5, r5; mov r5, r5; mov r5, r5; mrc p15, 0, r7, c10, c0, 1; mcr p15, 0, r0, c8, c5, 1; mov r5, r5; mov r5, r5; mov r5, r5; mov r5, r5; mrc p15, 0, r8, c10, c0, 1; mcr p15, 0, r0, c8, c5, 1; mov r5, r5; mov r5, r5; mov r5, r5; mov r5, r5; mrc p15, 0, r9, c10, c0, 1
+dtlb_victim_pages 1 0 r0=B+0 :: :: mcr p15, 0, r0, c8, c6, 0; mrc p15, 0, r1, c10, c0, 0; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; mrc p15, 0, r2, c10, c0, 0; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; mrc p15, 0, r3, c10, c0, 0; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; mrc p15, 0, r4, c10, c0, 0; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; mrc p15, 0, r6, c10, c0, 0; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; mrc p15, 0, r7, c10, c0, 0; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; mrc p15, 0, r8, c10, c0, 0; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; mrc p15, 0, r9, c10, c0, 0; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000; ldr r5, [r0]; add r0, r0, #0x1000
+# ---- unaligned accesses with CP15 control bit A (alignment faults) cleared for the test and put back ----
+ua_ldr 1 0 r0=B+40 :: mov r1, #0x11; orr r1, r1, #0x2200; orr r1, r1, #0x330000; orr r1, r1, #0x44000000; mov r2, #0x55; orr r2, r2, #0x6600; orr r2, r2, #0x770000; orr r2, r2, #0x88000000; mov r3, #0x99; orr r3, r3, #0xAA00; orr r3, r3, #0xBB0000; orr r3, r3, #0xCC000000; stmia r0, {r1, r2, r3} :: mrc p15, 0, r12, c1, c0, 0; bic r11, r12, #2; mcr p15, 0, r11, c1, c0, 0; mov r0, r0; mov r0, r0; ldr r1, [r0, #1]; ldr r2, [r0, #2]; ldr r3, [r0, #3]; ldrh r4, [r0, #1]; ldrh r5, [r0, #3]; ldrsh r6, [r0, #1]; ldrsh r7, [r0, #3]; ldrsh r8, [r0, #7]; ldrh r9, [r0, #2]; mcr p15, 0, r12, c1, c0, 0; mov r0, r0; mov r0, r0
+ua_ldm 1 0 r0=B+40 :: mov r1, #0x11; orr r1, r1, #0x2200; orr r1, r1, #0x330000; orr r1, r1, #0x44000000; mov r2, #0x55; orr r2, r2, #0x6600; orr r2, r2, #0x770000; orr r2, r2, #0x88000000; mov r3, #0x99; orr r3, r3, #0xAA00; orr r3, r3, #0xBB0000; orr r3, r3, #0xCC000000; stmia r0, {r1, r2, r3} :: mrc p15, 0, r12, c1, c0, 0; bic r11, r12, #2; mcr p15, 0, r11, c1, c0, 0; mov r0, r0; mov r0, r0; add r10, r0, #1; ldmia r10, {r1, r2}; add r10, r0, #3; ldmia r10!, {r3, r4}; add r9, r0, #2; ldmia r9, {r5}; mcr p15, 0, r12, c1, c0, 0; mov r0, r0; mov r0, r0
+ua_str 1 0 r0=B+40 :: mov r1, #0x11; orr r1, r1, #0x2200; orr r1, r1, #0x330000; orr r1, r1, #0x44000000; mov r2, #0x55; orr r2, r2, #0x6600; orr r2, r2, #0x770000; orr r2, r2, #0x88000000; mov r3, #0x99; orr r3, r3, #0xAA00; orr r3, r3, #0xBB0000; orr r3, r3, #0xCC000000; stmia r0, {r1, r2, r3} :: mrc p15, 0, r12, c1, c0, 0; bic r11, r12, #2; mcr p15, 0, r11, c1, c0, 0; mov r0, r0; mov r0, r0; mov r10, #0xA1; orr r10, r10, #0xB200; orr r10, r10, #0xC30000; orr r10, r10, #0xD4000000; str r10, [r0, #1]; strh r10, [r0, #7]; add r9, r0, #10; stmia r9, {r10}; mcr p15, 0, r12, c1, c0, 0; mov r0, r0; mov r0, r0;  ldmia r0, {r1, r2, r3}
+ua_swp 1 0 r0=B+40 :: mov r1, #0x11; orr r1, r1, #0x2200; orr r1, r1, #0x330000; orr r1, r1, #0x44000000; mov r2, #0x55; orr r2, r2, #0x6600; orr r2, r2, #0x770000; orr r2, r2, #0x88000000; mov r3, #0x99; orr r3, r3, #0xAA00; orr r3, r3, #0xBB0000; orr r3, r3, #0xCC000000; stmia r0, {r1, r2, r3} :: mrc p15, 0, r12, c1, c0, 0; bic r11, r12, #2; mcr p15, 0, r11, c1, c0, 0; mov r0, r0; mov r0, r0; mov r10, #0xA1; orr r10, r10, #0xB200; orr r10, r10, #0xC30000; orr r10, r10, #0xD4000000; add r9, r0, #1; swp r4, r10, [r9]; add r9, r0, #6; swp r5, r10, [r9]; mcr p15, 0, r12, c1, c0, 0; mov r0, r0; mov r0, r0;  ldmia r0, {r1, r2, r3}
+ua_thumb 1 0 r0=B+40 r8=L+0 :: mov r1, #0x11; orr r1, r1, #0x2200; orr r1, r1, #0x330000; orr r1, r1, #0x44000000; mov r2, #0x55; orr r2, r2, #0x6600; orr r2, r2, #0x770000; orr r2, r2, #0x88000000; mov r3, #0x99; orr r3, r3, #0xAA00; orr r3, r3, #0xBB0000; orr r3, r3, #0xCC000000; stmia r0, {r1, r2, r3} :: mrc p15, 0, r12, c1, c0, 0; bic r11, r12, #2; mcr p15, 0, r11, c1, c0, 0; mov r0, r0; mov r0, r0; add r10, pc, #1; bx r10; .thumb; ldr r1, [r0, #4]; adds r0, #1; ldr r2, [r0]; ldrh r3, [r0]; movs r7, #0; ldrsh r4, [r0, r7]; ldr r5, [r0, #4]; .balign 4; bx pc; nop; .arm; sub r0, r0, #1; mcr p15, 0, r12, c1, c0, 0; mov r0, r0; mov r0, r0

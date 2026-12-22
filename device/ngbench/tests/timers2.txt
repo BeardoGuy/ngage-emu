@@ -1,0 +1,11 @@
+# ngbench: timers 1 (the kernel's event timer) and 4 (its software interrupt).
+# Each is run in mode 1 from 0x7FFFFFFF for about 4 ms, so it cannot expire,
+# and its mode and counter are put back. r1-r4 mode, prescaler, counter,
+# reload as found; r5/r7 timer 0 and r6/r8 the timer before and after.
+# Do not touch timer 3 (see timers.txt).
+t1_rate 1 0 r0=58120A20 r9=58120A10 r11=58120100 :: :: ldr r1, [r0, #4]; ldr r2, [r0, #0x0C]; ldr r3, [r0, #0x10]; ldr r4, [r0, #0x18]; mov r10, #0; str r10, [r0, #4]; mvn r10, #0x80000000; str r10, [r0, #0x10]; mov r10, #1; str r10, [r0, #4]; ldr r5, [r9]; ldr r6, [r0, #0x10]; mov r8, #0x20000; 1: subs r8, r8, #1; bne 1b; ldr r7, [r9]; ldr r8, [r0, #0x10]; mov r10, #0; str r10, [r0, #4]; str r3, [r0, #0x10]; str r1, [r0, #4]; ldr r12, [r0, #8]
+t1_state 1 0 r0=58120A20 r11=58120100 :: :: ldr r1, [r0, #4]; ldr r2, [r0, #0x0C]; ldr r3, [r0, #0x10]; ldr r4, [r0, #0x18]; ldr r5, [r0]; ldr r6, [r0, #8]; ldr r7, [r11, #4]; ldr r8, [r11, #0x10]; ldr r9, [r0, #0x10]; ldr r10, [r0, #0x14]; ldr r12, [r0, #0x1C]
+t4_rate 1 0 r0=58120A80 r9=58120A10 r11=58120100 :: :: ldr r1, [r0, #4]; ldr r2, [r0, #0x0C]; ldr r3, [r0, #0x10]; ldr r4, [r0, #0x18]; mov r10, #0; str r10, [r0, #4]; mvn r10, #0x80000000; str r10, [r0, #0x10]; mov r10, #1; str r10, [r0, #4]; ldr r5, [r9]; ldr r6, [r0, #0x10]; mov r8, #0x20000; 1: subs r8, r8, #1; bne 1b; ldr r7, [r9]; ldr r8, [r0, #0x10]; mov r10, #0; str r10, [r0, #4]; str r3, [r0, #0x10]; str r1, [r0, #4]; ldr r12, [r0, #8]
+t4_state 1 0 r0=58120A80 r11=58120100 :: :: ldr r1, [r0, #4]; ldr r2, [r0, #0x0C]; ldr r3, [r0, #0x10]; ldr r4, [r0, #0x18]; ldr r5, [r0]; ldr r6, [r0, #8]; ldr r7, [r11, #4]; ldr r8, [r11, #0x10]; ldr r9, [r0, #0x10]; ldr r10, [r0, #0x14]; ldr r12, [r0, #0x1C]
+# timer 2 in mode 2 with reload 0: is its source (bank 0 bit 2) pending, and for how long?
+t2_m2_reload0 1 0 r0=58120A40 r11=58120100 :: :: mov r10, #0; str r10, [r0, #4]; str r10, [r0, #0x18]; mov r10, #1; str r10, [r0, #0x10]; mov r10, #2; str r10, [r0, #4]; mov r8, #256; 1: subs r8, r8, #1; bne 1b; ldr r1, [r11, #0x10]; ldr r2, [r0, #8]; ldr r3, [r0, #0x10]; ldr r4, [r11, #0x10]; mov r10, #0; str r10, [r0, #4]; ldr r5, [r11, #0x10]; ldr r6, [r0, #8]; str r10, [r0, #0x10]; mov r10, #1; str r10, [r0, #8]; ldr r7, [r11, #0x10]; ldr r12, [r11, #0x10]
