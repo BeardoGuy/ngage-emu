@@ -168,8 +168,10 @@ Lists also give a key combination for formatting C: at power-on: hold Call,
 `*` and `3` while switching on [WEB]. In the emulator, holding them from
 power-on formatted nothing: the flash changed as little as in a start with no
 key held (13 blocks of 4 KB, against 180 after `*#7370#`) [EMU]. No check for
-these keys was found in the start-up programs, but they were not read in full,
-so a real phone may still differ. Holding Edit, Edit and C, or `3`, `*` and
+these keys was found in the start-up programs, though they were not read in
+full. That fits what the project owner reports: the combination works only on
+the N-Gage QD, and only with firmware 4.60. That firmware was not looked at
+for this page. Holding Edit, Edit and C, or `3`, `*` and
 Menu formatted nothing either.
 
 One list made for the N-Gage describes `*330*`, `*333*` and `*353*` as
