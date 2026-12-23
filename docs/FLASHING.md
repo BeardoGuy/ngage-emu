@@ -356,9 +356,9 @@ where stated, in the emulator.
   [EMU]
 - The coded DSP area (flash 0xA000 up to the end the header at 0x174
   names) codes the same way under every key word seen: V4.03's MCU file
-  and language packs, V4.33 (end 0x2B2000) and V3.47 (end 0x2B1000); each
+  and language packs, V3.30 (nem433, end 0x2B2000) and V3.47 (end 0x2B1000); each
   main MD5 matches once decoded to its own end. [FILE] (An earlier note
-  here said V4.33 used another coding: it was decoded to V4.03's end.)
+  here said nem433 used another coding, and called it V4.33: it was decoded to V4.03's end.)
 - D3 (64 bytes per file) is sent to the algorithm as message 17 before the
   erase. Whether it is checked against the data is unknown. [OPEN] A cheap
   test: send a changed D3 in an ngflash msid run (writes nothing) and see if
@@ -828,10 +828,100 @@ phone:
   checks cover data past it. [EMU] The dev unit's V3.46 image, with
   V3.47's files as the pattern (its language pack is 4 KB longer): the
   pair unpacks to the image again byte for byte, installs, and boots to
-  the idle screen. Its D3 is V3.47's: [OPEN] whether a phone takes it
-  (above).
+  the idle screen. Its D3 is V3.47's, and a phone takes it (above).
 - Per-phone data: sector 0's security record (0x12C-0x163) and the PM
   belong to the phone that was read. They stay out of anything flashed to
   another phone, and out of the repository.
 - The Bluetooth module's firmware (the MCU file's block 0x25) is not in
   the phone's flash windows; a rebuilt file reuses a released one.
+
+## 14. The dev unit: a NEM-4 with V3.46 (2026-12-22)
+
+Michael's dev unit starts on its own battery and was taken for a regular
+NEM-4 with a custom firmware. It was only ever read: no erase, no
+programming, no mode change, no PM write. Its MSID, IMEI, security record
+and PM are not given here, and its dump stays out of the repository.
+
+**Result.** The hardware answers like a production phone, and the firmware
+is not a custom build as far as the comparison below can tell. It is V3.46
+of 30-09-2003, the Europe/Africa variant of the release that we have as
+V3.47 of 13-10-2003 for the Americas. We have no Nokia package of V3.46, so
+the dump is our only copy of it.
+
+### 14.1 On the box [TESTED]
+
+- Boot ROM: ASIC ID 0082. It takes Nokia's normal loader and algorithm, as
+  phone C does.
+- Flash: 0001 257E 2502 0040 on chip selects 0, 2 and 4, as on phone C.
+- Start-up in local mode: the power-up frame (D0) and the MTC state
+  report (C0 05 04), and nothing else on FBUS.
+- ISI version request to resources 0x00-0xDF in local mode: the same 19
+  resources as in 12.10 answer, with the same answers. No extra test server shows up. Normal mode
+  was not tried, because that takes a mode change.
+
+### 14.2 The dump [TESTED]
+
+- ngromdump (section 13) ran from the memory card. It also starts while
+  the phone asks for a SIM card. It read the main ROM and the
+  language pack from user mode, each but for its last 64 KB. ENOS's window
+  was refused after 64 pages.
+- ngpeek, with its driver on the card, then read flash 0x000000-0x4FFFFF in
+  supervisor mode: 5 MB in 33 s, result 0.
+- Together they cover every page of the firmware files' areas. All
+  overlapping reads agree, and both ROM check MD5s in sector 0 match.
+- [EMU] The assembled image boots to the idle screen.
+
+### 14.3 What is in it [FILE]
+
+`*#0000#`, sw.txt and langsw.txt say V 3.46, 30-09-2003, NEM-4; lang.txt
+says 02; the languages are 01, 02 and 03 (English, French, German).
+
+Compared with V3.47 (nem434.7c5 with the language pack nem434.740, whose
+languages are 10, 51 and 83):
+
+| Flash | Difference |
+|---|---|
+| 0-0xFFFF | the words at 0x84-0x89, 0xA8-0xAB and 0xC9, the security record (blank in Nokia's files), the ROM check entries at 0x8F05-0x8F2F |
+| 0x10000-0x6DFFF | none |
+| 0x6E000-0x314FFF | mostly the same code, 12 or 16 bytes higher than in V3.47, with its addresses changed; not compared function by function |
+| 0x315000-0x6FFFFF | 919 bytes, most of them in 0x318904-0x31E7AD |
+| 0x02000000-0x023FFFFF | none |
+| 0x04000000 on | none up to 0x045FDFFF; different from 0x045FE000 to the end |
+| 0x04730000 and 0x00700000 on | the language pack: other languages |
+
+The layout is V3.47's: main ROM size 0x11B0000, moved part up to 0x315000,
+coded area up to 0x2B1000. V3.30 and V4.03 end those elsewhere.
+
+On drive Z: (1523 files) 19 of the files that both versions have differ,
+and the rest of the difference is language files. The 19 are:
+
+- region settings and data: emergency number 999 (911 in V3.47), the menu
+  picture euro.mbm (us.mbm), the bookmarks, number grouping, no OFOTO image
+  server;
+- fmradio.app with its icon and pictures, and screencapture.app;
+- version and language texts, and libraries where only addresses, a build
+  number or a few bytes differ (ecust.dll, elocl.loc, nosdriver.ldd,
+  nosstarter.ext, t9french.dll).
+
+Compared with V3.30 (28-08-2003, nem433.0c1 with nem433.002): the list of
+files on Z: is exactly the same, and so are the languages, the region
+settings, the bookmarks, euro.mbm and the FM radio's pictures. 591 files
+differ in content, as between any two versions. So everything regional that
+sets V3.46 apart from V3.47 was already in the released V3.30, and no file
+was found that belongs to neither. [HYP] Nokia built V3.46 as an ordinary
+release for that region; whether it was ever released, and what makes the
+phone a dev unit, is [OPEN]. An earlier reading, that a changed block of
+about 650 KB at the end of the main ROM (0x045FE000 on) was a custom part,
+does not hold: [HYP] files of other sizes on Z: move what follows them.
+
+### 14.4 On another phone [TESTED]
+
+`romdump.py files` turned the dump into an MCU file and a language pack with
+V3.47's files as the pattern, without the security record and the PM. Phone
+C took all 2420 blocks and P_Data, at the fourth try (the box had stopped
+answering in three, section 13). `*#0000#` then showed 3.46, `*#06#` phone
+C's own IMEI, and it started to the idle screen. In the `diag` run right
+after the flash every check passed but "stays up": two mode reads went
+unanswered, without a restart.
+
+What this phone taught us about D3 and the coded area is in section 13.

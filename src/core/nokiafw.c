@@ -178,7 +178,7 @@ u32 ng_fw_bt_firmware(const u8 *file, size_t size, u8 *out)
  * halfword address's 21 bits (a constant, one word per bit, one per pair
  * of bits). The tables below undo it; they hold for all 1.39 million words
  * of the area. [FILE] The coding depends on the address alone: V3.47 and
- * V4.33 decode with the same tables up to the end their own header names
+ * V3.30 decode with the same tables up to the end their own header names
  * (0x2B1000, 0x2B2000), and their main MD5s then match; the key words
  * differ between versions and do not matter. [DEV] A V3.46 phone's flash
  * holds the area coded the same way. */

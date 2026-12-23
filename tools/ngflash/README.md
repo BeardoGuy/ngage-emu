@@ -342,7 +342,7 @@ Always flash both output files. Only data files can be changed or added
 (resources, bitmaps, ini, txt, sounds, ...). Executables (exe, dll, app and
 the other XIP images) can be deleted but not changed or added yet: in ROM
 they are linked to their address and to the other ROM files, which needs a
-ROM linker that is not written yet. build refuses them. V4.33 (nem433)
+ROM linker that is not written yet. build refuses them. V3.30 (nem433)
 cannot be built, because its DSP area coding and so its ROM check is not
 known.
 
@@ -372,7 +372,7 @@ bootstrap's ROM check MD5s in sector 0. After changing the MCU file, repack
 and flash both files: the phone keeps the language pack's sector 0, which
 holds the main image's MD5 too.
 
-Checked: every NEM-4 file at hand (MCU 4.03 and 4.33 and their language
+Checked: every NEM-4 file at hand (MCU 4.03 and 3.30 and their language
 packs) packs back byte for byte. A changed V4.03 image (one string in the
 ROM) repacked this way boots in the emulator to the Nokia screen; the same
 change without the MD5 update stops in the bootstrap and the UEM watchdog
@@ -381,6 +381,6 @@ switches the phone off after 32 s, as the ROM check predicts.
 Not yet known, kept as they were: D3 (64 bytes UFS sends as message 17;
 unknown whether the algorithm checks it against the data), the Symbian ROM
 header checksum at 0xA8 (nothing found that reads it), the Bluetooth block's
-header checksum (a changed bt.bin is refused), and V4.33's DSP area coding
+header checksum (a changed bt.bin is refused), and V3.30's DSP area coding
 (its MD5s are not updated). Test a changed image in the emulator before
 flashing it to a phone.
